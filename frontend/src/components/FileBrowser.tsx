@@ -85,9 +85,8 @@ export function FileBrowser({ onOpenFile, onToast = () => {}, initialPath }: Pro
 
   // Reset to initial path when workspace changes
   useEffect(() => {
-    if (initialPath !== undefined) {
-      setPath(initialPath);
-    }
+    console.log('[FileBrowser] initialPath changed:', initialPath);
+    setPath(initialPath || '');
   }, [initialPath]);
   const [menuPos, setMenuPos] = useState<MenuPos | null>(null);
   const [menuTarget, setMenuTarget] = useState<MenuTarget | null>(null);
