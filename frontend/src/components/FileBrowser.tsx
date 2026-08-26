@@ -76,10 +76,19 @@ interface MenuTarget { path: string; name: string; isDir: boolean; }
 interface Props {
   onOpenFile: (path: string, name: string) => void;
   onToast?: (msg: string, error?: boolean) => void;
+  /** Initialize the file browser to this path */
+  initialPath?: string;
 }
 
-export function FileBrowser({ onOpenFile, onToast = () => {} }: Props) {
+export function FileBrowser({ onOpenFile, onToast = () => {}, initialPath }: Props) {
   const [path, setPath] = useState('');
+
+  // Reset to initial path when workspace changes
+  useEffect(() => {
+    if (initialPath !== undefined) {
+      setPath(initialPath);
+    }
+  }, [initialPath]);
   const [menuPos, setMenuPos] = useState<MenuPos | null>(null);
   const [menuTarget, setMenuTarget] = useState<MenuTarget | null>(null);
 
