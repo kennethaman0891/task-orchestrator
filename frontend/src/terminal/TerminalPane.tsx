@@ -42,6 +42,8 @@ interface Props {
   focused?: boolean;
   /** Called when terminal output contains a clickable file-path link. */
   onLinkClick?: (filePath: string, lineNumber?: number) => void;
+  /** Handle files dragged into terminal */
+  onDrop?: (files: string[]) => void;
 }
 
 interface MenuPos { x: number; y: number; }
@@ -58,11 +60,13 @@ export function TerminalPane({
   onRestart, onKill, onNewTerminal,
   visible = true, focused = false,
   onLinkClick,
+  onDrop,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const [recoveryTick, setRecoveryTick] = useState(0);
   const [menu, setMenu] = useState<MenuPos | null>(null);
   const [searchVisible, setSearchVisible] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const onTuiChangeRef = useRef(onTuiChange);
   onTuiChangeRef.current = onTuiChange;
@@ -70,6 +74,28 @@ export function TerminalPane({
   onLinkClickRef.current = onLinkClick;
 
   const closeMenu = useCallback(() => setMenu(null), []);
+
+  const handleDragOver = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOver(true);
+  }, []);
+
+  const handleDragLeave = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+  }, []);
+
+  const handleDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOver(false);
+    const files = Array.from(e.dataTransfer.files);
+    const paths = files.map((f: any) => f.path || f.name);
+    if (paths.length > 0 && onDrop) {
+      onDrop(paths as string[]);
+    }
+  }, [onDrop]);
 
   // Keyboard: Cmd+F → show search bar.
   useEffect(() => {
@@ -366,7 +392,7 @@ export function TerminalPane({
 
   return (
     <>
-      <div className="term-pane" ref={hostRef} onContextMenu={handleContextMenu}>
+      <div className={`term-pane ${dragOver ? 'drag-over' : ''}`} ref={hostRef} onContextMenu={handleContextMenu} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
         {searchVisible && (
           <div className="tp-search-bar">
             <input

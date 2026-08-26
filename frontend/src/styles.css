@@ -3281,3 +3281,17 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
   min-width: 40px !important;
   text-align: right !important;
 }
+
+/* ── Drag and Drop Styles ─────────────────────────────────────────────── */
+.term-pane.drag-over {
+  outline: 2px dashed var(--accent) !important;
+  background: rgba(74, 158, 255, 0.1) !important;
+}
+
+/* ── IDE Logo ─────────────────────────────────────────────────────────── */
+.ide-logo {
+  width: 20px;
+  height: 20px;
+  margin-right: 8px;
+  object-fit: contain;
+}

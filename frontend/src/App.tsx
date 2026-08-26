@@ -1218,6 +1218,7 @@ export default function App() {
             />
           ) : view === 'ide' ? (
             <IDEView
+              projectPath={activeWs?.projectPath}
               openFiles={openFiles}
               activeFile={activeFile}
               setActiveFile={setActiveFile}

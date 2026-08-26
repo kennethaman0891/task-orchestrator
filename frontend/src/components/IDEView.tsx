@@ -26,6 +26,8 @@ interface Props {
   setOpenFiles: React.Dispatch<React.SetStateAction<{ path: string; name: string; dirty?: boolean }[]>>;
   handleOpenFile: (path: string, name: string, lineNumber?: number) => void;
   onToast: (msg: string, error?: boolean) => void;
+  /** Workspace project path — file tree loads from this directory */
+  projectPath?: string;
 }
 
 export function IDEView({
@@ -35,6 +37,7 @@ export function IDEView({
   setOpenFiles,
   handleOpenFile,
   onToast,
+  projectPath,
 }: Props) {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('explorer');
   const [fileTree, setFileTree] = useState<TreeNode[]>([]);
@@ -44,10 +47,11 @@ export function IDEView({
   const [sidebarWidth, setSidebarWidth] = useState(240);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  // Load root directory on mount
+  // Load root directory based on workspace path
   useEffect(() => {
-    loadFileTree('/Users/kennethaman/tto-web');
-  }, []);
+    const rootPath = projectPath || '/Users/kennethaman';
+    loadFileTree(rootPath);
+  }, [projectPath]);
 
   const loadFileTree = async (rootPath: string) => {
     setTreeLoading(true);
@@ -138,6 +142,7 @@ export function IDEView({
       <div className="ide-titlebar">
         <div className="ide-titlebar-left">
           <button className="ide-menu-btn" onClick={() => setSidebarTab('explorer')}>☰</button>
+          <img src="/desktop-icon.png" alt="tto" className="ide-logo" />
           <span className="ide-app-name">tto — Terminal Task Orchestrator</span>
         </div>
         <div className="ide-titlebar-center">
