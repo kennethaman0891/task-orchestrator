@@ -3187,3 +3187,82 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
   z-index: 10;
 }
 .git-panel-close:hover { background: var(--hover); color: var(--text); }
+
+/* ── IDE View (VS Code Layout) ─────────────────────────────────────────── */
+.ide-container { display: flex; flex-direction: column; height: 100%; width: 100%; overflow: hidden; background: var(--bg); }
+.ide-titlebar { height: 38px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; background: var(--titlebar); border-bottom: 1px solid var(--border); user-select: none; }
+.ide-titlebar-left { display: flex; align-items: center; gap: 12px; }
+.ide-menu-btn { background: transparent; border: none; color: var(--muted); font-size: 18px; cursor: pointer; padding: 4px 8px; border-radius: 6px; }
+.ide-menu-btn:hover { background: var(--hover); color: var(--text); }
+.ide-app-name { font-size: 13px; color: var(--muted); font-weight: 500; }
+.ide-titlebar-center { position: absolute; left: 50%; transform: translateX(-50%); font-size: 12px; color: var(--muted); max-width: 400px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ide-titlebar-right { display: flex; gap: 8px; }
+.ide-titlebar-btn { width: 12px; height: 12px; border-radius: 50%; border: none; cursor: pointer; font-size: 8px; display: flex; align-items: center; justify-content: center; }
+.ide-titlebar-btn:nth-child(1) { background: #ffbd2e; }
+.ide-titlebar-btn:nth-child(2) { background: #28c941; }
+.ide-titlebar-btn.ide-close { background: #ff5f57; }
+.ide-body { display: flex; flex: 1; overflow: hidden; position: relative; }
+.ide-activity-bar { width: 48px; display: flex; flex-direction: column; align-items: center; padding: 8px 0; gap: 4px; background: var(--activity-bar); border-right: 1px solid var(--border); }
+.ide-activity-btn { width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; border: none; background: transparent; color: var(--muted); font-size: 20px; cursor: pointer; border-radius: 8px; position: relative; transition: all 0.15s; }
+.ide-activity-btn:hover { color: var(--text); background: var(--hover); }
+.ide-activity-btn.active { color: var(--accent); }
+.ide-activity-btn.active::before { content: ''; position: absolute; left: -8px; top: 50%; transform: translateY(-50%); width: 3px; height: 24px; background: var(--accent); border-radius: 0 2px 2px 0; }
+.ide-sidebar { width: 240px; min-width: 150px; max-width: 500px; display: flex; flex-direction: column; background: var(--sidebar); border-right: 1px solid var(--border); overflow: hidden; }
+.ide-sidebar-header { height: 36px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.ide-sidebar-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted); }
+.ide-sidebar-close { background: transparent; border: none; color: var(--muted); font-size: 20px; cursor: pointer; padding: 0 4px; line-height: 1; }
+.ide-sidebar-close:hover { color: var(--text); }
+.ide-sidebar-content { flex: 1; overflow: auto; padding: 4px 0; }
+.ide-file-tree { font-size: 13px; }
+.ide-tree-item { user-select: none; }
+.ide-tree-row { display: flex; align-items: center; gap: 4px; width: 100%; padding: 4px 12px; background: transparent; border: none; color: var(--text); cursor: pointer; text-align: left; font-size: 13px; }
+.ide-tree-row:hover { background: var(--hover); }
+.ide-tree-row.active { background: rgba(74, 158, 255, 0.15); color: var(--accent); }
+.ide-tree-icon { font-size: 14px; flex: 0 0 20px; display: flex; align-items: center; justify-content: center; }
+.ide-tree-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ide-editor-area { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--panel); }
+.ide-editor-tabs { display: flex; align-items: flex-end; gap: 0; background: var(--activity-bar); border-bottom: 1px solid var(--border); overflow-x: auto; flex-shrink: 0; }
+.ide-tab { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: transparent; border: none; border-right: 1px solid var(--border); color: var(--muted); font-size: 12px; cursor: pointer; min-width: 100px; max-width: 200px; position: relative; white-space: nowrap; }
+.ide-tab:hover { background: var(--hover); color: var(--text); }
+.ide-tab.active { background: var(--panel); color: var(--text); border-bottom: 1px solid var(--panel); margin-bottom: -1px; }
+.ide-tab.dirty { color: var(--text); }
+.ide-tab.dirty::after { content: '●'; color: var(--accent); font-size: 10px; margin-left: auto; }
+.ide-tab-icon { font-size: 14px; flex: 0 0 16px; }
+.ide-tab-name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.ide-tab-close { background: transparent; border: none; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px; border-radius: 4px; flex: 0 0 20px; text-align: center; }
+.ide-tab-close:hover { background: var(--hover); color: var(--red); }
+.ide-welcome { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 40px; text-align: center; }
+.ide-welcome h1 { font-size: 32px; font-weight: 300; color: var(--text); margin: 0; }
+.ide-welcome p { color: var(--muted); font-size: 14px; margin: 0; }
+.ide-shortcuts { display: flex; gap: 24px; margin-top: 16px; }
+.ide-shortcuts span { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.ide-breadcrumbs { display: flex; align-items: center; gap: 0; padding: 4px 12px; background: var(--bg); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); flex-shrink: 0; }
+.ide-breadcrumb { display: flex; align-items: center; }
+.breadcrumb-sep { margin: 0 4px; }
+.breadcrumb-part { padding: 2px 4px; border-radius: 4px; }
+.breadcrumb-part:hover { background: var(--hover); color: var(--text); }
+.ide-editor-content { flex: 1; overflow: hidden; min-height: 0; }
+.ide-empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 12px; }
+.empty-logo { font-size: 48px; color: var(--muted); }
+.empty-text { color: var(--muted); font-size: 14px; }
+.ide-settings { padding: 16px; }
+.settings-section { margin-bottom: 24px; }
+.settings-section h3 { font-size: 13px; font-weight: 600; margin: 0 0 12px 0; color: var(--text); }
+.setting-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; gap: 12px; }
+.setting-row label { font-size: 13px; color: var(--text); }
+.setting-input { width: 60px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; color: var(--text); padding: 4px 8px; font-size: 13px; }
+.setting-select { background: var(--bg); border: 1px solid var(--border); border-radius: 4px; color: var(--text); padding: 4px 8px; font-size: 13px; }
+.setting-checkbox { width: 18px; height: 18px; cursor: pointer; }
+.btn-primary { margin-top: 16px; padding: 8px 16px; background: var(--accent); color: #fff; border: none; border-radius: 6px; font-size: 13px; font-weight: 500; cursor: pointer; }
+.btn-primary:hover { opacity: 0.9; }
+.ide-loading { padding: 20px; text-align: center; color: var(--muted); font-size: 13px; }
+.ide-resize-h { position: absolute; right: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 10; }
+.ide-resize-h:hover, .ide-resize-h:active { background: var(--accent); }
+.ide-resize-v { position: absolute; left: 0; right: 0; bottom: -3px; height: 6px; cursor: row-resize; z-index: 10; }
+.ide-resize-v:hover, .ide-resize-v:active { background: var(--accent); }
+.ide-statusbar { height: 24px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; background: var(--accent); color: #fff; font-size: 11px; flex-shrink: 0; }
+.ide-status-left, .ide-status-right { display: flex; align-items: center; gap: 12px; }
+.ide-status-item { display: flex; align-items: center; gap: 4px; cursor: default; }
+.ide-status-item:hover { opacity: 0.8; }
+.ide-dirty { animation: pulse 1.5s infinite; }
+.dirty-dot-mini { color: var(--accent); font-size: 10px; margin-left: auto; }

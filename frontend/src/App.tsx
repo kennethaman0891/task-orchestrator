@@ -27,6 +27,7 @@ import { TerminalInput } from './terminal/TerminalInput';
 import { tauri, listenEvent, isTauri, type EgoLiteStatus } from './terminal/channels';
 import { Scheduler } from './terminal/TerminalScheduler';
 import { TerminalManager } from './terminal/TerminalManager';
+import { IDEView } from './components/IDEView';
 import { isClosed, cleanModel, baseName } from './lib/format';
 import { launchCli, pushSessions, pushWorkspaces, fetchRemoteSessions, fetchRemoteWorkspaces, setTerminalAppliedModel, resetTerminalTasks, waitForOpencodeBoot, listFiles } from './api/client';
 import {
@@ -1218,6 +1219,15 @@ export default function App() {
               onCreate={handleWizardCreate}
               onClose={() => setView('workspace')}
             />
+          ) : view === 'ide' ? (
+            <IDEView
+              openFiles={openFiles}
+              activeFile={activeFile}
+              setActiveFile={setActiveFile}
+              setOpenFiles={setOpenFiles}
+              handleOpenFile={handleOpenFile}
+              onToast={showToast}
+            />
           ) : view === 'workspace' ? (
             /* ── TWO-PANEL WORKSPACE LAYOUT (SplitView) ── */
             <SplitView
@@ -1557,12 +1567,12 @@ export default function App() {
                   onToast={showToast}
                 />
               ) : view === 'ceo' ? (
-                <CEOScheduler
-                  workspaces={workspaces}
-                  activeId={activeWs?.id || ''}
-                  terminals={unifiedTerminals}
-                  onToast={showToast}
-                />
+              <CEOScheduler
+                workspaces={workspaces}
+                activeId={activeWs?.id || ''}
+                terminals={unifiedTerminals}
+                onToast={showToast}
+              />
               ) : null}
 
               {activeFile && (() => {
