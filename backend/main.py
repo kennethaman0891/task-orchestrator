@@ -3002,6 +3002,11 @@ def _safe_path(p: str) -> Path:
 
 @app.get("/api/files")
 async def list_files(path: str = ""):
+    """List files in the given path (relative to home directory).
+    When path is empty, returns a 400 error — listing the home directory
+    was a security concern and caused the FileBrowser to show ALL system files."""
+    if not path or not path.strip():
+        raise HTTPException(400, "Path is required — open a workspace with a project path to browse files")
     p = _safe_path(path)
     if not p.exists():
         raise HTTPException(404, "Path not found")

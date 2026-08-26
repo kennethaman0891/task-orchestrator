@@ -110,6 +110,19 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
   // Focus the path input on open — ready to type immediately.
   useEffect(() => { pathRef.current?.focus(); }, []);
 
+  // Populate project path from the app's launch working directory when available.
+  // This ensures new workspaces get a sensible default instead of an empty path
+  // that would cause FileBrowser to show all home-directory files.
+  const [launchCwdReady, setLaunchCwdReady] = useState(false);
+  useEffect(() => {
+    if (!isTauri() || launchCwdReady) return;
+    tauri.getLaunchCwd().then((cwd) => {
+      if (cwd) setProjectPath(cwd);
+      setLaunchCwdReady(true);
+    }).catch(() => {
+      setLaunchCwdReady(true);
+    });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const submit = () =>
     onCreate({ projectPath: expandTilde(projectPath.trim()), command: command.trim(), template });
 

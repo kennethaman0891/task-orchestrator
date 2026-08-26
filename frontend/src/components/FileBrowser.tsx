@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { listFiles, type FileEntry } from '../api/client';
 import { splitPath } from '../lib/format';
@@ -86,6 +86,16 @@ export function FileBrowser({ onOpenFile, onToast = () => {}, initialPath }: Pro
   useEffect(() => {
     setPath(initialPath || '');
   }, [initialPath]);
+
+  // No path configured → show placeholder instead of listing home directory
+  if (!initialPath || !initialPath.trim()) {
+    return (
+      <div className="fb-no-path">
+        <p>No workspace path set</p>
+        <span className="fb-no-path-hint">Open a workspace with a project path to browse files</span>
+      </div>
+    );
+  }
 
   const [menuPos, setMenuPos] = useState<MenuPos | null>(null);
   const [menuTarget, setMenuTarget] = useState<MenuTarget | null>(null);
@@ -219,6 +229,9 @@ function FileTree({
   const [loading, setLoading] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  // Track whether a double-click is imminent so onClick doesn't open the file
+  // while the user is trying to rename it.
+  const pendingDblClickRef = useRef(false);
 
   const refresh = useCallback(() => {
     setLoading(true);
@@ -241,9 +254,16 @@ function FileTree({
 
   const handleDoubleClick = useCallback((entry: FileEntry) => {
     if (entry.is_dir) return;
+    pendingDblClickRef.current = true;
     setRenaming(path ? `${path}/${entry.name}` : entry.name);
     setRenameValue(entry.name);
   }, [path]);
+
+  // Reset the dbl-click guard after each click cycle so single clicks work normally.
+  useEffect(() => {
+    const t = window.setTimeout(() => { pendingDblClickRef.current = false; }, 50);
+    return () => window.clearTimeout(t);
+  }, [renaming]);
 
   const commitRename = useCallback((_: string, oldName: string, isDir: boolean) => {
     const newName = renameValue.trim();
@@ -338,7 +358,12 @@ function FileTree({
           <div
             key={f.name}
             className="fb-item fb-file"
-            onClick={() => onOpenFile(full, f.name)}
+            onClick={() => {
+              // Prevent single-click from opening the file when the user is
+              // in the middle of a double-click rename sequence.
+              if (pendingDblClickRef.current) return;
+              onOpenFile(full, f.name);
+            }}
             onContextMenu={(e) => handleContextMenu(e, f)}
             onDoubleClick={() => handleDoubleClick(f)}
           >
