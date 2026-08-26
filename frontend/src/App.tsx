@@ -1195,6 +1195,9 @@ export default function App() {
           setView(v);
         }}
         onCommandPalette={() => setCommandPaletteOpen(true)}
+        onToggleSearch={() => setSearchPanelOpen((s) => !s)}
+        onToggleGit={() => setGitPanelOpen((s) => !s)}
+        onToggleSettings={() => setSettingsOpen((s) => !s)}
       />
 
       <div className={`app-body ${sidebarOpen ? 'with-sidebar' : ''}`}>

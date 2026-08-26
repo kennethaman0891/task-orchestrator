@@ -22,11 +22,15 @@ interface Props {
   onToggleSidebar: () => void;
   onView: (v: View) => void;
   onCommandPalette?: () => void;
+  onToggleSearch?: () => void;
+  onToggleGit?: () => void;
+  onToggleSettings?: () => void;
 }
 
 export function WorkspaceBar({
   workspaces, activeId, theme, sidebarOpen, view,
   onSelect, onNew, onClose, onTemplate, onTheme, onToggleAutoExpand, onSetLayoutMode, onAddTerminal, onToggleSidebar, onView, onCommandPalette,
+  onToggleSearch, onToggleGit, onToggleSettings,
 }: Props) {
   const active = workspaces.find((w) => w.id === activeId) || workspaces[0];
   const [moreOpen, setMoreOpen] = useState(false);
@@ -186,6 +190,16 @@ export function WorkspaceBar({
               <line x1="3" y1="10" x2="21" y2="10"/>
             </svg>
           </button>
+          {/* ── IDE buttons ── */}
+          {onToggleSearch && (
+            <button className="ws-btn" onClick={onToggleSearch} title="Search files (Cmd+Shift+F)">🔍</button>
+          )}
+          {onToggleGit && (
+            <button className="ws-btn" onClick={onToggleGit} title="Git source control (Cmd+Shift+G)">⎇</button>
+          )}
+          {onToggleSettings && (
+            <button className="ws-btn" onClick={onToggleSettings} title="Settings (Cmd+Shift+,)">⚙</button>
+          )}
         </div>
       </div>
     </div>
