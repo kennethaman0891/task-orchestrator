@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { CodeEditor, fileIcon } from './CodeEditor';
 import { SearchPanel } from './SearchPanel';
 import { GitSourceControl } from './GitSourceControl';
@@ -37,6 +37,8 @@ export function IDEView({
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('explorer');
   const [fileTree, setFileTree] = useState<TreeNode[]>([]);
   const [treeLoading, setTreeLoading] = useState(false);
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
+  const [loadingDirs, setLoadingDirs] = useState<Set<string>>(new Set());
   const [sidebarWidth, setSidebarWidth] = useState(240);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
@@ -63,19 +65,22 @@ export function IDEView({
     }
   };
 
-  const handleFileClick = (node: TreeNode) => {
+  const toggleDir = useCallback((path: string) => {
+    setExpandedDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }, []);
+
+  const handleFileClick = async (node: TreeNode) => {
     if (!node.isDir) {
       handleOpenFile(node.path, node.name);
-    } else {
-      loadDir(node).then((expanded) => {
-        setFileTree((prev) => updateNode(prev, expanded.path, expanded));
-      });
+      return;
     }
-  };
-
-  const loadDir = async (node: TreeNode): Promise<TreeNode> => {
-    if (!node.isDir) return node;
     try {
+      setLoadingDirs((prev) => new Set(prev).add(node.path));
       const result = await listFiles(node.path);
       const children: TreeNode[] = (result.files || []).map((e: FileEntry) => ({
         name: e.name,
@@ -83,12 +88,19 @@ export function IDEView({
         isDir: e.is_dir,
         size: e.size,
         mtime: e.mtime,
-        children: [],
       }));
       children.sort((a, b) => a.name.localeCompare(b.name));
-      return { ...node, children };
+      const updatedNode = { ...node, children };
+      setFileTree((prev) => updateNode(prev, node.path, updatedNode));
+      setExpandedDirs((prev) => new Set(prev).add(node.path));
     } catch {
-      return node;
+      onToast('Failed to load directory', true);
+    } finally {
+      setLoadingDirs((prev) => {
+        const next = new Set(prev);
+        next.delete(node.path);
+        return next;
+      });
     }
   };
 
@@ -157,7 +169,14 @@ export function IDEView({
           </div>
           <div className="ide-sidebar-content">
             {sidebarTab === 'explorer' && !treeLoading && (
-              <FileTree nodes={fileTree} onFileClick={handleFileClick} activeFile={activeFile} />
+              <FileTree
+                nodes={fileTree}
+                onFileClick={handleFileClick}
+                activeFile={activeFile}
+                expandedDirs={expandedDirs}
+                loadingDirs={loadingDirs}
+                toggleDir={toggleDir}
+              />
             )}
             {sidebarTab === 'explorer' && treeLoading && (
               <div className="ide-loading">Loading files...</div>
@@ -205,12 +224,18 @@ export function IDEView({
           {/* Breadcrumbs */}
           {activeFile && (
             <div className="ide-breadcrumbs">
-              {activeFile.split('/').filter(Boolean).map((part, i) => (
-                <span key={i} className="ide-breadcrumb">
-                  {i > 0 && <span className="breadcrumb-sep">/</span>}
-                  <span className="breadcrumb-part">{part}</span>
-                </span>
-              ))}
+              {(() => {
+                const segments = activeFile.split('/').filter(Boolean);
+                return segments.map((seg, idx) => {
+                  const segPath = segments.slice(0, idx + 1).join('/');
+                  return (
+                    <span key={segPath} className="ide-breadcrumb">
+                      {idx > 0 && <span className="breadcrumb-sep">/</span>}
+                      <span className="breadcrumb-part">{seg}</span>
+                    </span>
+                  );
+                });
+              })()}
             </div>
           )}
 
@@ -252,17 +277,93 @@ export function IDEView({
   );
 }
 
-function FileTree({ nodes, onFileClick, activeFile }: { nodes: TreeNode[]; onFileClick: (node: TreeNode) => void; activeFile: string | null }) {
+function FileTree({
+  nodes,
+  onFileClick,
+  activeFile,
+  expandedDirs,
+  loadingDirs,
+  toggleDir,
+}: {
+  nodes: TreeNode[];
+  onFileClick: (node: TreeNode) => void;
+  activeFile: string | null;
+  expandedDirs: Set<string>;
+  loadingDirs: Set<string>;
+  toggleDir: (path: string) => void;
+}) {
   return (
     <div className="ide-file-tree">
       {nodes.map((node) => (
-        <div key={node.path} className="ide-tree-item">
-          <button className={`ide-tree-row ${node.path === activeFile ? 'active' : ''}`} onClick={() => onFileClick(node)}>
-            <span className="ide-tree-icon">{node.isDir ? '📁' : fileIcon(node.name)}</span>
-            <span className="ide-tree-name">{node.name}</span>
-          </button>
-        </div>
+        <TreeNodeItem
+          key={node.path}
+          node={node}
+          onFileClick={onFileClick}
+          activeFile={activeFile}
+          expandedDirs={expandedDirs}
+          loadingDirs={loadingDirs}
+          toggleDir={toggleDir}
+        />
       ))}
+    </div>
+  );
+}
+
+function TreeNodeItem({
+  node,
+  onFileClick,
+  activeFile,
+  expandedDirs,
+  loadingDirs,
+  toggleDir,
+}: {
+  node: TreeNode;
+  onFileClick: (node: TreeNode) => void;
+  activeFile: string | null;
+  expandedDirs: Set<string>;
+  loadingDirs: Set<string>;
+  toggleDir: (path: string) => void;
+}) {
+  const isExpanded = expandedDirs.has(node.path);
+  const isLoading = loadingDirs.has(node.path);
+
+  return (
+    <div className="ide-tree-item">
+      <button
+        className={`ide-tree-row ${node.path === activeFile ? 'active' : ''}`}
+        onClick={() => {
+          if (node.isDir) toggleDir(node.path);
+          onFileClick(node);
+        }}
+      >
+        {node.isDir ? (
+          <>
+            <span className="ide-tree-toggle" title={isExpanded ? 'Collapse' : 'Expand'}>
+              {isLoading ? '⟳' : isExpanded ? '▾' : '▸'}
+            </span>
+            <span className="ide-tree-icon">📁</span>
+          </>
+        ) : (
+          <span className="ide-tree-icon" style={{ flex: '0 0 20px' }} />
+        )}
+        <span className="ide-tree-name">{node.name}</span>
+        {isLoading && <span className="ide-tree-loading">⏳</span>}
+      </button>
+      {node.isDir && isExpanded && node.children && node.children.length > 0 && (
+        <div className="ide-tree-children">
+          {node.children.map((child) => (
+            <TreeNodeItem
+              key={child.path}
+              node={child}
+              onFileClick={onFileClick}
+              activeFile={activeFile}
+              expandedDirs={expandedDirs}
+              loadingDirs={loadingDirs}
+              toggleDir={toggleDir}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

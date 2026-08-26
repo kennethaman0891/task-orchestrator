@@ -3220,6 +3220,10 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .ide-tree-row.active { background: rgba(74, 158, 255, 0.15); color: var(--accent); }
 .ide-tree-icon { font-size: 14px; flex: 0 0 20px; display: flex; align-items: center; justify-content: center; }
 .ide-tree-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ide-tree-toggle { font-size: 10px; flex: 0 0 12px; display: flex; align-items: center; justify-content: center; opacity: 0.6; cursor: pointer; user-select: none; }
+.ide-tree-toggle:hover { opacity: 1; }
+.ide-tree-loading { font-size: 10px; opacity: 0.5; }
+.ide-tree-children { padding-left: 12px; }
 .ide-editor-area { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--panel); }
 .ide-editor-tabs { display: flex; align-items: flex-end; gap: 0; background: var(--activity-bar); border-bottom: 1px solid var(--border); overflow-x: auto; flex-shrink: 0; }
 .ide-tab { display: flex; align-items: center; gap: 6px; padding: 8px 12px; background: transparent; border: none; border-right: 1px solid var(--border); color: var(--muted); font-size: 12px; cursor: pointer; min-width: 100px; max-width: 200px; position: relative; white-space: nowrap; }
