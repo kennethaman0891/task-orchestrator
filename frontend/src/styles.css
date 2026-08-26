@@ -602,7 +602,7 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .editor-header { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--border); }
 .editor-filename { font-size: 12px; font-weight: 600; }
 .editor-actions { display: flex; gap: 6px; }
-.editor-host { flex: 1 1 0%; min-height: 0; overflow: hidden; }
+.editor-host { flex: 1 1 0%; min-height: 0; overflow: hidden; position: relative; }
 .editor-host .cm-editor { height: 100%; }
 .editor-host .cm-scroller { overflow: auto; }
 
@@ -3270,3 +3270,14 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .ide-status-item:hover { opacity: 0.8; }
 .ide-dirty { animation: pulse 1.5s infinite; }
 .dirty-dot-mini { color: var(--accent); font-size: 10px; margin-left: auto; }
+
+/* ── CodeMirror Line Numbers Fix ─────────────────────────────────────────── */
+.cm-editor { height: 100% !important; }
+.cm-scroller { overflow: auto !important; }
+.cm-gutters { background: var(--bg) !important; border-right: 1px solid var(--border) !important; }
+.cm-lineNumbers .cm-gutterElement { 
+  padding: 0 8px 0 12px !important; 
+  color: var(--muted) !important;
+  min-width: 40px !important;
+  text-align: right !important;
+}
