@@ -2,11 +2,12 @@ import { useState } from 'react';
 import type { Workspace } from '../workspace';
 import { TEMPLATES } from '../workspace';
 import { FileBrowser } from './FileBrowser';
-import { modifierLabel } from '../lib/format';
+import { modifierLabel, baseName } from '../lib/format';
 
 interface Props {
   workspaces: Workspace[];
   activeId: string;
+  activeWorkspace?: Workspace;
   onSelectWorkspace: (id: string) => void;
   onRenameWorkspace: (id: string, name: string) => void;
   onCloseWorkspace: (id: string) => void;
@@ -15,7 +16,7 @@ interface Props {
 }
 
 export function Sidebar({
-  workspaces, activeId, onSelectWorkspace, onRenameWorkspace,
+  workspaces, activeId, activeWorkspace, onSelectWorkspace, onRenameWorkspace,
   onCloseWorkspace, onNewWorkspace, onOpenFile,
 }: Props) {
   const [filesOpen, setFilesOpen] = useState(false);
@@ -96,7 +97,7 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* ── Files (collapsible) ── */}
+      {/* ── Files (collapsible, workspace-linked) ── */}
       <div className="sidebar-section">
         <div
           className="sidebar-title sidebar-title-toggle"
@@ -106,10 +107,18 @@ export function Sidebar({
         >
           <span className={`sidebar-chevron ${filesOpen ? 'open' : ''}`}>▸</span>
           Files
+          {activeWorkspace?.projectPath && (
+            <span className="sidebar-ws-path" title={activeWorkspace.projectPath}>
+              {baseName(activeWorkspace.projectPath)}
+            </span>
+          )}
         </div>
         {filesOpen && (
           <div className="sidebar-files-body">
-            <FileBrowser onOpenFile={onOpenFile} />
+            <FileBrowser 
+               
+              onOpenFile={onOpenFile} 
+            />
           </div>
         )}
       </div>

@@ -502,6 +502,7 @@ export default function App() {
       : undefined;
     const ws = newWorkspace(name, (config.template || 4) as TemplateKey);
     ws.projectPath = config.projectPath || undefined;
+    ws.command = config.command || undefined;
     setWorkspaces((w) => [...w, ws]);
     setActiveId(ws.id);
 
@@ -1201,6 +1202,7 @@ export default function App() {
       <div className={`app-body ${sidebarOpen ? 'with-sidebar' : ''}`}>
         {sidebarOpen && (
           <Sidebar
+          activeWorkspace={activeWs}
             workspaces={workspaces}
             activeId={activeWs?.id || ''}
             onSelectWorkspace={(id) => { setActiveId(id); setView('workspace'); }}

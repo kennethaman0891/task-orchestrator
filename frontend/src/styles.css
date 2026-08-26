@@ -3295,3 +3295,23 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
   margin-right: 8px;
   object-fit: contain;
 }
+
+/* ── Workspace Path Indicator ─────────────────────────────────────────── */
+.sidebar-ws-path {
+  font-size: 10px;
+  color: var(--muted);
+  font-weight: normal;
+  margin-left: 8px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  max-width: 120px;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.sidebar-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}

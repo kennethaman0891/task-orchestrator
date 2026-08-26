@@ -58,6 +58,7 @@ export interface Workspace {
   template: TemplateKey;
   panes: WorkspacePane[];
   projectPath?: string;
+  command?: string;
   /** Auto-expand a pane to full workspace when a full-screen CLI starts. */
   autoExpandTui?: boolean;
   /**
