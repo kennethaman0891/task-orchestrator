@@ -55,9 +55,13 @@ interface Props {
   name: string;
   onClose: () => void;
   onToast: (msg: string, error?: boolean) => void;
+  /** Jump to this line number when the editor loads (from terminal link clicks). */
+  gotoLine?: number;
+  /** Called when content has unsaved changes — used for tab dirty indicator. */
+  onChange?: (dirty: boolean) => void;
 }
 
-export function CodeEditor({ path, name, onClose, onToast }: Props) {
+export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const saveTimerRef = useRef<number | undefined>(undefined);
@@ -110,15 +114,20 @@ export function CodeEditor({ path, name, onClose, onToast }: Props) {
           // Lint gutter always visible; linter runs only when enabled
           lintGutter(),
           ...(lintEnabled ? [simpleLinter] : []),
-          // Minimap — right-side overview panel
+          // Minimap — proper implementation with content
           showMinimap.of({
-            create: () => ({ dom: document.createElement('div') }),
+            create: () => {
+              const dom = document.createElement('div');
+              dom.className = 'cm-minimap';
+              return { dom };
+            },
             displayText: 'blocks',
             showOverlay: 'mouse-over',
           }),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               hasChangesRef.current = true;
+              onChange?.(true);
               if (autoSave) {
                 clearTimeout(saveTimerRef.current);
                 saveTimerRef.current = window.setTimeout(() => {
@@ -144,7 +153,17 @@ export function CodeEditor({ path, name, onClose, onToast }: Props) {
       viewRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, name]);
+  }, [path, name, gotoLine]);
+
+  // Jump to line after editor loads
+  useEffect(() => {
+    if (!gotoLine || !viewRef.current) return;
+    const view = viewRef.current;
+    const line = view.state.doc.line(gotoLine);
+    view.dispatch({ selection: { anchor: line.from } });
+    // Clear pending line after using it
+    (window as any).__tto_pending_goto_line = null;
+  }, [gotoLine]);
 
   // Re-sync autoSave state when it changes externally
   useEffect(() => {
@@ -216,6 +235,7 @@ export function CodeEditor({ path, name, onClose, onToast }: Props) {
     if (!view) return;
     await doSave(view, path, name, onToast);
     hasChangesRef.current = false;
+    onChange?.(false);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, name, onToast]);
 

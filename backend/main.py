@@ -56,6 +56,9 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
+# Import file watcher
+from file_watcher import watch_directory, stop_watching, get_workspace_root
+
 STATE_DIR = Path.home() / ".tto-web"
 STATE_FILE = STATE_DIR / "state.json"
 
@@ -774,6 +777,8 @@ async def startup():
     asyncio.create_task(output_loop())
     asyncio.create_task(completion_loop())
     _start_remote_loops()
+    # File watcher started on-demand per workspace (not global home dir)
+    
 
 @app.on_event("shutdown")
 async def shutdown():
@@ -3253,6 +3258,155 @@ async def get_git_branch(path: str = ""):
         return {"branch": branch if branch else None}
     except Exception:
         return {"branch": None}
+
+
+# --- File watcher (on-demand per workspace) ---
+
+@app.get("/api/watcher/start")
+async def start_watcher(path: str = ""):
+    """Start file watching for a specific directory."""
+    try:
+        target = _safe_path(path) if path else Path.home()
+        from file_watcher import watch_directory
+        asyncio.create_task(watch_directory(str(target), broadcast_state))
+        return {"ok": True, "watching": str(target)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+# --- Git diff, stage, unstage endpoints ---
+
+@app.get("/api/git/diff")
+async def get_git_diff(path: str = ""):
+    """Return git diff for a specific file."""
+    try:
+        target = _safe_path(path) if path else Path.home()
+        git_root = _find_git_root(target)
+        if not git_root:
+            return {"diff": None, "error": "Not a git repo"}
+        rc, stdout, stderr = _run_git(git_root, ["diff", "HEAD", "--", path])
+        if rc == 0:
+            return {"diff": stdout if stdout.strip() else None}
+        return {"diff": None, "error": stderr.strip() or "No changes"}
+    except Exception as e:
+        return {"diff": None, "error": str(e)}
+
+
+@app.post("/api/git/stage")
+async def stage_files(paths: str = ""):
+    """Stage files for commit."""
+    try:
+        target = Path.home()
+        git_root = _find_git_root(target)
+        if not git_root:
+            raise HTTPException(400, "Not a git repo")
+        if not paths:
+            # Stage all
+            rc, _, _ = _run_git(git_root, ["add", "."])
+        else:
+            files = [p.strip() for p in paths.split(",") if p.strip()]
+            rc, _, _ = _run_git(git_root, ["add"] + files)
+        return {"ok": rc == 0}
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
+@app.post("/api/git/unstage")
+async def unstage_files(paths: str = ""):
+    """Unstage files (reset index)."""
+    try:
+        target = Path.home()
+        git_root = _find_git_root(target)
+        if not git_root:
+            raise HTTPException(400, "Not a git repo")
+        if not paths:
+            rc, _, _ = _run_git(git_root, ["reset"])
+        else:
+            files = [p.strip() for p in paths.split(",") if p.strip()]
+            rc, _, _ = _run_git(git_root, ["reset"] + files)
+        return {"ok": rc == 0}
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
+# --- Project-wide search endpoint ---
+
+@app.get("/api/search")
+async def search_files(query: str = "", path: str = "", max_results: int = 50):
+    """Search file contents across workspace. Max depth 5, max 500 files scanned."""
+    try:
+        search_root = _safe_path(path) if path else Path.home()
+        if not search_root.exists():
+            return {"results": []}
+        
+        query_lower = query.lower()
+        results = []
+        excluded = {"node_modules", ".git", "venv", ".venv", "__pycache__", "dist", "build", ".DS_Store", "target", ".freebuff", "graphify-out"}
+        scanned = 0
+        max_files = 500
+        max_depth = 5
+        
+        for fpath in search_root.rglob("*"):
+            if scanned >= max_files:
+                break
+            if fpath.is_dir():
+                continue
+            # Skip excluded dirs
+            rel = str(fpath.relative_to(search_root))
+            depth = len(rel.split("/"))
+            if depth > max_depth:
+                continue
+            if any(ex in rel.split("/") for ex in excluded):
+                continue
+            # Skip binary-like extensions
+            if fpath.suffix in {".pyc", ".o", ".so", ".dll", ".exe", ".bin", ".map", ".min.js", ".png", ".jpg", ".ico", ".icns"}:
+                continue
+            if len(results) >= max_results:
+                break
+            scanned += 1
+            try:
+                content = fpath.read_text(errors="ignore")
+                lines = content.split("\n")
+                for i, line in enumerate(lines, 1):
+                    if query_lower in line.lower():
+                        idx = line.lower().index(query_lower)
+                        results.append({
+                            "file": rel,
+                            "line": i,
+                            "content": line.strip()[:200],
+                            "match": line[max(0,idx-20):idx+len(query)+20].strip(),
+                        })
+                        if len(results) >= max_results:
+                            break
+            except (OSError, UnicodeDecodeError):
+                continue
+        
+        return {"results": results[:max_results], "scanned": scanned}
+    except Exception as e:
+        return {"results": [], "error": str(e)}
+
+
+        return {"branch": None}
+
+
+@app.post("/api/git/commit")
+async def commit_changes(message: str = ""):
+    """Create a git commit with the given message."""
+    try:
+        if not message or not message.strip():
+            raise HTTPException(400, "Commit message required")
+        target = Path.home()
+        git_root = _find_git_root(target)
+        if not git_root:
+            raise HTTPException(400, "Not a git repo")
+        rc, stdout, stderr = _run_git(git_root, ["commit", "-m", message])
+        if rc != 0:
+            raise HTTPException(500, stderr.strip() or "Commit failed")
+        return {"ok": True, "message": "Committed successfully"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(500, str(e))
 
 
 # --- Project upload (workspace wizard) ---

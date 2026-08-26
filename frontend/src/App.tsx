@@ -19,6 +19,9 @@ import { WorkspaceControlPanel, type ViewMode } from './components/WorkspaceCont
 import { SplitView } from './components/SplitView';
 import { CommandPalette } from './components/CommandPalette';
 import { GitStatusBadge } from './components/GitStatusBadge';
+import { GitSourceControl } from './components/GitSourceControl';
+import { SearchPanel } from './components/SearchPanel';
+import { SettingsModal } from './components/SettingsModal';
 import { TerminalPane } from './terminal/TerminalPane';
 import { TerminalInput } from './terminal/TerminalInput';
 import { tauri, listenEvent, isTauri, type EgoLiteStatus } from './terminal/channels';
@@ -83,11 +86,15 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [remoteOpen, setRemoteOpen] = useState(false);
   const [egoLite, setEgoLite] = useState<EgoLiteStatus | null>(null);
-  const [openFiles, setOpenFiles] = useState<{ path: string; name: string }[]>([]);
+  const [openFiles, setOpenFiles] = useState<{ path: string; name: string; dirty?: boolean }[]>([]);
   const [activeFile, setActiveFile] = useState<string | null>(null);
   // ── Command palette -------------------------------------------------------
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [availableFiles, setAvailableFiles] = useState<FileEntry[]>([]);
+  // ── IDE panels ----------------------------------------------------------
+  const [searchPanelOpen, setSearchPanelOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [gitPanelOpen, setGitPanelOpen] = useState(false);
 
   // ── New: focused terminal + view mode ──────────────────────────────────
   const [focusedTerminal, setFocusedTerminal] = useState<string | null>(null);
@@ -282,6 +289,18 @@ export default function App() {
       } else if (e.key === 'p' || e.key === 'P') {
         e.preventDefault();
         setCommandPaletteOpen((o) => !o);
+      } else if (e.shiftKey && (e.key === 'f' || e.key === 'F')) {
+        // Cmd+Shift+F: Open search panel
+        e.preventDefault();
+        setSearchPanelOpen((o) => !o);
+      } else if (e.key === ',' && e.shiftKey) {
+        // Cmd+Shift+, : Open settings
+        e.preventDefault();
+        setSettingsOpen((o) => !o);
+      } else if (e.key === 'g' && e.shiftKey) {
+        // Cmd+Shift+G: Toggle git panel
+        e.preventDefault();
+        setGitPanelOpen((o) => !o);
       } else if (/^[1-9]$/.test(e.key)) {
         e.preventDefault();
         const idx = Number(e.key) - 1;
@@ -685,12 +704,14 @@ export default function App() {
     showToast('Terminal killed');
   }, [showToast, focusedTerminal, workspaces]);
 
-  const handleOpenFile = (path: string, name: string) => {
+  const handleOpenFile = (path: string, name: string, lineNumber?: number) => {
     setActiveFile(path);
     setOpenFiles((prev) => {
       if (prev.some((f) => f.path === path)) return prev;
       return [...prev, { path, name }];
     });
+    // Store line number for gotoLine prop
+    (window as any).__tto_pending_goto_line = lineNumber || null;
   };
 
   /** Recursively fetch all files up to depth 4 for command palette search. */
@@ -1258,12 +1279,13 @@ export default function App() {
                           <div className="editor-tabs" style={{ flex: 'none' }}>
                             {openFiles.map((f) => (
                               <button
-                                key={f.path}
-                                className={`editor-tab ${f.path === activeFile ? 'active' : ''}`}
-                                onClick={() => setActiveFile(f.path)}
+                              key={f.path}
+                              className={`editor-tab ${f.path === activeFile ? 'active' : ''}${f.dirty ? ' dirty' : ''}`}
+                              onClick={() => setActiveFile(f.path)}
                               >
-                                <span className="editor-tab-icon">{fileIcon(f.name)}</span>
-                                {f.name}
+                              <span className="editor-tab-icon">{fileIcon(f.name)}</span>
+                              {f.dirty && <span className="dirty-dot">●</span>}
+                                  {f.name}
                                 <span
                                   className="editor-tab-close"
                                   onClick={(e) => {
@@ -1289,6 +1311,10 @@ export default function App() {
                             key={activeFile}
                             path={activeFile}
                             name={file.name}
+                            gotoLine={(window as any).__tto_pending_goto_line || undefined}
+                            onChange={(dirty) => {
+                              setOpenFiles((prev) => prev.map((f) => f.path === activeFile ? { ...f, dirty } : f));
+                            }}
                             onClose={() => {
                               setOpenFiles((prev) => prev.filter((f) => f.path !== activeFile));
                               setActiveFile((prev) => {
@@ -1614,6 +1640,27 @@ export default function App() {
         onNewWorkspace={() => openWizard()}
         files={availableFiles}
       />
+
+      {searchPanelOpen && (
+        <SearchPanel
+          onClose={() => setSearchPanelOpen(false)}
+          onOpenFile={handleOpenFile}
+        />
+      )}
+
+      {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
+
+      {gitPanelOpen && (
+        <div className="git-panel-overlay">
+          <div className="git-panel-wrapper">
+            <GitSourceControl
+              onToast={showToast}
+              onOpenFile={handleOpenFile}
+            />
+            <button className="git-panel-close" onClick={() => setGitPanelOpen(false)}>×</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

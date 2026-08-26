@@ -24,6 +24,43 @@ export function getGitStatus(workspacePath = ''): Promise<GitStatus> {
   return fetch(api(`/api/git/status${q}`)).then((res) => handle<GitStatus>(res));
 }
 
+export interface GitDiffResponse {
+  diff: string | null;
+  error?: string;
+}
+
+export function getGitDiff(filepath: string): Promise<GitDiffResponse> {
+  return fetch(api(`/api/git/diff?path=${encodeURIComponent(filepath)}`)).then((res) => handle<GitDiffResponse>(res));
+}
+
+export function stageFiles(paths: string): Promise<{ ok: boolean }> {
+  return fetch(api('/api/git/stage'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths }),
+  }).then((res) => handle<{ ok: boolean }>(res));
+}
+
+export function unstageFiles(paths: string): Promise<{ ok: boolean }> {
+  return fetch(api('/api/git/unstage'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths }),
+  }).then((res) => handle<{ ok: boolean }>(res));
+}
+
+export interface SearchResult {
+  file: string;
+  line: number;
+  content: string;
+  match: string;
+}
+
+export function searchFiles(query: string, searchPath = ''): Promise<{ results: SearchResult[] }> {
+  const q = searchPath ? `?query=${encodeURIComponent(query)}&path=${encodeURIComponent(searchPath)}&max_results=100` : `?query=${encodeURIComponent(query)}&max_results=100`;
+  return fetch(api(`/api/search${q}`)).then((res) => handle<{ results: SearchResult[] }>(res));
+}
+
 export interface FileList {
   path: string;
   files: FileEntry[];

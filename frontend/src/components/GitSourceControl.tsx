@@ -1,0 +1,193 @@
+import { useEffect, useState } from 'react';
+import { getGitStatus, getGitDiff, stageFiles, unstageFiles, type GitStatus } from '../api/client';
+import { fileIcon } from './CodeEditor';
+
+interface Props {
+  onToast?: (msg: string, error?: boolean) => void;
+  onOpenFile?: (path: string, name: string, lineNumber?: number) => void;
+}
+
+interface StagedFile {
+  path: string;
+  status: string;
+}
+
+export function GitSourceControl({ onToast, onOpenFile }: Props) {
+  const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
+  const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([]);
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [diffContent, setDiffContent] = useState<string>('');
+  const [commitMessage, setCommitMessage] = useState('');
+  const [isCommitting, setIsCommitting] = useState(false);
+
+  // Refresh git status periodically
+  useEffect(() => {
+    const refresh = async () => {
+      try {
+        const status = await getGitStatus();
+        setGitStatus(status);
+      } catch {}
+    };
+    refresh();
+    const interval = setInterval(refresh, 30000);
+    return () => clearInterval(interval);
+  }, []);
+
+  // Load diff when file selected
+  useEffect(() => {
+    if (!selectedFile || !gitStatus?.in_repo) {
+      setDiffContent('');
+      return;
+    }
+    getGitDiff(selectedFile).then((data) => {
+      setDiffContent(data.diff || '(No changes)');
+    }).catch(() => setDiffContent('(Error loading diff)'));
+  }, [selectedFile, gitStatus]);
+
+  const handleStage = async (filePath: string) => {
+    try {
+      await stageFiles(filePath);
+      setStagedFiles(prev => [...prev, { path: filePath, status: 'staged' }]);
+      onToast?.(`Staged ${filePath}`);
+    } catch (e: any) {
+      onToast?.(e.message || 'Failed to stage', true);
+    }
+  };
+
+  const handleUnstage = async (filePath: string) => {
+    try {
+      await unstageFiles(filePath);
+      setStagedFiles(prev => prev.filter(f => f.path !== filePath));
+      onToast?.(`Unstaged ${filePath}`);
+    } catch (e: any) {
+      onToast?.(e.message || 'Failed to unstage', true);
+    }
+  };
+
+  const handleCommit = async () => {
+    if (!commitMessage.trim()) {
+      onToast?.('Please enter a commit message', true);
+      return;
+    }
+    setIsCommitting(true);
+    try {
+      // Use fetch to call a new git commit endpoint instead of child_process
+      const res = await fetch(`/api/git/commit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: commitMessage }),
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || 'Commit failed');
+      onToast?.('Committed successfully');
+      setCommitMessage('');
+      // Refresh status
+      const status = await getGitStatus();
+      setGitStatus(status);
+      setStagedFiles([]);
+    } catch (e: any) {
+      onToast?.(e.message || 'Commit failed', true);
+    } finally {
+      setIsCommitting(false);
+    }
+  };
+
+  if (!gitStatus?.in_repo) {
+    return (
+      <div className="git-panel">
+        <div className="git-header">
+          <span className="git-icon">⎇</span>
+          <span>Source Control</span>
+        </div>
+        <div className="git-empty">Not a git repository</div>
+      </div>
+    );
+  }
+
+  const changedFiles = gitStatus.files.filter(f => f.status !== '??');
+  const untrackedFiles = gitStatus.files.filter(f => f.status === '??');
+
+  return (
+    <div className="git-panel">
+      <div className="git-header">
+        <span className="git-icon">⎇</span>
+        <span>Source Control</span>
+        {gitStatus.branch && <span className="git-branch">{gitStatus.branch}</span>}
+      </div>
+
+      {/* Staged files */}
+      {stagedFiles.length > 0 && (
+        <div className="git-section">
+          <div className="git-section-title">Staged Changes</div>
+          {stagedFiles.map(f => (
+            <div key={f.path} className="git-file-row staged">
+              <span className="git-file-icon">{fileIcon(f.path)}</span>
+              <span className="git-file-name" onClick={() => { setSelectedFile(f.path); onOpenFile?.(f.path, f.path.split('/').pop() || f.path); }}>{f.path}</span>
+              <button className="git-action-btn" onClick={() => handleUnstage(f.path)}>✕</button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Changed files */}
+      {changedFiles.length > 0 && (
+        <div className="git-section">
+          <div className="git-section-title">Changes ({changedFiles.length})</div>
+          {changedFiles.slice(0, 20).map(f => {
+            const isStaged = stagedFiles.some(sf => sf.path === f.path);
+            return (
+              <div key={f.path} className={`git-file-row ${isStaged ? 'staged' : ''}`}>
+                <span className="git-status-tag">{f.status}</span>
+                <span className="git-file-icon">{fileIcon(f.path)}</span>
+                <span className="git-file-name" onClick={() => { setSelectedFile(f.path); onOpenFile?.(f.path, f.path.split('/').pop() || f.path); }}>{f.path}</span>
+                {!isStaged && <button className="git-action-btn" onClick={() => handleStage(f.path)}>+</button>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Untracked files */}
+      {untrackedFiles.length > 0 && (
+        <div className="git-section">
+          <div className="git-section-title">Untracked ({untrackedFiles.length})</div>
+          {untrackedFiles.slice(0, 10).map(f => (
+            <div key={f.path} className="git-file-row untracked">
+              <span className="git-file-icon">{fileIcon(f.path)}</span>
+              <span className="git-file-name">{f.path}</span>
+              <button className="git-action-btn" onClick={() => handleStage(f.path)}>+</button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Diff viewer */}
+      {selectedFile && (
+        <div className="git-diff-section">
+          <div className="git-diff-header">
+            <span>{selectedFile}</span>
+            <button className="git-close-btn" onClick={() => setSelectedFile(null)}>×</button>
+          </div>
+          <pre className="git-diff-content">{diffContent}</pre>
+        </div>
+      )}
+
+      {/* Commit section */}
+      <div className="git-commit-section">
+        <textarea
+          className="git-commit-input"
+          value={commitMessage}
+          onChange={(e) => setCommitMessage(e.target.value)}
+          placeholder="Commit message..."
+          rows={3}
+        />
+        <div className="git-commit-actions">
+          <button className="git-commit-btn" onClick={handleCommit} disabled={isCommitting || !commitMessage.trim()}>
+            {isCommitting ? 'Committing...' : 'Commit'}
+          </button>
+          <button className="git-stage-all-btn" onClick={() => stageFiles('')}>Stage All</button>
+        </div>
+      </div>
+    </div>
+  );
+}
