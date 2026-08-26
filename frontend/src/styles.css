@@ -3245,7 +3245,7 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .breadcrumb-sep { margin: 0 4px; }
 .breadcrumb-part { padding: 2px 4px; border-radius: 4px; }
 .breadcrumb-part:hover { background: var(--hover); color: var(--text); }
-.ide-editor-content { flex: 1; overflow: hidden; min-height: 0; }
+.ide-editor-content { flex: 1; overflow: auto; min-height: 0; }
 .ide-empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 12px; }
 .empty-logo { font-size: 48px; color: var(--muted); }
 .empty-text { color: var(--muted); font-size: 14px; }
