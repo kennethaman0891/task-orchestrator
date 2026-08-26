@@ -116,8 +116,8 @@ export function Sidebar({
         {filesOpen && (
           <div className="sidebar-files-body">
             <FileBrowser 
-               
-              onOpenFile={onOpenFile} 
+               initialPath={activeWorkspace?.projectPath || ''}
+               onOpenFile={onOpenFile} 
             />
           </div>
         )}
