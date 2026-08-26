@@ -81,13 +81,12 @@ interface Props {
 }
 
 export function FileBrowser({ onOpenFile, onToast = () => {}, initialPath }: Props) {
-  const [path, setPath] = useState('');
-
-  // Reset to initial path when workspace changes
+  const [path, setPath] = useState(initialPath || ''); // Initialize from workspace path
+  // Reset path when workspace changes
   useEffect(() => {
-    console.log('[FileBrowser] initialPath changed:', initialPath);
     setPath(initialPath || '');
   }, [initialPath]);
+
   const [menuPos, setMenuPos] = useState<MenuPos | null>(null);
   const [menuTarget, setMenuTarget] = useState<MenuTarget | null>(null);
 
@@ -304,8 +303,8 @@ function FileTree({
             ) : (
               <span
                 className="fb-name"
-                onClick={() => { setPath(full); setExpanded((e) => ({ ...e, [full]: true })); }}
-                onDoubleClick={() => { setRenaming(full); setRenameValue(d.name); }}
+                onClick={() => setExpanded((e) => ({ ...e, [full]: !e[full] }))}
+                onDoubleClick={() => { setPath(full); setExpanded((e) => ({ ...e, [full]: true })); }}
                 title={full}
               >
                 📁 {d.name}
