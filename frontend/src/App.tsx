@@ -1,0 +1,1619 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTerminals } from './hooks/useTerminals';
+import { LiveClock } from './components/LiveClock';
+import { StatsBar, StatsBarCompact } from './components/StatsBar';
+import { AddTerminalCard } from './components/AddTerminalCard';
+import { WorkspaceMemory } from './components/WorkspaceMemory';
+import { CEOScheduler } from './components/CEOScheduler';
+import { WorkspaceTaskCenter } from './components/WorkspaceTaskCenter';
+import { KanbanBoard } from './components/KanbanBoard';
+import { RemoteControlPanel } from './components/RemoteControlPanel';
+import { CodeEditor, fileIcon } from './components/CodeEditor';
+import { TokenUsage } from './components/TokenUsage';
+import { Toast, type ToastState } from './components/Toast';
+import { WorkspaceBar, type View } from './components/WorkspaceBar';
+import { Sidebar } from './components/Sidebar';
+import { WorkspaceWizard, type WizardConfig } from './components/WorkspaceWizard';
+import { TerminalWorkspace } from './components/TerminalWorkspace';
+import { WorkspaceControlPanel, type ViewMode } from './components/WorkspaceControlPanel';
+import { SplitView } from './components/SplitView';
+import { CommandPalette } from './components/CommandPalette';
+import { GitStatusBadge } from './components/GitStatusBadge';
+import { TerminalPane } from './terminal/TerminalPane';
+import { TerminalInput } from './terminal/TerminalInput';
+import { tauri, listenEvent, isTauri, type EgoLiteStatus } from './terminal/channels';
+import { Scheduler } from './terminal/TerminalScheduler';
+import { TerminalManager } from './terminal/TerminalManager';
+import { isClosed, cleanModel, baseName } from './lib/format';
+import { launchCli, pushSessions, pushWorkspaces, fetchRemoteSessions, fetchRemoteWorkspaces, setTerminalAppliedModel, resetTerminalTasks, waitForOpencodeBoot, listFiles } from './api/client';
+import {
+  type Workspace, type TemplateKey, type GridMode, newWorkspace,
+  loadWorkspaces, saveWorkspaces, loadActiveWs, saveActiveWs,
+  loadTheme, saveTheme, applyTheme, computeResponsiveLayout,
+  templateCols, GRID_GAP,
+} from './workspace';
+import type { SessionMeta } from './terminal/types';
+import type { UnifiedTerminal } from './types';
+import type { FileEntry } from './api/client';
+import { useTerminalState } from './hooks/useTerminalState';
+
+/** Runs the workspace-restore pass exactly once per app launch (StrictMode-safe). */
+let restoreDone = false;
+
+/**
+ * Measure an element's size with a ResizeObserver (rAF-throttled).
+ * Drives the responsive grid engine — the workspace adapts to the ACTUAL
+ * container size (which already excludes header, toolbar and sidebar).
+ */
+function useElementSize<T extends HTMLElement>() {
+  const ref = useRef<T | null>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let raf = 0;
+    const measure = () => {
+      raf = 0;
+      setSize({ w: el.clientWidth, h: el.clientHeight });
+    };
+    const ro = new ResizeObserver(() => {
+      if (!raf) raf = requestAnimationFrame(measure);
+    });
+    ro.observe(el);
+    measure();
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, []);
+  return { ref, size };
+}
+
+/** Memoized terminal renderer — one terminal changing never re-renders the rest. */
+const TerminalPaneMemo = memo(TerminalPane);
+
+export default function App() {
+  const { terminals, tokenUsage, connected, lastUpdate } = useTerminals();
+  const [view, setView] = useState<View>('workspace');
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimer = useRef<number | undefined>(undefined);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>(() => loadWorkspaces());
+  const [activeId, setActiveId] = useState<string>(() => loadActiveWs());
+  const [theme, setTheme] = useState<string>(() => loadTheme());
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [remoteOpen, setRemoteOpen] = useState(false);
+  const [egoLite, setEgoLite] = useState<EgoLiteStatus | null>(null);
+  const [openFiles, setOpenFiles] = useState<{ path: string; name: string }[]>([]);
+  const [activeFile, setActiveFile] = useState<string | null>(null);
+  // ── Command palette -------------------------------------------------------
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [availableFiles, setAvailableFiles] = useState<FileEntry[]>([]);
+
+  // ── New: focused terminal + view mode ──────────────────────────────────
+  const [focusedTerminal, setFocusedTerminal] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<ViewMode>('focus');
+  // Pending lines indicator for auto-scroll
+  const [pendingLines, setPendingLines] = useState(0);
+
+  // ── Grid view state (for the card-grid layout tab) ─────────────────────
+  const [expandedPane, setExpandedPane] = useState<string | null>(null);
+  const manualExpandRef = useRef<Set<string>>(new Set());
+  const [selectedPane, setSelectedPane] = useState<string | null>(null);
+  const [proportionalPane, setProportionalPane] = useState<string | null>(null);
+  const proportionalSnapshot = useRef<{ cols: number[]; rows: number[] } | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const { ref: containerRef, size: containerSize } = useElementSize<HTMLDivElement>();
+  const autoExpandRef = useRef<Set<string>>(new Set());
+
+  // Per-terminal scroll state (ref-backed, no re-renders)
+  const {
+    isAutoScroll,
+    getPendingLines,
+    markAtBottom,
+    markScrolledUp,
+    markNewOutput,
+  } = useTerminalState();
+
+  useEffect(() => {
+    applyTheme(theme);
+    saveTheme(theme);
+  }, [theme]);
+
+  // --- Auto-fill projectPath from the directory the user ran `tto` from ---
+  useEffect(() => {
+    if (!isTauri()) return;
+    let done = false;
+    tauri.getLaunchCwd()
+      .then((cwd) => {
+        if (done || !cwd) return;
+        setWorkspaces((prev) => {
+          let changed = false;
+          const next = prev.map((ws) => {
+            if (!ws.projectPath) {
+              changed = true;
+              return { ...ws, projectPath: cwd };
+            }
+            return ws;
+          });
+          return changed ? next : prev;
+        });
+      })
+      .catch(() => {});
+    return () => { done = true; };
+  }, []);
+
+  // --- ego-lite browser automation status (Tauri only) ---
+  useEffect(() => {
+    if (!isTauri()) return;
+    tauri.egoLiteStatus().then(setEgoLite).catch(() => {});
+  }, []);
+
+  // --- Rust native session state ---
+  const [nativeSessions, setNativeSessions] = useState<SessionMeta[]>([]);
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
+
+  const [startupReady, setStartupReady] = useState(false);
+  useEffect(() => {
+    if (!isTauri() || !connected || startupReady) return;
+    resetTerminalTasks().finally(() => setStartupReady(true));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connected, startupReady]);
+
+  // Listen to Rust terminal-updated events and refresh the session list.
+  useEffect(() => {
+    if (!isTauri()) return;
+    Scheduler.start();
+    let unlisten: (() => void) | null = null;
+    const refresh = () => {
+      tauri.list()
+        .then((sessions) => {
+          setNativeSessions(sessions);
+          setSessionsLoaded(true);
+        })
+        .catch(() => {});
+    };
+    refresh();
+    listenEvent('terminal-updated', refresh).then((unsub) => { unlisten = unsub; });
+    return () => {
+      Scheduler.stop();
+      unlisten?.();
+    };
+  }, []);
+
+  // Desktop → sidecar: publish native session links
+  useEffect(() => {
+    if (!isTauri() || nativeSessions.length === 0) return;
+    const links = nativeSessions.map((s) => ({
+      id: s.id,
+      tty: s.tty || s.id,
+      cwd: s.cwd || '',
+      agent: s.agent || '',
+    }));
+    const h = setTimeout(() => { pushSessions(links); }, 800);
+    return () => clearTimeout(h);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nativeSessions]);
+
+  // Web/mobile client: hydrate from the shared sidecar state
+  useEffect(() => {
+    if (isTauri()) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const [ws, sess] = await Promise.all([fetchRemoteWorkspaces(), fetchRemoteSessions()]);
+        if (cancelled) return;
+        if (ws.length > 0) {
+          setWorkspaces(ws as Workspace[]);
+          setActiveId((cur) =>
+            (ws as Workspace[]).some((w) => w.id === cur) ? cur : (ws[0] as Workspace).id,
+          );
+        }
+        const metas: SessionMeta[] = sess
+          .filter((s) => s.id && s.tty)
+          .map((s) => ({
+            id: s.id,
+            workspace_id: '',
+            shell: '',
+            cwd: s.cwd || '',
+            title: s.agent || s.tty,
+            status: 'running' as const,
+            agent: s.agent || '',
+            created_at: 0,
+            last_activity: 0,
+            cols: 80,
+            rows: 24,
+            tui_active: false,
+            pid: 0,
+            tty: s.tty,
+          }));
+        if (metas.length > 0) {
+          setNativeSessions(metas);
+          setSessionsLoaded(true);
+        }
+      } catch {
+        /* sidecar not reachable yet — next reload retries */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  // Fetch top-level files on mount for command palette (recursive)
+  useEffect(() => {
+    loadAllFiles('', 0, 4).then((files) => setAvailableFiles(files.filter(f => !f.is_dir))).catch(() => {});
+  }, []);
+  const restoringRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!isTauri() || !sessionsLoaded) return;
+    if (restoreDone) return;
+    restoreDone = true;
+    const liveIds = new Set(nativeSessions.map((s) => s.id));
+    for (const ws of workspaces) {
+      for (const pane of ws.panes) {
+        if (!pane.tty || liveIds.has(pane.tty)) continue;
+        const key = `${ws.id}:${pane.id}`;
+        if (restoringRef.current.has(key)) continue;
+        restoringRef.current.add(key);
+        assignPane(ws.id, pane.id, null);
+        tauri
+          .create(ws.projectPath || undefined, ws.id, 80, 24)
+          .then((meta) => assignPane(ws.id, pane.id, meta.id))
+          .catch(() => {})
+          .finally(() => restoringRef.current.delete(key));
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nativeSessions, sessionsLoaded]);
+
+  useEffect(() => {
+    const active = workspaces.find((w) => w.id === activeId) || workspaces[0];
+    if (active) saveActiveWs(active.id);
+    saveWorkspaces(workspaces);
+    const h = setTimeout(() => { pushWorkspaces(workspaces); }, 600);
+    return () => clearTimeout(h);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaces, activeId]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      if (e.key === 't' || e.key === 'T') {
+        e.preventDefault();
+        setView('wizard');
+      } else if (e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        setCommandPaletteOpen((o) => !o);
+      } else if (/^[1-9]$/.test(e.key)) {
+        e.preventDefault();
+        const idx = Number(e.key) - 1;
+        if (workspaces[idx]) {
+          setActiveId(workspaces[idx].id);
+          setView('workspace');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspaces]);
+
+  const showToast = useCallback((message: string, error = false) => {
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    setToast({ message, error, id: Date.now() });
+    toastTimer.current = window.setTimeout(() => setToast(null), 4000);
+  }, []);
+
+  const activeWs = workspaces.find((w) => w.id === activeId) || workspaces[0];
+
+  // ── Unified terminal map ─────────────────────────────────────────────
+  const unifiedTerminals = useMemo(() => {
+    const merged: Record<string, UnifiedTerminal> = { ...terminals };
+    for (const s of nativeSessions) {
+      // Skip if we don't have a tty (shouldn't happen but safety check)
+      if (!s.tty) continue;
+
+      const key = s.tty;  // Always use tty as the key to match frontend terminals state
+      const existing = merged[key];
+      if (existing) {
+        // Preserve frontend data (including session_name) and add Rust-specific fields
+        merged[key] = { ...existing, session_id: s.id, rust_status: s.status };
+      } else {
+        // Create placeholder - session_name will be filled by backend data
+        merged[key] = {
+          tty: s.tty,
+          agent: s.agent || '',
+          cwd: s.cwd,
+          is_live: s.status === 'running',
+          tokens: { tokens_input: 0, tokens_output: 0, cost: 0, model: '', session_title: s.title },
+          // Seed with the Rust title; overwritten by backend-persisted
+          // session_name once the sidecar poll includes this tty.
+          session_name: s.title,
+          window_name: '',
+          pane_title: s.title,
+          session_context: '',
+          session_summary: '',
+          pending_cli: false,
+          live_output: '',
+          suggested_task: '',
+          current_task: null,
+          next_task: null,
+          queue: [],
+          history: [],
+          session_id: s.id,
+          rust_status: s.status,
+        };
+      }
+    }
+    return merged;
+  }, [terminals, nativeSessions]);
+
+  // Only live terminals appear in lists/dropdowns
+  const list = Object.keys(unifiedTerminals).filter((tty) => !isClosed(unifiedTerminals[tty]));
+
+  // Auto-focus the first terminal when sessions load and none is selected.
+  // Prevents the blank-screen / empty-state-on-startup issue.
+  useEffect(() => {
+    if (focusedTerminal || !sessionsLoaded) return;
+    if (isTauri()) {
+      if (nativeSessions.length === 0) return;
+      setFocusedTerminal(nativeSessions[0].id);
+    } else {
+      // Web fallback: auto-select first live sidecar terminal
+      if (list.length > 0) setFocusedTerminal(list[0]);
+    }
+  }, [nativeSessions, sessionsLoaded, focusedTerminal, list]);
+
+  // Every workspace pane's session id (pane.tty), across ALL workspaces, deduped.
+  // Passed to TerminalWorkspace so it can keep one xterm mounted per session and
+  // just show/hide on focus change — the fix for panes going blank on tab switch.
+  const allWorkspaceSessionIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const ws of workspaces) {
+      for (const p of ws.panes) {
+        if (p.tty) ids.push(p.tty);
+      }
+    }
+    return Array.from(new Set(ids));
+  }, [workspaces]);
+
+  const tcmAttachSessions = isTauri()
+    ? nativeSessions.map((s) => ({ id: s.id, label: `${s.id}${s.title ? ` · ${s.title}` : ''}` }))
+    : list.map((tty) => ({ id: tty, label: `${tty}${unifiedTerminals[tty].agent ? ` · ${unifiedTerminals[tty].agent}` : ''}` }));
+
+  // ── Remote task delivery watcher ─────────────────────────────────────
+  const deliveredTasksRef = useRef<Set<string>>(new Set());
+  const deliveryAttemptsRef = useRef<Map<string, number>>(new Map());
+  const appliedModelRef = useRef<Map<string, string>>(new Map());
+  const failedModelsRef = useRef<Set<string>>(new Set());
+  const recentSessionsRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    if (!isTauri() || !startupReady) return;
+    for (const entry of Object.values(unifiedTerminals)) {
+      const u = entry as UnifiedTerminal;
+      const sid = u.session_id;
+      const ct = u.current_task;
+      if (!sid || sid === entry.tty || !ct || ct.status !== 'running') continue;
+      const key = `${sid}:${ct.id}`;
+      if (deliveredTasksRef.current.has(key)) continue;
+      deliveredTasksRef.current.add(key);
+      const taskModel = (ct as any).model as string | undefined;
+      deliverToSession(sid, ct.description, taskModel).catch((e) => {
+        console.warn(`[tto] task delivery failed on ${sid}:`, e);
+        const attempts = (deliveryAttemptsRef.current.get(key) || 0) + 1;
+        deliveryAttemptsRef.current.set(key, attempts);
+        if (attempts < 3) deliveredTasksRef.current.delete(key);
+      });
+    }
+    if (deliveredTasksRef.current.size > 512) deliveredTasksRef.current.clear();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unifiedTerminals, startupReady]);
+
+  const deliverToSession = async (
+    sid: string,
+    description: string,
+    model?: string,
+  ) => {
+    const entry = Object.values(unifiedTerminals).find(
+      (u) => (u as UnifiedTerminal).session_id === sid,
+    ) as UnifiedTerminal | undefined;
+    const persisted = ((entry as unknown as { applied_model?: string })?.applied_model) || '';
+    const scanned = (entry as unknown as { opencode_running?: boolean; opencode_model?: string })
+      ?.opencode_running
+      ? ((entry as unknown as { opencode_model?: string })?.opencode_model ?? '')
+      : null;
+    const alreadyApplied = scanned !== null ? scanned : (appliedModelRef.current.get(sid) ?? persisted);
+    // Never /exit a session the wizard just created — the fresh CLI was
+    // launched intentionally; swapping models seconds later kills it.
+    const bornAt = recentSessionsRef.current.get(sid) || 0;
+    const sessionJustCreated = bornAt > 0 && Date.now() - bornAt < 15000;
+    if (model && alreadyApplied !== model && !failedModelsRef.current.has(`${sid}:${model}`) && !sessionJustCreated) {
+      const e = entry as unknown as { opencode_running?: boolean; opencode_pid?: number };
+      const opencodeRunning = !!e?.opencode_running;
+      const oldPid = e?.opencode_pid || 0;
+      if (opencodeRunning) {
+        await tauri.sendCommand(sid, '/exit');
+        await new Promise((r) => setTimeout(r, 4000));
+        await tauri.sendCommand(sid, `opencode -m ${model}`);
+      } else {
+        await tauri.sendCommand(sid, `opencode -m ${model}`);
+      }
+      let booted = await waitForOpencodeBoot(entry?.tty || '', oldPid, 30000);
+      if (!booted) {
+        failedModelsRef.current.add(`${sid}:${model}`);
+        console.warn(`[tto] model ${model} failed to launch on ${sid} — restoring bare opencode`);
+        await tauri.sendCommand(sid, 'opencode');
+        booted = await waitForOpencodeBoot(entry?.tty || '', oldPid, 20000);
+      } else {
+        await new Promise((r) => setTimeout(r, 1500));
+        appliedModelRef.current.set(sid, model);
+        if (entry?.tty) {
+          void setTerminalAppliedModel(entry.tty, model);
+        }
+      }
+      if (!booted) {
+        throw new Error(`opencode unavailable on ${entry?.tty || sid}`);
+      }
+    }
+    await tauri.sendCommand(sid, description);
+  };
+
+  // Workspace stats
+  const stats = useMemo(() => {
+    let live = 0;
+    let closed = 0;
+    let active = 0;
+    let done = 0;
+    let agents = 0;
+    for (const t of Object.values(unifiedTerminals)) {
+      if (t.is_live !== false && !(t.agent || '').includes('closed')) live++;
+      else closed++;
+      if (t.current_task && (t.current_task.status === 'running' || t.current_task.status === 'pending')) active++;
+      if (t.current_task && t.current_task.status === 'done') done++;
+      if (t.agent) agents++;
+    }
+    return { live, closed, active, done, agents };
+  }, [unifiedTerminals]);
+
+  const openWizard = () => setView('wizard');
+
+  const handleWizardCreate = async (config: WizardConfig) => {
+    const name = config.projectPath
+      ? baseName(config.projectPath) || 'Workspace'
+      : undefined;
+    const ws = newWorkspace(name, (config.template || 4) as TemplateKey);
+    ws.projectPath = config.projectPath || undefined;
+    setWorkspaces((w) => [...w, ws]);
+    setActiveId(ws.id);
+
+    if (isTauri()) {
+      const created: string[] = [];
+      for (const pane of ws.panes) {
+        try {
+          const meta = await tauri.create(ws.projectPath || undefined, ws.id, 80, 24);
+          assignPane(ws.id, pane.id, meta.id);
+          created.push(meta.id);
+        } catch (e) {
+          console.warn(`[tto] terminal_create failed for pane ${pane.id}:`, e);
+          /* pane stays empty */
+        }
+      }
+      if (created.length > 0) {
+        tauri.indexSet(ws.id, created).catch(() => {});
+        // Wait for shells to reach a prompt before typing — scaled with session
+        // count because each terminal_create is serialized on the Rust main thread
+        // (includes a `ps` subprocess per session).
+        await new Promise((r) => setTimeout(r, Math.min(1500, 500 + created.length * 120)));
+        if (config.command) {
+          // Stagger launches to avoid N CLIs (e.g. opencode) contending on shared
+          // per-project state and exiting at boot.
+          let i = 0;
+          for (const sid of created) {
+            try {
+              await tauri.sendCommand(sid, config.command);
+              recentSessionsRef.current.set(sid, Date.now());
+            } catch (e) {
+              console.warn(`[tto] launch command failed on ${sid}:`, e);
+            }
+            if (++i < created.length) await new Promise((r) => setTimeout(r, 200));
+          }
+        }
+      }
+      // Auto-focus the first terminal
+      if (created.length > 0) setFocusedTerminal(created[0]);
+    } else {
+      // Web fallback: bind panes to live sidecar terminals, skipping stale
+      // ttys the sidecar may still list but can no longer launch into.
+      const ttys = list.filter((t) => !isClosed(unifiedTerminals[t]));
+      ws.panes.forEach((p, i) => {
+        if (ttys[i]) assignPane(ws.id, p.id, ttys[i]);
+      });
+      const launchWithLog = (tty: string, cmd: string) =>
+        launchCli(tty, cmd).catch((e) => console.warn(`[tto] web launch failed on ${tty}:`, e));
+      if (ws.projectPath) {
+        for (const tty of ttys) {
+          launchWithLog(tty, `cd ${JSON.stringify(ws.projectPath)} && clear`);
+          await new Promise((r) => setTimeout(r, 150));
+        }
+      }
+      if (config.command) {
+        // Stagger CLI launches — same contention as the Tauri path.
+        await new Promise((r) => setTimeout(r, 300));
+        let wi = 0;
+        for (const tty of ttys) {
+          launchWithLog(tty, config.command);
+          if (++wi < ttys.length) await new Promise((r) => setTimeout(r, 200));
+        }
+      }
+      if (ttys.length > 0) setFocusedTerminal(ttys[0]);
+    }
+
+    setView('grid');
+    showToast(
+      `Workspace "${ws.name}" ready (${ws.template} terminals)` +
+      (config.command ? ` · launching ${config.command}` : ''),
+    );
+  };
+
+  const closeWorkspace = (id: string) => {
+    setWorkspaces((w) => {
+      const next = w.filter((x) => x.id !== id);
+      if (next.length === 0) {
+        const fresh = newWorkspace();
+        setActiveId(fresh.id);
+        return [fresh];
+      }
+      if (id === activeId) setActiveId(next[0].id);
+      return next;
+    });
+  };
+
+  const setTemplate = (ws: Workspace, tpl: TemplateKey) => {
+    setWorkspaces((all) =>
+      all.map((w) => {
+        if (w.id !== ws.id) return w;
+        const panes = Array.from({ length: tpl }, (_, i) => w.panes[i] ?? { id: `p-${w.id}-${i}`, tty: null });
+        const cols = templateCols(tpl);
+        const rows = Math.max(1, Math.ceil(tpl / cols));
+        return {
+          ...w, template: tpl, panes,
+          trackCols: Array.from({ length: cols }, () => 1),
+          trackRows: Array.from({ length: rows }, () => 1),
+        };
+      })
+    );
+  };
+
+  const assignPane = useCallback((wsId: string, paneId: string, tty: string | null) => {
+    setWorkspaces((all) =>
+      all.map((w) =>
+        w.id === wsId
+          ? { ...w, panes: w.panes.map((p) => (p.id === paneId ? { ...p, tty } : p)) }
+          : w
+      )
+    );
+  }, []);
+
+  const openInPane = async (wsId: string, paneId: string) => {
+    try {
+      const ws = workspaces.find((w) => w.id === wsId);
+      const meta = await tauri.create(
+        ws?.projectPath || undefined,
+        wsId,
+        80,
+        24,
+      );
+      assignPane(wsId, paneId, meta.id);
+      if (ws?.projectPath) {
+        await new Promise((r) => setTimeout(r, 400));
+        tauri.sendCommand(meta.id, `cd ${JSON.stringify(ws.projectPath)}`).catch(() => {});
+      }
+      setFocusedTerminal(meta.id);
+      showToast('Terminal ready');
+    } catch {
+      showToast('Failed to open terminal', true);
+    }
+  };
+
+  const attachInPane = async (wsId: string, paneId: string, sessionId: string) => {
+    try {
+      assignPane(wsId, paneId, sessionId);
+      setFocusedTerminal(sessionId);
+      showToast(`Attached to ${sessionId}`);
+    } catch {
+      showToast('Failed to attach', true);
+    }
+  };
+
+  const handleNewTerminal = useCallback(async () => {
+    if (view === 'wizard') {
+      setView('workspace');
+      return;
+    }
+    if (activeWs) {
+      try {
+        const meta = await tauri.create(
+          activeWs.projectPath || undefined,
+          activeWs.id,
+          80,
+          24,
+        );
+        const emptyPane = activeWs.panes.find((p) => !p.tty);
+        if (emptyPane) {
+          assignPane(activeWs.id, emptyPane.id, meta.id);
+        } else {
+          showToast('All panes full — close one first or increase template size');
+        }
+        if (activeWs.projectPath) {
+          await new Promise((r) => setTimeout(r, 400));
+          tauri.sendCommand(meta.id, `cd ${JSON.stringify(activeWs.projectPath)}`).catch(() => {});
+        }
+        setFocusedTerminal(meta.id);
+        if (view !== 'workspace') setView('workspace');
+        showToast('Terminal ready');
+      } catch {
+        showToast('Failed to create terminal', true);
+      }
+    } else {
+      showToast('Open a workspace first', true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, activeWs, assignPane, showToast]);
+
+  const handlePaneRestart = useCallback(async (id: string) => {
+    await tauri.restart(id);
+    showToast('Terminal restarted');
+  }, [showToast]);
+
+  const handlePaneKill = useCallback(async (id: string) => {
+    await tauri.close(id);
+    setWorkspaces((all) =>
+      all.map((w) => ({
+        ...w,
+        panes: w.panes.map((p) => (p.tty === id ? { ...p, tty: null } : p)),
+      })),
+    );
+    // If the killed terminal was focused, focus another
+    if (focusedTerminal === id) {
+      const ws = workspaces.find((w) => w.panes.some((p) => p.tty === id));
+      if (ws) {
+        const next = ws.panes.find((p) => p.tty && p.tty !== id);
+        setFocusedTerminal(next?.tty || null);
+      } else {
+        setFocusedTerminal(null);
+      }
+    }
+    showToast('Terminal killed');
+  }, [showToast, focusedTerminal, workspaces]);
+
+  const handleOpenFile = (path: string, name: string) => {
+    setActiveFile(path);
+    setOpenFiles((prev) => {
+      if (prev.some((f) => f.path === path)) return prev;
+      return [...prev, { path, name }];
+    });
+  };
+
+  /** Recursively fetch all files up to depth 4 for command palette search. */
+  async function loadAllFiles(
+    path: string,
+    depth: number,
+    maxDepth: number,
+  ): Promise<FileEntry[]> {
+    try {
+      const result = await listFiles(path);
+      const entries = (result.files || []).map((f) => ({
+        ...f,
+        path: path ? `${path}/${f.name}` : f.name,
+        size: f.size ?? null,
+        mtime: f.mtime ?? 0,
+      }));
+      if (depth >= maxDepth) return entries;
+      const dirs = entries.filter((e) => e.is_dir);
+      const rest = entries.filter((e) => !e.is_dir);
+      const subEntries = await Promise.all(
+        dirs.slice(0, 20).map((d) => loadAllFiles(d.path, depth + 1, maxDepth)),
+      );
+      return [...rest, ...subEntries.flat()];
+    } catch { return []; }
+  }
+
+  // ── Grid view: layout + expand/restore/drag logic ──────────────────────
+  const layoutFor = (ws: Workspace) =>
+    computeResponsiveLayout({
+      count: ws.panes.length,
+      width: containerSize.w,
+      mode: ws.layoutMode ?? 'auto',
+      gap: GRID_GAP,
+      maxColumns: ws.maxColumns,
+      templateCols: templateCols(ws.template),
+    });
+
+  const tracksFor = (ws: Workspace) => {
+    const layout = layoutFor(ws);
+    const cols = ws.trackCols && ws.trackCols.length === layout.cols ? ws.trackCols : Array.from({ length: layout.cols }, () => 1);
+    const rows = ws.trackRows && ws.trackRows.length === layout.rows ? ws.trackRows : Array.from({ length: layout.rows }, () => 1);
+    return { cols, rows, layout };
+  };
+
+  const setTrack = (wsId: string, axis: 'col' | 'row', index: number, weight: number) => {
+    const w = Math.max(0.5, Math.min(10, weight));
+    setWorkspaces((all) =>
+      all.map((x) => {
+        if (x.id !== wsId) return x;
+        const layout = layoutFor(x);
+        if (axis === 'col') {
+          const cols = [...(x.trackCols && x.trackCols.length === layout.cols ? x.trackCols : Array.from({ length: layout.cols }, () => 1))];
+          if (index >= 0 && index < cols.length) cols[index] = w;
+          return { ...x, trackCols: cols };
+        }
+        const rows = [...(x.trackRows && x.trackRows.length === layout.rows ? x.trackRows : Array.from({ length: layout.rows }, () => 1))];
+        if (index >= 0 && index < rows.length) rows[index] = w;
+        return { ...x, trackRows: rows };
+      })
+    );
+  };
+
+  const handleTuiChange = useCallback((active: boolean, paneId: string) => {
+    const ws = workspaces.find((w) => w.panes.some((p) => p.id === paneId));
+    if (!ws) return;
+    const wsId = ws.id;
+    const enabled = ws?.autoExpandTui !== false;
+    const isActive = wsId === activeId;
+    if (active) {
+      autoExpandRef.current.add(paneId);
+      if (enabled && isActive) setExpandedPane((cur) => (cur === null ? paneId : cur));
+    } else {
+      autoExpandRef.current.delete(paneId);
+      setExpandedPane((cur) => {
+        if (cur === paneId && !manualExpandRef.current.has(paneId)) return null;
+        return cur;
+      });
+    }
+  }, [workspaces, activeId]);
+
+  const toggleManualExpand = (paneId: string) => {
+    setExpandedPane((cur) => {
+      const next = cur === paneId ? null : paneId;
+      if (next === paneId) manualExpandRef.current.add(paneId);
+      else manualExpandRef.current.delete(paneId);
+      return next;
+    });
+  };
+
+  const EXPAND_FACTOR = 2.5;
+
+  const selectPane = (paneId: string) => setSelectedPane(paneId);
+
+  const expandPane = (paneId: string) => {
+    if (!activeWs) return;
+    if (proportionalPane === paneId) return;
+    const idx = activeWs.panes.findIndex((p) => p.id === paneId);
+    if (idx < 0) return;
+    const { cols, rows } = tracksFor(activeWs);
+    const colIdx = idx % cols.length;
+    const rowIdx = Math.floor(idx / cols.length);
+    proportionalSnapshot.current = { cols: [...cols], rows: [...rows] };
+    setProportionalPane(paneId);
+    setSelectedPane(paneId);
+    setTrack(activeWs.id, 'col', colIdx, (cols[colIdx] ?? 1) * EXPAND_FACTOR);
+    setTrack(activeWs.id, 'row', rowIdx, (rows[rowIdx] ?? 1) * EXPAND_FACTOR);
+  };
+
+  const restorePane = (paneId: string) => {
+    if (!activeWs || !proportionalSnapshot.current) return;
+    const idx = activeWs.panes.findIndex((p) => p.id === paneId);
+    if (idx < 0) return;
+    const { cols, rows } = proportionalSnapshot.current;
+    const colIdx = idx % cols.length;
+    const rowIdx = Math.floor(idx / cols.length);
+    setTrack(activeWs.id, 'col', colIdx, cols[colIdx] ?? 1);
+    setTrack(activeWs.id, 'row', rowIdx, rows[rowIdx] ?? 1);
+    proportionalSnapshot.current = null;
+    setProportionalPane(null);
+    setSelectedPane(paneId);
+  };
+
+  useEffect(() => {
+    if (!selectedPane) return;
+    const stillThere = workspaces.some((w) => w.panes.some((p) => p.id === selectedPane));
+    if (!stillThere) {
+      setSelectedPane(null);
+      setProportionalPane(null);
+      proportionalSnapshot.current = null;
+    }
+  }, [workspaces, selectedPane]);
+
+  // --- Drag-to-resize ---
+  const dragRef = useRef<{
+    mode: 'edge' | 'corner';
+    axis: 'col' | 'row';
+    index: number;
+    startX: number;
+    startY: number;
+    pairs: {
+      col: { aIdx: number; bIdx: number; wA: number; wB: number };
+      row: { aIdx: number; bIdx: number; wA: number; wB: number };
+    };
+    avails: { col: number; row: number };
+  } | null>(null);
+  const [dragAxis, setDragAxis] = useState<'col' | 'row' | 'corner' | null>(null);
+
+  const clampW = (w: number) => Math.max(0.5, Math.min(10, w));
+
+  const pairFor = (weights: number[], aIdx: number, bIdx: number) => ({
+    aIdx, bIdx,
+    wA: weights[aIdx] ?? 1,
+    wB: weights[bIdx] ?? 1,
+  });
+
+  const beginDrag = (move: (e: MouseEvent) => void, end: () => void) => {
+    const onMove = (e: MouseEvent) => move(e);
+    const onEnd = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onEnd);
+      dragRef.current = null;
+      setDragAxis(null);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      end();
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onEnd);
+  };
+
+  const applyTrackDelta = (axis: 'col' | 'row', deltaPx: number) => {
+    const d = dragRef.current;
+    if (!d || !activeWs) return;
+    const p = d.pairs[axis];
+    const sum = p.wA + p.wB;
+    const k = sum / Math.max(1, d.avails[axis]);
+    const newWA = clampW(p.wA + deltaPx * k);
+    const newWB = Math.max(0.5, sum - newWA);
+    setTrack(activeWs.id, axis, p.aIdx, Math.round(newWA * 10) / 10);
+    setTrack(activeWs.id, axis, p.bIdx, Math.round(newWB * 10) / 10);
+  };
+
+  const paneEdgeAt = (e: React.MouseEvent, paneEl: HTMLElement): { axis: 'col' | 'row'; index: number } | null => {
+    if (!activeWs) return null;
+    const THRESHOLD = 8;
+    const idx = Number(paneEl.dataset.idx ?? -1);
+    if (idx < 0) return null;
+    const { cols, rows } = tracksFor(activeWs);
+    const colIdx = idx % cols.length;
+    const rowIdx = Math.floor(idx / cols.length);
+    const r = paneEl.getBoundingClientRect();
+    const nearCol = e.clientX - r.left < THRESHOLD || r.right - e.clientX < THRESHOLD;
+    const nearRow = e.clientY - r.top < THRESHOLD || r.bottom - e.clientY < THRESHOLD;
+    if (nearCol) {
+      const boundary = e.clientX - r.left < THRESHOLD ? colIdx - 1 : colIdx;
+      if (boundary >= 0 && boundary < cols.length - 1) return { axis: 'col', index: boundary };
+    }
+    if (nearRow) {
+      const boundary = e.clientY - r.top < THRESHOLD ? rowIdx - 1 : rowIdx;
+      if (boundary >= 0 && boundary < rows.length - 1) return { axis: 'row', index: boundary };
+    }
+    return null;
+  };
+
+  const startPaneDrag = (e: React.MouseEvent, paneEl: HTMLElement) => {
+    if (!activeWs) return;
+    const edge = paneEdgeAt(e, paneEl);
+    if (!edge) return;
+    const grid = gridRef.current;
+    if (!grid) return;
+    const { cols, rows, layout } = tracksFor(activeWs);
+    const availCol = grid.clientWidth - cols.length * (layout.minW + GRID_GAP) + GRID_GAP;
+    const availRow = grid.clientHeight - rows.length * (layout.minH + GRID_GAP) + GRID_GAP;
+    const avail = edge.axis === 'col' ? availCol : availRow;
+    if (avail <= 4) return;
+    e.preventDefault();
+    dragRef.current = {
+      mode: 'edge',
+      axis: edge.axis,
+      index: edge.index,
+      startX: e.clientX,
+      startY: e.clientY,
+      pairs: {
+        col: edge.axis === 'col'
+          ? pairFor(cols, edge.index, edge.index + 1)
+          : { aIdx: 0, bIdx: 1, wA: 1, wB: 1 },
+        row: edge.axis === 'row'
+          ? pairFor(rows, edge.index, edge.index + 1)
+          : { aIdx: 0, bIdx: 1, wA: 1, wB: 1 },
+      },
+      avails: { col: availCol, row: availRow },
+    };
+    setDragAxis(edge.axis);
+    document.body.style.cursor = edge.axis === 'col' ? 'col-resize' : 'row-resize';
+    document.body.style.userSelect = 'none';
+    const axis = edge.axis;
+    beginDrag((ev) => {
+      const delta = axis === 'col'
+        ? ev.clientX - dragRef.current!.startX
+        : ev.clientY - dragRef.current!.startY;
+      applyTrackDelta(axis, delta);
+    }, () => {});
+  };
+
+  const startCornerDrag = (e: React.MouseEvent, paneId: string) => {
+    if (!activeWs || !gridRef.current) return;
+    const grid = gridRef.current;
+    const idx = activeWs.panes.findIndex((p) => p.id === paneId);
+    if (idx < 0) return;
+    const { cols, rows, layout } = tracksFor(activeWs);
+    const colIdx = idx % cols.length;
+    const rowIdx = Math.floor(idx / cols.length);
+    const colB = colIdx + 1 < cols.length ? colIdx + 1 : colIdx - 1;
+    const rowB = rowIdx + 1 < rows.length ? rowIdx + 1 : rowIdx - 1;
+    if (colB < 0 || rowB < 0) return;
+    const availCol = grid.clientWidth - cols.length * (layout.minW + GRID_GAP) + GRID_GAP;
+    const availRow = grid.clientHeight - rows.length * (layout.minH + GRID_GAP) + GRID_GAP;
+    e.preventDefault();
+    e.stopPropagation();
+    dragRef.current = {
+      mode: 'corner',
+      axis: 'col',
+      index: 0,
+      startX: e.clientX,
+      startY: e.clientY,
+      pairs: {
+        col: pairFor(cols, colIdx, colB),
+        row: pairFor(rows, rowIdx, rowB),
+      },
+      avails: { col: Math.max(1, availCol), row: Math.max(1, availRow) },
+    };
+    setDragAxis('corner');
+    document.body.style.cursor = 'nwse-resize';
+    document.body.style.userSelect = 'none';
+    beginDrag((ev) => {
+      const d = dragRef.current;
+      if (!d) return;
+      applyTrackDelta('col', ev.clientX - d.startX);
+      applyTrackDelta('row', ev.clientY - d.startY);
+    }, () => {});
+  };
+
+  const collapseGridForPane = useCallback((paneId: string) => {
+    setExpandedPane((cur) => (cur !== null && cur !== paneId ? null : cur));
+  }, []);
+
+  const attachInGridPane = async (wsId: string, paneId: string, sessionId: string) => {
+    try {
+      assignPane(wsId, paneId, sessionId);
+      collapseGridForPane(paneId);
+      showToast(`Attached to ${sessionId}`);
+    } catch {
+      showToast('Failed to attach', true);
+    }
+  };
+
+  const closeEmbedPane = async (wsId: string, paneId: string, sessionId: string) => {
+    assignPane(wsId, paneId, null);
+    try {
+      await tauri.close(sessionId);
+    } catch {
+      /* session may already be gone */
+    }
+  };
+
+  // Safety net: clear stale expandedPane
+  useEffect(() => {
+    if (!expandedPane) return;
+    const ws = workspaces.find((w) => w.id === activeId);
+    const pane = ws?.panes.find((p) => p.id === expandedPane);
+    if (!pane || !pane.tty) setExpandedPane(null);
+  }, [workspaces, activeId, expandedPane]);
+
+  // TUI auto-expand re-assert after workspace switch
+  useEffect(() => {
+    const ws = workspaces.find((w) => w.id === activeId);
+    if (!ws) return;
+    const expandTui = () => {
+      for (const pane of ws.panes) {
+        if (!pane.tty || !pane.id) continue;
+        const handle = TerminalManager.get(pane.tty);
+        if (!handle || !handle.attached) continue;
+        let tui = false;
+        try { tui = handle.term.buffer.active.type === 'alternate'; } catch { /* disposed */ }
+        if (tui) {
+          autoExpandRef.current.add(pane.id);
+          setExpandedPane(pane.id);
+        }
+      }
+    };
+    expandTui();
+    const retry = window.setTimeout(expandTui, 300);
+    return () => window.clearTimeout(retry);
+  }, [activeId]);
+  // Auto-select the first terminal when workspace changes
+  useEffect(() => {
+    if (!activeWs) return;
+    const hasFocused = activeWs.panes.some((p) => p.tty === focusedTerminal);
+    if (!hasFocused) {
+      const firstTerminal = activeWs.panes.find((p) => p.tty);
+      setFocusedTerminal(firstTerminal?.tty || null);
+    }
+  }, [activeWs?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-scroll detection: track pending lines when user scrolls up
+  useEffect(() => {
+    if (!focusedTerminal) return;
+    const handle = TerminalManager.get(focusedTerminal);
+    if (!handle?.term) return;
+
+    let wasAtBottom = true;
+    const checkScroll = () => {
+      try {
+        const term = handle.term;
+        const buffer = term.buffer.active;
+        const viewportY = buffer.viewportY;
+        const baseY = buffer.baseY;
+        const isAtBottom = viewportY >= baseY + term.rows - 2;
+
+        if (isAtBottom && !wasAtBottom) {
+          // Scrolled to bottom — clear pending
+          markAtBottom(focusedTerminal);
+          setPendingLines(0);
+        } else if (!isAtBottom && wasAtBottom) {
+          // Scrolled up
+          markScrolledUp(focusedTerminal);
+        }
+        wasAtBottom = isAtBottom;
+      } catch { /* disposed */ }
+    };
+
+    const disposable = handle.term.onScroll(checkScroll);
+    return () => {
+      disposable.dispose();
+    };
+  }, [focusedTerminal, markAtBottom, markScrolledUp]);
+
+  // Track new output arriving while scrolled up
+  useEffect(() => {
+    if (!focusedTerminal) return;
+    const handle = TerminalManager.get(focusedTerminal);
+    if (!handle) return;
+
+    let prevTotal = 0;
+    const interval = window.setInterval(() => {
+      try {
+        const term = handle.term;
+        const buffer = term.buffer.active;
+        const currentTotal = buffer.length;
+        if (prevTotal > 0 && currentTotal > prevTotal) {
+          if (!isAutoScroll(focusedTerminal)) {
+            const newLines = currentTotal - prevTotal;
+            markNewOutput(focusedTerminal, newLines);
+            setPendingLines(getPendingLines(focusedTerminal));
+          }
+        }
+        prevTotal = currentTotal;
+      } catch { /* disposed */ }
+    }, 500);
+
+    return () => window.clearInterval(interval);
+  }, [focusedTerminal, isAutoScroll, markNewOutput, getPendingLines]);
+
+  const handleScrollToBottom = useCallback(() => {
+    if (focusedTerminal) {
+      markAtBottom(focusedTerminal);
+      setPendingLines(0);
+    }
+  }, [focusedTerminal, markAtBottom]);
+
+  const toggleAutoExpand = (id: string, enabled: boolean) => {
+    setWorkspaces((prev) =>
+      prev.map((w) => (w.id === id ? { ...w, autoExpandTui: enabled } : w)),
+    );
+  };
+
+  const setLayoutMode = (id: string, mode: GridMode) => {
+    setWorkspaces((prev) =>
+      prev.map((w) => (w.id === id ? { ...w, layoutMode: mode } : w)),
+    );
+  };
+
+  const renameWorkspace = (id: string, name: string) => {
+    setWorkspaces((prev) =>
+      prev.map((w) => (w.id === id ? { ...w, name } : w)),
+    );
+  };
+
+  return (
+    <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <header>
+        <h1>
+          <span className="logo">tto</span> Terminal Task Orchestrator
+        </h1>
+        <div className="header-right">
+          <span id="conn-status" style={{ color: connected ? 'var(--green)' : 'var(--red)' }}>
+            ● {connected ? 'connected' : 'disconnected (retrying...)'}
+          </span>
+          <button
+            className={`remote-toggle ${remoteOpen ? 'active' : ''}`}
+            onClick={() => setRemoteOpen((o) => !o)}
+            title="Remote control (WhatsApp via OpenWA)"
+          >
+            🛰️
+          </button>
+          {egoLite && (
+            <span
+              className="ego-lite-badge"
+              title={egoLite.app_installed
+                ? `ego-lite: app ✓${egoLite.skill_installed ? ' · skill ✓' : ' · skill ✗'}`
+                : 'ego-lite not installed — agents cannot automate browsers'}
+            >
+              <span className={`ego-dot ${egoLite.app_installed && egoLite.skill_installed ? 'ready' : egoLite.app_installed ? 'partial' : ''}`} />
+              <span className="ego-label">ego-lite</span>
+            </span>
+          )}
+          <LiveClock />
+        </div>
+      </header>
+
+      {remoteOpen && (
+        <RemoteControlPanel onToast={showToast} onClose={() => setRemoteOpen(false)} />
+      )}
+
+      <WorkspaceBar
+        workspaces={workspaces}
+        activeId={activeWs?.id || ''}
+        theme={theme}
+        sidebarOpen={sidebarOpen}
+        view={view}
+        onSelect={(id) => { setActiveId(id); setView('workspace'); }}
+        onNew={() => openWizard()}
+        onClose={closeWorkspace}
+        onTemplate={setTemplate}
+        onTheme={setTheme}
+        onToggleAutoExpand={toggleAutoExpand}
+        onSetLayoutMode={setLayoutMode}
+        onAddTerminal={handleNewTerminal}
+        onToggleSidebar={() => setSidebarOpen((s) => !s)}
+        onView={(v) => {
+          setView(v);
+        }}
+        onCommandPalette={() => setCommandPaletteOpen(true)}
+      />
+
+      <div className={`app-body ${sidebarOpen ? 'with-sidebar' : ''}`}>
+        {sidebarOpen && (
+          <Sidebar
+            workspaces={workspaces}
+            activeId={activeWs?.id || ''}
+            onSelectWorkspace={(id) => { setActiveId(id); setView('workspace'); }}
+            onRenameWorkspace={renameWorkspace}
+            onCloseWorkspace={closeWorkspace}
+            onNewWorkspace={() => openWizard()}
+            onOpenFile={handleOpenFile}
+          />
+        )}
+        <main className="main-area">
+          {view === 'wizard' ? (
+            <WorkspaceWizard
+              onCreate={handleWizardCreate}
+              onClose={() => setView('workspace')}
+            />
+          ) : view === 'workspace' ? (
+            /* ── TWO-PANEL WORKSPACE LAYOUT (SplitView) ── */
+            <SplitView
+              initialRatio={0.62}
+              minLeft={320}
+              minRight={280}
+              storageKey="tto-workspace-split"
+              orientation="horizontal"
+              left={
+                <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, flex: 1 }}>
+                  <TerminalWorkspace
+                    sessionId={focusedTerminal}
+                    sessionIds={allWorkspaceSessionIds}
+                    terminals={unifiedTerminals}
+                    onToast={showToast}
+                    onRestart={handlePaneRestart}
+                    onKill={handlePaneKill}
+                    onNewTerminal={handleNewTerminal}
+                    visible={view === 'workspace'}
+                    pendingLines={pendingLines}
+                    onScrollToBottom={handleScrollToBottom}
+                    onLinkClick={(filePath, lineNumber) => {
+                      const fileName = filePath.split('/').pop() || filePath;
+                      handleOpenFile(filePath, fileName);
+                      if (lineNumber) showToast(`Opening ${fileName}${lineNumber ? `:${lineNumber}` : ''}`);
+                    }}
+                  />
+                </div>
+              }
+              right={
+                <div className="right-panel" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, flex: 1, overflow: 'hidden' }}>
+                  {/* ── Control panel: fixed height, never grows ── */}
+                  <div style={{ flex: 'none', overflowY: 'auto', minHeight: 0 }}>
+                    <WorkspaceControlPanel
+                      workspaces={workspaces}
+                      activeId={activeId}
+                      terminals={unifiedTerminals}
+                      focusedTerminal={focusedTerminal}
+                      viewMode={viewMode}
+                      onSelectTerminal={setFocusedTerminal}
+                      onSetViewMode={setViewMode}
+                      onNewTerminal={handleNewTerminal}
+                      onSelectWorkspace={(id) => setActiveId(id)}
+                      onRenameTerminal={(sid, name) => {
+                        const entry = Object.values(unifiedTerminals).find(
+                          (u) => (u as UnifiedTerminal).session_id === sid,
+                        ) as UnifiedTerminal | undefined;
+                        const tty = entry?.tty || sid;
+                        import('./api/client').then(({ updateSessionName }) => {
+                          updateSessionName(tty, name).then(() => showToast(`Renamed to "${name}"`)).catch(() => showToast('Failed to rename', true));
+                        });
+                      }}
+                      tokenUsage={tokenUsage}
+                    />
+                  </div>
+                  {/* ── Editor: fills remaining space, scrollable ── */}
+                  {activeFile && (() => {
+                    const file = openFiles.find((f) => f.path === activeFile);
+                    return file ? (
+                      <div className="editor-section" style={{ flex: '1 1 0%', minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', borderTop: '1px solid var(--border)' }}>
+                        {openFiles.length > 1 && (
+                          <div className="editor-tabs" style={{ flex: 'none' }}>
+                            {openFiles.map((f) => (
+                              <button
+                                key={f.path}
+                                className={`editor-tab ${f.path === activeFile ? 'active' : ''}`}
+                                onClick={() => setActiveFile(f.path)}
+                              >
+                                <span className="editor-tab-icon">{fileIcon(f.name)}</span>
+                                {f.name}
+                                <span
+                                  className="editor-tab-close"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOpenFiles((prev) => prev.filter((p) => p.path !== f.path));
+                                    setActiveFile((prev) => {
+                                      if (prev === f.path) {
+                                        const rest = openFiles.filter((p) => p.path !== f.path);
+                                        return rest.length > 0 ? rest[0].path : null;
+                                      }
+                                      return prev;
+                                    });
+                                  }}
+                                >
+                                  ×
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        <div style={{ flex: '1 1 0%', minHeight: 0, overflow: 'hidden' }}>
+                          <CodeEditor
+                            key={activeFile}
+                            path={activeFile}
+                            name={file.name}
+                            onClose={() => {
+                              setOpenFiles((prev) => prev.filter((f) => f.path !== activeFile));
+                              setActiveFile((prev) => {
+                                if (prev === activeFile) {
+                                  const rest = openFiles.filter((f) => f.path !== activeFile);
+                                  return rest.length > 0 ? rest[0].path : null;
+                                }
+                                return prev;
+                              });
+                            }}
+                            onToast={showToast}
+                          />
+                        </div>
+                      </div>
+                    ) : null;
+                  })()}
+                </div>
+              }
+            />
+          ) : view === 'grid' ? (
+            /* ── CARD GRID LAYOUT (old workspace view) ── */
+            <div className="container" ref={containerRef}>
+              <StatsBarCompact stats={stats} />
+
+              {workspaces.map((ws) => {
+                const isActiveWs = ws.id === activeId;
+                const gridStyleWs = (() => {
+                  const { cols, rows, layout } = tracksFor(ws);
+                  return {
+                    gridTemplateColumns: cols.map((w) => `minmax(${layout.minW}px, ${w}fr)`).join(' '),
+                    gridTemplateRows: rows.map((w) => `minmax(${layout.minH}px, ${w}fr)`).join(' '),
+                    gap: GRID_GAP,
+                  };
+                })();
+                return (
+                <div
+                  key={ws.id}
+                  ref={isActiveWs ? gridRef : undefined}
+                  className={`ws-grid${expandedPane ? ' has-expanded' : ''}${dragAxis === 'col' ? ' dragging-col' : dragAxis === 'row' ? ' dragging-row' : dragAxis === 'corner' ? ' dragging-corner' : ''}`}
+                  style={{ ...gridStyleWs, display: view === 'grid' && isActiveWs ? undefined : 'none' }}
+                >
+                    {ws.panes.map((pane, paneIdx) => {
+                      const isExpanded = expandedPane === pane.id;
+                      const isSelected = selectedPane === pane.id;
+                      const isTerminal = !!pane.tty;
+
+                      const paneClass = `ws-pane${isExpanded ? ' ws-pane-expanded' : ''}${isSelected ? ' ws-pane-selected' : ''}${isTerminal ? ' ws-pane-term' : ' ws-pane-empty'}`;
+
+                      const paneDragProps = {
+                        'data-idx': paneIdx,
+                        onClick: () => selectPane(pane.id),
+                        onMouseMove: (e: React.MouseEvent<HTMLDivElement>) => {
+                          if (dragRef.current) return;
+                          const edge = paneEdgeAt(e, e.currentTarget);
+                          e.currentTarget.style.cursor = edge
+                            ? (edge.axis === 'col' ? 'col-resize' : 'row-resize')
+                            : '';
+                        },
+                        onMouseDown: (e: React.MouseEvent<HTMLDivElement>) =>
+                          startPaneDrag(e, e.currentTarget),
+                      };
+
+                      if (isTerminal) {
+                        const sessionId = pane.tty!;
+                        return (
+                          <div className={paneClass} key={pane.id} {...paneDragProps}>
+                            <div className="ws-pane-head">
+                              <span className="ws-traffic" aria-hidden="true">
+                                <i className="t-close" />
+                                <i className="t-min" />
+                                <button
+                                  className={`t-max${isExpanded ? ' active' : ''}`}
+                                  onClick={() => toggleManualExpand(pane.id)}
+                                  title={isExpanded ? 'Click to restore grid' : 'Expand to full workspace'}
+                                />
+                              </span>
+                              <span className="ws-pane-title">{(() => {
+                                const entry = unifiedTerminals[sessionId];
+                                const agent = entry?.agent || '';
+                                const model = entry?.model || (entry as any)?.applied_model || '';
+                                const shortModel = model ? cleanModel(model) : '';
+                                return (
+                                  <>
+                                    {agent && <span className="ws-pane-agent">{agent}</span>}
+                                    {shortModel && <span className="ws-pane-model">{shortModel}</span>}
+                                    <span className="ws-pane-id">{sessionId}</span>
+                                  </>
+                                );
+                              })()}</span>
+                              {isExpanded && (
+                                <span className={`ws-expand-badge${autoExpandRef.current.has(pane.id) ? ' cli' : ''}`}>
+                                  {autoExpandRef.current.has(pane.id) ? '⤢ CLI mode' : '⤢ expanded'}
+                                </span>
+                              )}
+                              {proportionalPane === pane.id ? (
+                                <button
+                                  className="pane-restore-btn"
+                                  onClick={(e) => { e.stopPropagation(); restorePane(pane.id); }}
+                                  title="Restore original layout"
+                                >
+                                  ⤡ Restore
+                                </button>
+                              ) : isExpanded ? (
+                                <button
+                                  className="pane-restore-btn"
+                                  onClick={(e) => { e.stopPropagation(); toggleManualExpand(pane.id); }}
+                                  title="Exit focus — restore the grid"
+                                >
+                                  ⤡ Exit focus
+                                </button>
+                              ) : isSelected ? (
+                                <button
+                                  className="pane-expand-btn"
+                                  onClick={(e) => { e.stopPropagation(); expandPane(pane.id); }}
+                                  title="Expand — other terminals compress proportionally"
+                                >
+                                  ⤢ Expand
+                                </button>
+                              ) : null}
+                              <button
+                                className={`pane-focus-btn${isExpanded ? ' active' : ''}`}
+                                onClick={(e) => { e.stopPropagation(); toggleManualExpand(pane.id); }}
+                                title={isExpanded ? 'Exit focus' : 'Focus terminal (fill the workspace)'}
+                              >
+                                ⛶
+                              </button>
+                              <button
+                                className="ws-close"
+                                onClick={(e) => { e.stopPropagation(); closeEmbedPane(ws.id, pane.id, sessionId); }}
+                                title="Close terminal"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                            <TerminalPaneMemo
+                              sessionId={sessionId}
+                              paneId={pane.id}
+                              onToast={showToast}
+                              onTuiChange={handleTuiChange}
+                              onRestart={handlePaneRestart}
+                              onKill={handlePaneKill}
+                              onNewTerminal={handleNewTerminal}
+                              visible={view === 'grid' && isActiveWs}
+                              focused={isExpanded || isSelected}
+                            />
+                            <TerminalInput sessionId={sessionId} />
+                            {isSelected && (
+                              <div
+                                className="ws-resize-handle"
+                                onMouseDown={(e) => startCornerDrag(e, pane.id)}
+                                title="Drag to resize freely — other terminals auto-adjust"
+                              />
+                            )}
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div className={paneClass} key={pane.id} {...paneDragProps}>
+                          <select
+                            className="ws-pane-assign"
+                            value=""
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val.startsWith('attach:')) {
+                                attachInGridPane(ws.id, pane.id, val.slice(7));
+                              } else {
+                                assignPane(ws.id, pane.id, val);
+                              }
+                            }}
+                          >
+                            <option value="">Open / attach terminal…</option>
+                            {isTauri()
+                              ? nativeSessions.map((s) => (
+                                  <option key={`att-${s.id}`} value={`attach:${s.id}`}>
+                                    🔗 {s.id}{s.title ? ` · ${s.title}` : ''}
+                                  </option>
+                                ))
+                              : list.map((tty) => (
+                                  <option key={`att-${tty}`} value={`attach:${tty}`}>🔗 {tty}{unifiedTerminals[tty].agent ? ` · ${unifiedTerminals[tty].agent}` : ''}</option>
+                                ))}
+                          </select>
+                          <button className="btn small" onClick={() => openInPane(ws.id, pane.id)}>
+                            + Open new terminal
+                          </button>
+                        </div>
+                      );
+                    })}
+                </div>
+              );
+            })}
+
+              <div className="status-bar-row">
+                <GitStatusBadge
+                  workspacePath=""
+                  onOpenInTerminal={() => showToast('Git badge clicked')}
+                />
+                <div className="muted-line">
+                  Last update: {lastUpdate ? new Date(lastUpdate).toLocaleTimeString() : '—'}
+                </div>
+              </div>
+            </div>
+          ) : (
+            /* ── OTHER VIEWS ── */
+            <div className="container">
+              {view === 'cards' ? (
+                null  /* WorkspaceTaskCenter has its own header */
+              ) : (
+                <>
+                  <StatsBar stats={stats} leading={<AddTerminalCard onToast={showToast} onOpen={handleNewTerminal} />} />
+                  <TokenUsage live={tokenUsage} onToast={showToast} />
+                </>
+              )}
+
+              {view === 'kanban' ? (
+                <KanbanBoard
+                  terminals={unifiedTerminals}
+                  onToast={showToast}
+                  workspaces={workspaces}
+                  activeId={activeWs?.id || ''}
+                />
+              ) : view === 'cards' ? (
+                <WorkspaceTaskCenter
+                  workspaces={workspaces}
+                  terminals={unifiedTerminals}
+                  activeId={activeWs?.id || ''}
+                  onToast={showToast}
+                  attachableSessions={tcmAttachSessions}
+                  onAttach={(wsId, paneId, sessionId) => attachInPane(wsId, paneId, sessionId)}
+                  onOpenNew={(wsId, paneId) => openInPane(wsId, paneId)}
+                  onCreate={() => openWizard()}
+                />
+              ) : view === 'memory' ? (
+                <WorkspaceMemory
+                  workspaces={workspaces}
+                  activeId={activeWs?.id || ''}
+                  onToast={showToast}
+                />
+              ) : view === 'ceo' ? (
+                <CEOScheduler
+                  workspaces={workspaces}
+                  activeId={activeWs?.id || ''}
+                  terminals={unifiedTerminals}
+                  onToast={showToast}
+                />
+              ) : null}
+
+              {activeFile && (() => {
+                const file = openFiles.find((f) => f.path === activeFile);
+                return file ? (
+                  <div className="editor-section">
+                    {openFiles.length > 1 && (
+                      <div className="editor-tabs">
+                         {openFiles.map((f) => (
+                           <button
+                             key={f.path}
+                             className={`editor-tab ${f.path === activeFile ? 'active' : ''}`}
+                             onClick={() => setActiveFile(f.path)}
+                           >
+                             <span className="editor-tab-icon">{fileIcon(f.name)}</span>
+                             {f.name}
+                            <span
+                              className="editor-tab-close"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpenFiles((prev) => prev.filter((p) => p.path !== f.path));
+                                setActiveFile((prev) => {
+                                  if (prev === f.path) {
+                                    const rest = openFiles.filter((p) => p.path !== f.path);
+                                    return rest.length > 0 ? rest[0].path : null;
+                                  }
+                                  return prev;
+                                });
+                              }}
+                            >
+                              ×
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <CodeEditor
+                      key={activeFile}
+                      path={activeFile}
+                      name={file.name}
+                      onClose={() => {
+                        setOpenFiles((prev) => prev.filter((f) => f.path !== activeFile));
+                        setActiveFile((prev) => {
+                          if (prev === activeFile) {
+                            const rest = openFiles.filter((f) => f.path !== activeFile);
+                            return rest.length > 0 ? rest[0].path : null;
+                          }
+                          return prev;
+                        });
+                      }}
+                      onToast={showToast}
+                    />
+                  </div>
+                ) : null;
+              })()}
+
+          <div className="status-bar-row">
+            <GitStatusBadge
+              workspacePath=""
+              onOpenInTerminal={() => showToast('Git badge clicked')}
+            />
+            <div className="muted-line">
+              Last update: {lastUpdate ? new Date(lastUpdate).toLocaleTimeString() : '—'}
+            </div>
+          </div>
+        </div>
+          )}
+        </main>
+      </div>
+
+      <Toast toast={toast} />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        onSelectFile={handleOpenFile}
+        onNewTerminal={handleNewTerminal}
+        onNewWorkspace={() => openWizard()}
+        files={availableFiles}
+      />
+    </div>
+  );
+}

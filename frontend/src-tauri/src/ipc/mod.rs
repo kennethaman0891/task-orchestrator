@@ -1,0 +1,299 @@
+//! Tauri IPC: terminal commands + streaming channels (spec §36).
+//!
+//! Terminal DATA flows through binary channels (Vec<u8>) — never through
+//! React state. UI metadata flows through cheap command invocations.
+//! All arguments are validated (id lookup, dimension clamps) before touching
+//! the PTY (spec §37).
+
+use std::sync::Arc;
+
+use tauri::ipc::Channel;
+use tauri::State;
+
+use crate::terminal::session::{SessionDiag, SessionMeta};
+use crate::AppState;
+
+#[tauri::command]
+pub fn terminal_create(
+    state: State<'_, Arc<AppState>>,
+    cwd: Option<String>,
+    workspace_id: Option<String>,
+    cols: Option<u16>,
+    rows: Option<u16>,
+) -> Result<SessionMeta, String> {
+    eprintln!("[IPC] terminal_create cwd={:?} ws_id={:?} cols={} rows={}", cwd, workspace_id, cols.unwrap_or(120), rows.unwrap_or(30));
+    let result = state.manager.create(
+        cwd,
+        workspace_id.unwrap_or_default(),
+        cols.unwrap_or(120),
+        rows.unwrap_or(30),
+    );
+    eprintln!("[IPC] terminal_create result: {:?}", result.as_ref().map(|m| &m.id).unwrap_or(&"ERROR".to_string()));
+    result
+}
+
+#[tauri::command]
+pub fn terminal_attach(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    on_output: Channel<Vec<u8>>,
+    on_exit: Channel<()>,
+) -> Result<(), String> {
+    eprintln!("[IPC] terminal_attach id={}", id);
+    let r = state.manager.attach(&id, on_output, on_exit);
+    eprintln!("[IPC] terminal_attach id={} -> {:?}", id, r.as_ref().err());
+    r
+}
+
+#[tauri::command]
+pub fn terminal_detach(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    state.manager.detach(&id)
+}
+
+/// Space view: secondary read-only mirror channel (primary renderer untouched).
+#[tauri::command]
+pub fn terminal_subscribe(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    sub_id: u64,
+    on_output: Channel<Vec<u8>>,
+) -> Result<(), String> {
+    state.manager.subscribe(&id, sub_id, on_output)
+}
+
+/// Remove a Space view mirror subscriber (idempotent).
+#[tauri::command]
+pub fn terminal_unsubscribe(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    sub_id: u64,
+) -> Result<(), String> {
+    state.manager.unsubscribe(&id, sub_id)
+}
+
+#[tauri::command]
+pub fn terminal_write(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    data: Vec<u8>,
+) -> Result<(), String> {
+    state.manager.write(&id, &data)
+}
+
+#[tauri::command]
+pub fn terminal_send_command(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    command: String,
+) -> Result<(), String> {
+    state.manager.send_command(&id, &command)
+}
+
+#[tauri::command]
+pub fn terminal_resize(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    state.manager.resize(&id, cols, rows)
+}
+
+#[tauri::command]
+pub fn terminal_close(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    state.manager.close(&id)
+}
+
+#[tauri::command]
+pub fn terminal_restart(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    state.manager.restart(&id)
+}
+
+#[tauri::command]
+pub fn terminal_list(state: State<'_, Arc<AppState>>) -> Vec<SessionMeta> {
+    state.manager.list()
+}
+
+#[tauri::command]
+pub fn terminal_set_title(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    title: String,
+) -> Result<(), String> {
+    state.manager.set_title(&id, &title);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn terminal_set_tui(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    active: bool,
+) -> Result<(), String> {
+    state.manager.set_tui(&id, active);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn terminal_set_focus(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    focused: bool,
+) -> Result<(), String> {
+    state.manager.set_focus(&id, focused);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn terminal_set_visible(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    visible: bool,
+) -> Result<(), String> {
+    state.manager.set_visible(&id, visible);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn terminal_diagnostics(state: State<'_, Arc<AppState>>) -> Vec<SessionDiag> {
+    state.manager.diagnostics()
+}
+
+// --- Workspace index (session↔workspace association, spec §22/§29) ---
+
+#[tauri::command]
+pub fn workspace_index_set(
+    state: State<'_, Arc<AppState>>,
+    workspace_id: String,
+    session_ids: Vec<String>,
+) {
+    state.workspaces.set_workspace_sessions(&workspace_id, session_ids);
+}
+
+#[tauri::command]
+pub fn workspace_index_get(
+    state: State<'_, Arc<AppState>>,
+    workspace_id: String,
+) -> Vec<String> {
+    state.workspaces.sessions_for(&workspace_id)
+}
+
+// --- Python sidecar health (Phase 4) ---
+
+#[tauri::command]
+pub async fn sidecar_status() -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::time::{timeout, Duration};
+
+    let connect = async {
+        let mut stream = tokio::net::TcpStream::connect("127.0.0.1:8765").await?;
+        let req = b"GET /api/health HTTP/1.0\r\nHost: localhost\r\n\r\n";
+        stream.write_all(req).await?;
+        let mut buf = [0u8; 64];
+        let n = stream.read(&mut buf).await?;
+        let head = String::from_utf8_lossy(&buf[..n]);
+        Ok::<_, std::io::Error>(head.starts_with("HTTP/1."))
+    };
+    timeout(Duration::from_millis(800), connect).await.map(|r| r.unwrap_or(false)).unwrap_or(false)
+}
+
+// --- Folder picker (workspace wizard) ---
+
+#[tauri::command]
+pub async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    // The desktop dialog API is callback-based (must run on the main thread);
+    // bridge it to the async command with a oneshot channel.
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<tauri_plugin_dialog::FilePath>>();
+    app.dialog().file().pick_folder(move |p| {
+        let _ = tx.send(p);
+    });
+    let picked = rx
+        .await
+        .map_err(|_| "folder picker failed".to_string())?;
+    Ok(picked.map(|p| match p {
+        tauri_plugin_dialog::FilePath::Path(s) => s.to_string_lossy().to_string(),
+        tauri_plugin_dialog::FilePath::Url(u) => {
+            // Convert file:// URL to a real filesystem path.
+            match u.to_file_path() {
+                Ok(pb) => pb.to_string_lossy().to_string(),
+                Err(_) => u.to_string(),
+            }
+        }
+    }))
+}
+
+/// Return the user's HOME directory (cross-platform).
+#[tauri::command]
+pub fn get_home_dir() -> Option<String> {
+    let home = super::home_dir();
+    let s = home.to_string_lossy().to_string();
+    if s.is_empty() { return None; }
+    Some(s)
+}
+
+// --- ego-lite browser automation status ---
+
+#[derive(serde::Serialize)]
+pub struct EgoLiteStatus {
+    /// Whether the ego-lite.app is installed.
+    pub app_installed: bool,
+    /// Whether the ego-browser skill is available for agents.
+    pub skill_installed: bool,
+    /// Path to the skill directory if found.
+    pub skill_path: Option<String>,
+}
+
+/// Check if ego-lite (browser automation for AI agents) is installed.
+#[tauri::command]
+pub fn ego_lite_status() -> EgoLiteStatus {
+    let home = super::home_dir();
+    let home_str = home.display().to_string();
+
+    // macOS: /Applications/ego-lite.app or /Applications/ego (lite).app
+    #[cfg(not(target_os = "windows"))]
+    let app_installed = std::path::Path::new("/Applications/ego-lite.app").exists()
+        || std::path::Path::new("/Applications/ego (lite).app").exists();
+    // Windows: %LOCALAPPDATA%\Programs\ego-lite, %PROGRAMFILES%\ego-lite, etc.
+    #[cfg(target_os = "windows")]
+    let app_installed = [
+        format!("{}\\ego-lite", home.display()),
+        // Also check the usual install locations under Program Files / Local AppData
+        "C:\\Program Files\\ego-lite".to_string(),
+        "C:\\Program Files (x86)\\ego-lite".to_string(),
+    ].iter().any(|p| std::path::Path::new(p).exists());
+
+    // Check for the ego-browser skill in common agent skill directories
+    let skill_dirs = [
+        format!("{home_str}/.agents/skills/ego-browser"),
+        format!("{home_str}/.claude/skills/ego-browser"),
+        format!("{home_str}/.codex/skills/ego-browser"),
+        format!("{home_str}/.gemini/skills/ego-browser"),
+    ];
+    let mut skill_installed = false;
+    let mut skill_path = None;
+    for dir in &skill_dirs {
+        if std::path::Path::new(dir).exists() {
+            skill_installed = true;
+            skill_path = Some(dir.to_string());
+            break;
+        }
+    }
+
+    EgoLiteStatus { app_installed, skill_installed, skill_path }
+}
+
+// --- Launch CWD (the directory the user ran `tto` from) ---
+
+#[tauri::command]
+pub fn get_launch_cwd() -> Option<String> {
+    // Read the CWD that the `tto` script wrote before launching the app.
+    let path = crate::home_dir().join(".tto-web/launch-cwd");
+    let content = std::fs::read_to_string(&path).ok()?;
+    let cwd = content.trim().to_string();
+    // Validate it's a real directory
+    if cwd.is_empty() || !std::path::Path::new(&cwd).is_dir() {
+        return None;
+    }
+    Some(cwd)
+}

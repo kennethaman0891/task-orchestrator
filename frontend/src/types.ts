@@ -1,0 +1,107 @@
+export type TaskStatus = 'pending' | 'running' | 'done' | 'blocked';
+
+export interface Task {
+  id: string;
+  description: string;
+  status: TaskStatus;
+  created_at: number;
+  started_at: number | null;
+  completed_at: number | null;
+  summary: string;
+  context: string;
+  output: string;
+  model?: string;
+}
+
+export interface Tokens {
+  tokens_input: number;
+  tokens_output: number;
+  cost: number;
+  model: string;
+  session_title: string;
+}
+
+export interface TerminalEntry {
+  tty: string;
+  agent: string;
+  cwd: string;
+  is_live: boolean;
+  tokens: Tokens;
+  session_name: string;
+  window_name: string;
+  pane_title: string;
+  session_context: string;
+  session_summary: string;
+  pending_cli: boolean;
+  live_output: string;
+  suggested_task: string;
+  model?: string;
+  /** Backend process-scan truth: is opencode running on this tty, and with
+   *  which model was it launched ('' = bare/default launch)? */
+  opencode_running?: boolean;
+  opencode_model?: string;
+  current_task: Task | null;
+  next_task: Task | null;
+  queue: Task[];
+  history: Task[];
+}
+
+export interface TokenModel {
+  key: string;
+  name: string;
+  provider: string;
+  used: number;
+  limit: number | null;
+  left: number | null;
+}
+
+export interface TokenTotals {
+  used: number;
+  available: number;
+  left: number;
+}
+
+export interface TokenUsage {
+  models: TokenModel[];
+  totals: TokenTotals;
+  threshold: number;
+  updated_at: number;
+}
+
+export interface OrchestratorSplit {
+  tty: string;
+  label: string;
+  task_id: string;
+  description: string;
+  model: string;
+  status: 'queued' | 'running' | 'done' | 'blocked' | 'pending';
+}
+
+export interface OrchestratorRun {
+  id: string;
+  task: string;
+  workspace_name: string;
+  workspace_id: string;
+  created_at: number;
+  status: 'planning' | 'dispatching' | 'running' | 'done' | 'failed';
+  error: string;
+  splits: OrchestratorSplit[];
+}
+
+export interface StateMessage {
+  type: 'state';
+  timestamp: number;
+  terminals: Record<string, TerminalEntry>;
+  token_usage?: TokenUsage;
+  orchestrations?: OrchestratorRun[];
+}
+
+/**
+ * A terminal entry after merging the sidecar's system view with the Rust
+ * workspace sessions. `session_id` / `rust_status` are frontend-only fields
+ * that link a kanban/card/table entry back to its workspace pane.
+ */
+export interface UnifiedTerminal extends TerminalEntry {
+  session_id?: string;
+  rust_status?: string;
+}

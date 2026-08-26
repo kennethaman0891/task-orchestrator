@@ -1,0 +1,139 @@
+//! tto — Terminal Task Orchestrator (native desktop workspace).
+//!
+//! Rust owns the native terminal engine (PTY via `portable-pty`), the render
+//! scheduler and workspace session index. The Python FastAPI server remains a
+//! local sidecar for tasks / token usage / file browser / LLM suggestions.
+
+mod ipc;
+mod relay;
+mod sidecar;
+mod terminal;
+mod workspace;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+use tauri::Manager;
+
+/// Resolve the user's home directory across platforms.
+///
+/// macOS/Linux: `$HOME`. Windows: checks `USERPROFILE`, then `HOMEDRIVE+HOMEPATH`.
+/// Falls back to `/tmp` on Unix and the system temp dir on Windows if none are set.
+pub fn home_dir() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            if !profile.is_empty() {
+                return PathBuf::from(profile);
+            }
+        }
+        if let (Ok(drive), Ok(path)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
+            if !drive.is_empty() && !path.is_empty() {
+                return format!("{}{}", drive, path).into();
+            }
+        }
+    }
+    // Fallbacks for truly headless / containerised environments.
+    std::env::temp_dir()
+}
+
+pub struct AppState {
+    pub manager: Arc<terminal::manager::TerminalManager>,
+    pub workspaces: workspace::WorkspaceIndex,
+    /// The Python sidecar child — only `Some` when WE spawned it.
+    pub backend: Mutex<Option<std::process::Child>>,
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .setup(|app| {
+            let manager = Arc::new(terminal::manager::TerminalManager::new(app.handle().clone()));
+            terminal::scheduler::spawn_scheduler(manager.clone());
+            // Kill all PTY children on exit so shells/TUIs (opencode, etc.) are
+            // never orphaned with a dead terminal — orphaned TUIs spin at 100%
+            // CPU and can crash their runtime (Bun SIGTRAP in the renderer).
+            let backend_child = sidecar::spawn_if_needed();
+            // Sidecar command relay: lets the Python backend forward task
+            // commands for Rust PTY sessions (it cannot inject into them).
+            relay::spawn(app.handle().clone(), manager.clone());
+            // Set the window title-bar icon to match the app icon.
+            if let Some(window) = app.get_webview_window("main") {
+                let icon_bytes = include_bytes!("../icons/icon.png");
+                if let Ok(icon) = tauri::image::Image::from_bytes(icon_bytes) {
+                    let _ = window.set_icon(icon);
+                }
+            }
+            app.manage(Arc::new(AppState {
+                manager: manager.clone(),
+                workspaces: Default::default(),
+                backend: Mutex::new(backend_child),
+            }));
+            // Diagnostic: log page load events to a file so we can see what the webview does.
+            {
+                use std::io::Write;
+                use std::time::{SystemTime, UNIX_EPOCH};
+                let ts = || SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+                let log_path = crate::home_dir().join(".local/share/tto/rust-diag.log");
+                if let Some(parent) = log_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+                    let _ = writeln!(f, "{} | setup done", ts());
+                }
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            ipc::terminal_create,
+            ipc::terminal_attach,
+            ipc::terminal_detach,
+            ipc::terminal_subscribe,
+            ipc::terminal_unsubscribe,
+            ipc::terminal_write,
+            ipc::terminal_send_command,
+            ipc::terminal_resize,
+            ipc::terminal_close,
+            ipc::terminal_restart,
+            ipc::terminal_list,
+            ipc::terminal_set_title,
+            ipc::terminal_set_tui,
+            ipc::terminal_set_focus,
+            ipc::terminal_set_visible,
+            ipc::terminal_diagnostics,
+            ipc::workspace_index_set,
+            ipc::workspace_index_get,
+            ipc::sidecar_status,
+            ipc::pick_folder,
+            ipc::get_home_dir,
+            ipc::get_launch_cwd,
+            ipc::ego_lite_status,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tto")
+        .run(|app_handle, event| {
+            // Kill all PTY children on exit so shells/TUIs (opencode, etc.) are
+            // never orphaned with a dead terminal — orphaned TUIs spin at 100%
+            // CPU and can crash their runtime (Bun SIGTRAP in the renderer).
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
+                    state.manager.kill_all();
+                    // Gracefully stop the sidecar WE spawned (SIGTERM so it can
+                    // flush state on shutdown; externally-started servers are
+                    // left alone).
+                    if let Some(mut child) = state.backend.lock().take() {
+                        sidecar::stop(&mut child);
+                    }
+                }
+            }
+        });
+}
