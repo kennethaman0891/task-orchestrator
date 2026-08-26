@@ -17,6 +17,8 @@ interface TreeNode {
   mtime?: number;
 }
 
+// Simple in-memory cache to avoid re-fetching
+
 interface Props {
   openFiles: { path: string; name: string; dirty?: boolean }[];
   activeFile: string | null;
@@ -42,6 +44,7 @@ export function IDEView({
   const [sidebarWidth, setSidebarWidth] = useState(240);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  // Load root directory on mount
   useEffect(() => {
     loadFileTree('/Users/kennethaman/tto-web');
   }, []);
@@ -169,14 +172,7 @@ export function IDEView({
           </div>
           <div className="ide-sidebar-content">
             {sidebarTab === 'explorer' && !treeLoading && (
-              <FileTree
-                nodes={fileTree}
-                onFileClick={handleFileClick}
-                activeFile={activeFile}
-                expandedDirs={expandedDirs}
-                loadingDirs={loadingDirs}
-                toggleDir={toggleDir}
-              />
+              <FileTree nodes={fileTree} onFileClick={handleFileClick} activeFile={activeFile} expandedDirs={expandedDirs} loadingDirs={loadingDirs} toggleDir={toggleDir} />
             )}
             {sidebarTab === 'explorer' && treeLoading && (
               <div className="ide-loading">Loading files...</div>
@@ -277,14 +273,7 @@ export function IDEView({
   );
 }
 
-function FileTree({
-  nodes,
-  onFileClick,
-  activeFile,
-  expandedDirs,
-  loadingDirs,
-  toggleDir,
-}: {
+function FileTree({ nodes, onFileClick, activeFile, expandedDirs, loadingDirs, toggleDir }: {
   nodes: TreeNode[];
   onFileClick: (node: TreeNode) => void;
   activeFile: string | null;
@@ -295,28 +284,13 @@ function FileTree({
   return (
     <div className="ide-file-tree">
       {nodes.map((node) => (
-        <TreeNodeItem
-          key={node.path}
-          node={node}
-          onFileClick={onFileClick}
-          activeFile={activeFile}
-          expandedDirs={expandedDirs}
-          loadingDirs={loadingDirs}
-          toggleDir={toggleDir}
-        />
+        <TreeNodeItem key={node.path} node={node} onFileClick={onFileClick} activeFile={activeFile} expandedDirs={expandedDirs} loadingDirs={loadingDirs} toggleDir={toggleDir} />
       ))}
     </div>
   );
 }
 
-function TreeNodeItem({
-  node,
-  onFileClick,
-  activeFile,
-  expandedDirs,
-  loadingDirs,
-  toggleDir,
-}: {
+function TreeNodeItem({ node, onFileClick, activeFile, expandedDirs, loadingDirs, toggleDir }: {
   node: TreeNode;
   onFileClick: (node: TreeNode) => void;
   activeFile: string | null;
@@ -329,18 +303,10 @@ function TreeNodeItem({
 
   return (
     <div className="ide-tree-item">
-      <button
-        className={`ide-tree-row ${node.path === activeFile ? 'active' : ''}`}
-        onClick={() => {
-          if (node.isDir) toggleDir(node.path);
-          onFileClick(node);
-        }}
-      >
+      <button className={`ide-tree-row ${node.path === activeFile ? 'active' : ''}`} onClick={() => { if (node.isDir) toggleDir(node.path); onFileClick(node); }}>
         {node.isDir ? (
           <>
-            <span className="ide-tree-toggle" title={isExpanded ? 'Collapse' : 'Expand'}>
-              {isLoading ? '⟳' : isExpanded ? '▾' : '▸'}
-            </span>
+            <span className="ide-tree-toggle" title={isExpanded ? 'Collapse' : 'Expand'}>{isLoading ? '⟳' : isExpanded ? '▾' : '▸'}</span>
             <span className="ide-tree-icon">📁</span>
           </>
         ) : (
@@ -352,15 +318,7 @@ function TreeNodeItem({
       {node.isDir && isExpanded && node.children && node.children.length > 0 && (
         <div className="ide-tree-children">
           {node.children.map((child) => (
-            <TreeNodeItem
-              key={child.path}
-              node={child}
-              onFileClick={onFileClick}
-              activeFile={activeFile}
-              expandedDirs={expandedDirs}
-              loadingDirs={loadingDirs}
-              toggleDir={toggleDir}
-            />
+            <TreeNodeItem key={child.path} node={child} onFileClick={onFileClick} activeFile={activeFile} expandedDirs={expandedDirs} loadingDirs={loadingDirs} toggleDir={toggleDir} />
           ))}
         </div>
       )}

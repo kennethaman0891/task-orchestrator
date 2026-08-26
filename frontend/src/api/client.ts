@@ -527,3 +527,24 @@ export function sendNotification(category: string, message: string): Promise<{ o
     body: JSON.stringify({ category, message }),
   }).then((res) => handle<{ ok: boolean }>(res));
 }
+
+// ── File Content Cache ──────────────────────────────────────────────────────
+// Simple in-memory cache to avoid re-fetching unchanged files.
+const fileCache = new Map<string, { content: string; mtime: number }>();
+
+export function getCachedFile(path: string): string | null {
+  const entry = fileCache.get(path);
+  return entry?.content ?? null;
+}
+
+export function setCachedFile(path: string, content: string, mtime?: number): void {
+  fileCache.set(path, { content, mtime: mtime ?? Date.now() });
+}
+
+export function invalidateFileCache(path?: string): void {
+  if (path) {
+    fileCache.delete(path);
+  } else {
+    fileCache.clear();
+  }
+}
