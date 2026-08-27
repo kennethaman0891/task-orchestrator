@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { listFiles, type FileEntry } from '../api/client';
+import { listFiles, type FileEntry, uploadProject } from '../api/client';
 import { splitPath } from '../lib/format';
 
 // ── API helpers for file/folder operations ────────────────────────────────
@@ -231,6 +231,7 @@ function FileTree({
   const [loading, setLoading] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [dragOver, setDragOver] = useState(false);
   // Track whether a double-click is imminent so onClick doesn't open the file
   // while the user is trying to rename it.
   const pendingDblClickRef = useRef(false);
@@ -246,6 +247,11 @@ function FileTree({
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // Clear expanded state when navigating to a new path
+  useEffect(() => {
+    setExpanded({});
+  }, [path]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent, entry: FileEntry) => {
     e.preventDefault();
@@ -274,13 +280,57 @@ function FileTree({
     setRenaming(null);
   }, [path, renameValue, onToast, refresh]);
 
+  // ── Drag & Drop ──────────────────────────────────────────────────────────
+  const handleDragOver = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOver(true);
+  }, []);
+
+  const handleDragLeave = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOver(false);
+  }, []);
+
+  const handleDrop = useCallback(async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOver(false);
+    const filesList = Array.from(e.dataTransfer.files);
+    if (!filesList.length) return;
+    for (const file of filesList) {
+      try {
+        const result = await uploadProject(file);
+        if (result.ok) {
+          onToast(`Uploaded "${file.name}" → ${result.path}`);
+          refresh();
+        } else {
+          onToast(`Failed to upload "${file.name}"`, true);
+        }
+      } catch (err: any) {
+        onToast(`Upload failed: ${err.message}`, true);
+      }
+    }
+  }, [onToast, refresh]);
+
   if (files === null) return <div className="sidebar-placeholder">Loading...</div>;
 
   const dirs = files.filter((f) => f.is_dir);
   const fileItems = files.filter((f) => !f.is_dir);
 
   return (
-    <div className="fb-tree">
+    <div
+      className={`fb-tree${dragOver ? ' drag-over' : ''}`}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {dragOver && (
+        <div className="fb-drop-overlay">
+          <span>📂 Drop files here to upload</span>
+        </div>
+      )}
       {depth > 0 && (
         <div
           className="fb-back"
