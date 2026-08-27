@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import React, { useState } from 'react';
 import type { Workspace } from '../workspace';
 import { TEMPLATES } from '../workspace';
 import { FileBrowser } from './FileBrowser';
@@ -10,6 +10,7 @@ interface Props {
   activeWorkspace?: Workspace;
   onSelectWorkspace: (id: string) => void;
   onRenameWorkspace: (id: string, name: string) => void;
+  onSetProjectPath: (id: string, projectPath: string) => void;
   onCloseWorkspace: (id: string) => void;
   onNewWorkspace: () => void;
   onOpenFile: (path: string, name: string) => void;
@@ -17,11 +18,13 @@ interface Props {
 
 export function Sidebar({
   workspaces, activeId, activeWorkspace, onSelectWorkspace, onRenameWorkspace,
-  onCloseWorkspace, onNewWorkspace, onOpenFile,
+  onSetProjectPath, onCloseWorkspace, onNewWorkspace, onOpenFile,
 }: Props) {
   const [filesOpen, setFilesOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState('');
+  const [editingPathId, setEditingPathId] = useState<string | null>(null);
+  const [pathDraft, setPathDraft] = useState('');
 
   const startRename = (ws: Workspace) => {
     setEditingId(ws.id);
@@ -34,6 +37,17 @@ export function Sidebar({
     setEditingId(null);
   };
 
+  const startEditPath = (ws: Workspace) => {
+    setEditingPathId(ws.id);
+    setPathDraft(ws.projectPath || '');
+  };
+
+  const commitPath = (id: string) => {
+    const p = pathDraft.trim();
+    onSetProjectPath(id, p);
+    setEditingPathId(null);
+  };
+
   return (
     <aside className="sidebar">
       {/* ── Workspaces (primary view) ── */}
@@ -44,8 +58,8 @@ export function Sidebar({
             const isActive = ws.id === activeId;
             const editing = editingId === ws.id;
             return (
+              <React.Fragment key={ws.id}>
               <div
-                key={ws.id}
                 className={`sidebar-item ${isActive ? 'active' : ''}`}
                 onClick={() => !editing && onSelectWorkspace(ws.id)}
                 role="button"
@@ -89,6 +103,40 @@ export function Sidebar({
                   ✕
                 </button>
               </div>
+              {/* ── Project path row (active workspace only) ── */}
+              {isActive && (
+                <div
+                  className="sidebar-ws-path-row"
+                  onClick={(e) => { e.stopPropagation(); editingPathId !== ws.id && startEditPath(ws); }}
+                  title={ws.projectPath || 'Click to set project folder'}
+                >
+                  {editingPathId === ws.id ? (
+                    <input
+                      className="sidebar-ws-path-input"
+                      autoFocus
+                      value={pathDraft}
+                      placeholder="/path/to/project"
+                      onChange={(e) => setPathDraft(e.target.value)}
+                      onBlur={() => commitPath(ws.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') { e.preventDefault(); commitPath(ws.id); }
+                        if (e.key === 'Escape') setEditingPathId(null);
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                    />
+                  ) : (
+                    <span className="sidebar-ws-path-text">
+                      📁 {ws.projectPath ? baseName(ws.projectPath) : 'Set project path…'}
+                      {ws.projectPath && (
+                        <span className="sidebar-ws-path-full" title={ws.projectPath}>
+                          {ws.projectPath}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </div>
+              )}
+              </React.Fragment>
             );
           })}
         </div>

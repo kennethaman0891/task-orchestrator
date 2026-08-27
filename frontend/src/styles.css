@@ -3313,6 +3313,50 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
   vertical-align: middle;
 }
 
+/* ── Workspace Path Edit Row ──────────────────────────────────────────── */
+.sidebar-ws-path-row {
+  display: flex;
+  align-items: center;
+  padding: 2px 12px 4px 28px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.1s, background 0.1s;
+}
+.sidebar-ws-path-row:hover {
+  color: var(--text);
+  background: rgba(255,255,255,0.03);
+}
+.sidebar-ws-path-text {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+.sidebar-ws-path-full {
+  font-size: 10px;
+  opacity: 0.5;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  display: none;
+}
+.sidebar-ws-path-row:hover .sidebar-ws-path-full {
+  display: inline;
+}
+.sidebar-ws-path-input {
+  width: 100%;
+  font-size: 11px;
+  padding: 2px 4px;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+  font-family: monospace;
+}
+
 .sidebar-title {
   display: flex;
   align-items: center;

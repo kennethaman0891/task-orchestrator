@@ -91,8 +91,10 @@ export function FileBrowser({ onOpenFile, onToast = () => {}, initialPath }: Pro
   if (!initialPath || !initialPath.trim()) {
     return (
       <div className="fb-no-path">
-        <p>No workspace path set</p>
-        <span className="fb-no-path-hint">Open a workspace with a project path to browse files</span>
+        <p>No project folder set</p>
+        <span className="fb-no-path-hint">
+          Click the 📁 path below the workspace name in the sidebar to set your project folder
+        </span>
       </div>
     );
   }

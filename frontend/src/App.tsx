@@ -1142,6 +1142,12 @@ export default function App() {
     );
   };
 
+  const setProjectPath = (id: string, projectPath: string) => {
+    setWorkspaces((prev) =>
+      prev.map((w) => (w.id === id ? { ...w, projectPath } : w)),
+    );
+  };
+
   return (
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <header>
@@ -1207,6 +1213,7 @@ export default function App() {
             activeId={activeWs?.id || ''}
             onSelectWorkspace={(id) => { setActiveId(id); setView('workspace'); }}
             onRenameWorkspace={renameWorkspace}
+            onSetProjectPath={setProjectPath}
             onCloseWorkspace={closeWorkspace}
             onNewWorkspace={() => openWizard()}
             onOpenFile={handleOpenFile}
