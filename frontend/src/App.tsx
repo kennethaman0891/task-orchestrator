@@ -247,9 +247,20 @@ export default function App() {
     return () => { cancelled = true; };
   }, []);
 
-  // Fetch top-level files on mount for command palette (recursive)
+  // Fetch top-level files on mount for command palette (recursive).
+  // Seed from a WORKSPACE project path — the backend rejects an empty path
+  // (400: listing the whole home dir was a security issue), so an empty seed
+  // would both spam console errors and leave the palette's file index empty.
+  const seededFilesRef = useRef(false);
   useEffect(() => {
-    loadAllFiles('', 0, 4).then((files) => setAvailableFiles(files.filter(f => !f.is_dir))).catch(() => {});
+    if (seededFilesRef.current) return;
+    const seed = workspaces.find((w) => w.projectPath)?.projectPath;
+    if (!seed) return; // re-run once a workspace projectPath lands
+    seededFilesRef.current = true;
+    loadAllFiles(seed, 0, 4)
+      .then((files) => setAvailableFiles(files.filter((f) => !f.is_dir)))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const restoringRef = useRef<Set<string>>(new Set());
   useEffect(() => {

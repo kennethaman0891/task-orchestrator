@@ -6,6 +6,23 @@ function api(path: string): string {
   return `${apiBase()}${path}`;
 }
 
+/**
+ * Strip a trailing `:N` line-number suffix from a filesystem path.
+ *
+ * Defends against `path:line` strings (e.g. a terminal file link or an editor
+ * "open at line" reference) leaking into a filesystem/git API call as a bare
+ * path — which the sidecar rejects with 400/403. Only strips when the suffix is
+ * a pure line reference (`:digits` at the very end); real paths never end in a
+ * bare `:digits`.
+ */
+function sanitizePath(path: string): string {
+  if (!path) return path;
+  // Match a trailing `:digits` (optionally followed by a closing paren like
+  // vim's `file.py:12` or `file.py(line 12)`). Don't touch windows drive letters
+  // (`C:\`) or the `:` in `~/Desktop:0` style bugs beyond the very end.
+  return path.replace(/:\d+\s*\)?$/, '');
+}
+
 /** Default fetch timeout (ms) — prevents hanging when sidecar is unresponsive. */
 const FETCH_TIMEOUT_MS = 10000;
 
@@ -31,7 +48,8 @@ export interface GitStatus {
 }
 
 export function getGitStatus(workspacePath = ''): Promise<GitStatus> {
-  const q = workspacePath ? `?path=${encodeURIComponent(workspacePath)}` : '';
+  const clean = sanitizePath(workspacePath);
+  const q = clean ? `?path=${encodeURIComponent(clean)}` : '';
   return fetchWithTimeout(api(`/api/git/status${q}`)).then((res) => handle<GitStatus>(res));
 }
 
@@ -41,7 +59,7 @@ export interface GitDiffResponse {
 }
 
 export function getGitDiff(filepath: string): Promise<GitDiffResponse> {
-  return fetchWithTimeout(api(`/api/git/diff?path=${encodeURIComponent(filepath)}`)).then((res) => handle<GitDiffResponse>(res));
+  return fetchWithTimeout(api(`/api/git/diff?path=${encodeURIComponent(sanitizePath(filepath))}`)).then((res) => handle<GitDiffResponse>(res));
 }
 
 export function stageFiles(paths: string): Promise<{ ok: boolean }> {
@@ -507,11 +525,11 @@ export function dismissSuggestion(tty: string): Promise<{ ok: boolean }> {
 }
 
 export function listFiles(path = ''): Promise<FileList> {
-  return fetchWithTimeout(api(`/api/files?path=${encodeURIComponent(path)}`)).then((res) => handle<FileList>(res));
+  return fetchWithTimeout(api(`/api/files?path=${encodeURIComponent(sanitizePath(path))}`)).then((res) => handle<FileList>(res));
 }
 
 export function getFile(path: string): Promise<FileContent> {
-  return fetchWithTimeout(api(`/api/file?path=${encodeURIComponent(path)}`)).then((res) => handle<FileContent>(res));
+  return fetchWithTimeout(api(`/api/file?path=${encodeURIComponent(sanitizePath(path))}`)).then((res) => handle<FileContent>(res));
 }
 
 export function putFile(path: string, content: string): Promise<{ ok: boolean }> {

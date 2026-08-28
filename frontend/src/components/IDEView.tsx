@@ -49,8 +49,8 @@ export function IDEView({
 
   // Load root directory based on workspace path
   useEffect(() => {
-    const rootPath = projectPath || '';
-    loadFileTree(rootPath);
+    if (!projectPath) return; // backend rejects empty path (400)
+    loadFileTree(projectPath);
   }, [projectPath]);
 
   const loadFileTree = async (rootPath: string) => {

@@ -240,6 +240,7 @@ function FileTree({
   const pendingDblClickRef = useRef(false);
 
   const refresh = useCallback(() => {
+    if (!path || !path.trim()) return; // backend rejects empty path (400)
     setLoading(true);
     listFiles(path)
       .then((d) => setFiles(d.files))
