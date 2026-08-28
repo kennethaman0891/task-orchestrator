@@ -50,7 +50,11 @@ export function useTerminals() {
     };
     connect();
 
+    // The WebSocket is the authoritative live source. Only fall back to HTTP
+    // polling while the socket is NOT connected, so we never double-fetch and
+    // never fight the WS for updates in the same interval.
     const poll = window.setInterval(async () => {
+      if (ws && ws.readyState === WebSocket.OPEN) return; // WS is live — skip
       try {
         const data = await getTerminals();
         const h = JSON.stringify(data.terminals);

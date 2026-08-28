@@ -336,6 +336,13 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 4000);
   }, []);
 
+  // Clear pending toast timer on unmount to avoid leaking the timeout.
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    };
+  }, []);
+
   const activeWs = workspaces.find((w) => w.id === activeId) || workspaces[0];
 
   // ── Unified terminal map ─────────────────────────────────────────────
@@ -1608,7 +1615,7 @@ export default function App() {
               />
               ) : null}
 
-              {activeFile && (() => {
+              {(view === 'kanban' || view === 'cards' || view === 'memory' || view === 'ceo') && activeFile && (() => {
                 const file = openFiles.find((f) => f.path === activeFile);
                 return file ? (
                   <div className="editor-section">

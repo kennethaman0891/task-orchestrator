@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { CodeEditor, fileIcon } from './CodeEditor';
 import { SearchPanel } from './SearchPanel';
 import { GitSourceControl } from './GitSourceControl';
@@ -121,19 +121,45 @@ export function IDEView({
     });
   };
 
+  // Track whether a sidebar-resize drag is in flight so we can tear its
+  // listeners down if the component unmounts mid-drag (otherwise the
+  // document-level listeners leak and keep calling setState on unmounted).
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
+
   const handleResizeH = (e: React.MouseEvent) => {
+    e.preventDefault();
     const startX = e.clientX;
     const startWidth = sidebarWidth;
+    let active = true;
     const onMouseMove = (ev: MouseEvent) => {
+      if (!active) return;
       const newWidth = Math.max(150, Math.min(500, startWidth + (ev.clientX - startX)));
       setSidebarWidth(newWidth);
     };
-    const onMouseUp = () => {
+    const cleanup = () => {
+      if (!active) return;
+      active = false;
       document.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseup', onMouseUp);
+      document.removeEventListener('mouseup', cleanup);
+      document.removeEventListener('keydown', onKeyDown);
+      dragCleanupRef.current = null;
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setSidebarWidth(startWidth); // cancel drag, restore original width
+        cleanup();
+      }
     };
     document.addEventListener('mousemove', onMouseMove);
-    document.addEventListener('mouseup', onMouseUp);
+    document.addEventListener('mouseup', cleanup);
+    document.addEventListener('keydown', onKeyDown);
+    dragCleanupRef.current = cleanup;
   };
 
   return (
@@ -142,7 +168,7 @@ export function IDEView({
       <div className="ide-titlebar">
         <div className="ide-titlebar-left">
           <button className="ide-menu-btn" onClick={() => setSidebarTab('explorer')}>☰</button>
-          <img src="/desktop-icon.png" alt="tto" className="ide-logo" />
+          <img src="/desktop-icon.png" alt="tto Terminal Task Orchestrator logo" className="ide-logo" />
           <span className="ide-app-name">tto — Terminal Task Orchestrator</span>
         </div>
         <div className="ide-titlebar-center">

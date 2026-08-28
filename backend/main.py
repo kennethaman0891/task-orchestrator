@@ -867,6 +867,20 @@ def detect_agent(cmd: str) -> str:
     if "aider" in cmd_lower: return "aider"
     return ""
 
+def _lsof_cwd(pid: str) -> str:
+    """Best-effort resolve the current working directory of a process via lsof,
+    run in a worker thread. Returns '' on any error."""
+    try:
+        r = subprocess.run(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"],
+                           capture_output=True, text=True, timeout=2)
+        for line in r.stdout.splitlines():
+            if line.startswith("n"):
+                return line[1:]
+    except Exception:
+        pass
+    return ""
+
+
 async def scan_terminals():
     """Scan running processes for terminals with AI agents."""
     global tmux_info
@@ -963,14 +977,12 @@ async def scan_terminals():
             tmux_pane_targets[tty] = tmux_info[tty]["pane_target"]
         
         if shell:
-            # Get cwd via lsof
+            # Get cwd via lsof — run off-thread so the blocking subprocess
+            # never stalls the event loop (this runs per-terminal each scan).
             try:
-                r = subprocess.run(["lsof", "-a", "-p", str(shell["pid"]), "-d", "cwd", "-Fn"],
-                                 capture_output=True, text=True, timeout=2)
-                for line in r.stdout.splitlines():
-                    if line.startswith("n"):
-                        t.info.cwd = line[1:]
-                        break
+                cwd = await asyncio.to_thread(_lsof_cwd, str(shell["pid"]))
+                if cwd:
+                    t.info.cwd = cwd
             except Exception as exc:
                 print(f"[scan] lsof cwd failed for {tty}: {exc}", flush=True)
 
@@ -1002,7 +1014,9 @@ async def scan_terminals():
 
 async def broadcast_state():
     """Send current state to all web dashboard connections."""
-    payload = {"type": "state", "timestamp": time.time(), "terminals": {}, "token_usage": aggregate_token_usage()}
+    # Use the TTL-cached aggregation so we don't open a fresh SQLite read and
+    # re-aggregate on every 3s broadcast; the cache refreshes on its own TTL.
+    payload = {"type": "state", "timestamp": time.time(), "terminals": {}, "token_usage": get_token_usage_cached()}
     for tty, t in terminals.items():
         if not t.info.is_live:
             continue  # closed terminals are pruned, never broadcast
@@ -1019,7 +1033,7 @@ async def broadcast_state():
 @app.get("/api/terminals")
 async def get_terminals():
     await scan_terminals()
-    result = {"terminals": {}, "token_usage": aggregate_token_usage()}
+    result = {"terminals": {}, "token_usage": get_token_usage_cached()}
     for tty, t in terminals.items():
         if not t.info.is_live:
             continue  # closed terminals are pruned, never served
@@ -2299,6 +2313,15 @@ async def orchestrator_run(req: OrchestratorRunRequest):
         agent_enabled=req.agent_enabled,
     )
     orchestrations[run.id] = run
+    # Bound the in-memory run store so it can't grow without limit across many
+    # orchestrations — keep the newest 50 and drop the oldest finished ones.
+    if len(orchestrations) > 50:
+        for old_id in sorted(
+            orchestrations,
+            key=lambda rid: orchestrations[rid].created_at,
+        )[: len(orchestrations) - 50]:
+            if orchestrations[old_id].status in ("done", "failed"):
+                orchestrations.pop(old_id, None)
     if req.agent_enabled:
         _agent_action(run, "toggle", "Agentic layer enabled for this run")
         start_agent_loop()  # ensure the loop is running
@@ -3664,10 +3687,15 @@ async def search_files(query: str = "", path: str = "", max_results: int = 50):
                 continue
             # Skip excluded dirs
             rel = str(fpath.relative_to(search_root))
-            depth = len(rel.split("/"))
+            # Cross-platform depth/segments: use os.sep (backslash on Windows)
+            # instead of hardcoding "/" — Path.relative_to returns OS-native
+            # separators, so str(rel).split("/") returns a single element and
+            # depth/exclusion checks silently break on Windows.
+            rel_parts = rel.split(os.sep)
+            depth = len(rel_parts)
             if depth > max_depth:
                 continue
-            if any(ex in rel.split("/") for ex in excluded):
+            if any(ex in rel_parts for ex in excluded):
                 continue
             # Skip binary-like extensions
             if fpath.suffix in {".pyc", ".o", ".so", ".dll", ".exe", ".bin", ".map", ".min.js", ".png", ".jpg", ".ico", ".icns"}:
@@ -3695,9 +3723,6 @@ async def search_files(query: str = "", path: str = "", max_results: int = 50):
         return {"results": results[:max_results], "scanned": scanned}
     except Exception as e:
         return {"results": [], "error": str(e)}
-
-
-        return {"branch": None}
 
 
 @app.post("/api/git/commit")

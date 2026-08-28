@@ -103,7 +103,7 @@ export interface TerminalsResponse {
 }
 
 export function getTerminals(): Promise<TerminalsResponse> {
-  return fetch(api('/api/terminals')).then((res) => handle<TerminalsResponse>(res));
+  return fetchWithTimeout(api('/api/terminals')).then((res) => handle<TerminalsResponse>(res));
 }
 
 /** Poll until the sidecar reports opencode running on `tty` with a NEW pid
@@ -136,7 +136,7 @@ export async function waitForOpencodeBoot(tty: string, oldPid: number, timeoutMs
 }
 
 export function openTerminal(cwd = ''): Promise<{ ok: boolean; tty: string }> {
-  return fetch(api('/api/terminal/open'), {
+  return fetchWithTimeout(api('/api/terminal/open'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ cwd })
@@ -223,8 +223,8 @@ export function pushSessions(sessions: RemoteSessionLink[]): Promise<{ ok: boole
 }
 
 export async function fetchRemoteSessions(): Promise<RemoteSessionLink[]> {
-  const r = await fetch(api('/api/sessions'));
-  const d = await r.json();
+  const r = await fetchWithTimeout(api('/api/sessions'));
+  const d = await handle<{ sessions?: RemoteSessionLink[] }>(r);
   return Array.isArray(d.sessions) ? d.sessions : [];
 }
 
@@ -237,8 +237,8 @@ export function pushWorkspaces(workspaces: unknown[]): Promise<{ ok: boolean }> 
 }
 
 export async function fetchRemoteWorkspaces(): Promise<unknown[]> {
-  const r = await fetch(api('/api/workspaces'));
-  const d = await r.json();
+  const r = await fetchWithTimeout(api('/api/workspaces'));
+  const d = await handle<{ workspaces?: unknown[] }>(r);
   return Array.isArray(d.workspaces) ? d.workspaces : [];
 }
 
@@ -256,8 +256,8 @@ export interface ModelsResponse {
 }
 
 export async function fetchModels(): Promise<ModelsResponse> {
-  const r = await fetch(api('/api/models'));
-  const d = await r.json();
+  const r = await fetchWithTimeout(api('/api/models'));
+  const d = await handle<ModelsResponse>(r);
   return {
     models: Array.isArray(d.models) ? d.models : [],
     recent: Array.isArray(d.recent) ? d.recent : [],

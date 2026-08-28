@@ -120,11 +120,15 @@ export function TerminalWorkspace({
   }, [sessionId, onRestart]);
 
   const handleKill = useCallback(() => {
-    if (sessionId) {
+    if (!sessionId) return;
+    const confirmed = window.confirm(
+      `Kill terminal "${title || sessionId}"?\n\nThis destroys the running session and any in-progress agent work in it. This cannot be undone.`,
+    );
+    if (confirmed) {
       onKill?.(sessionId);
-      setMenuOpen(false);
     }
-  }, [sessionId, onKill]);
+    setMenuOpen(false);
+  }, [sessionId, title, onKill]);
 
   const handleClear = useCallback(() => {
     if (!sessionId) return;
