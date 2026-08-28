@@ -153,7 +153,8 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .ws-pane-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 100%; }
 .ws-pane-assign { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; max-width: 200px; }
 .ws-pane-term { display: flex; flex-direction: column; padding: 0; overflow: visible; border-radius: 7px; background: #050605; border: 1px solid #2a2e2a; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.025); overscroll-behavior: contain; }
-.ws-pane-term > .term-pane { border-radius: 7px; }
+.ws-pane-term > .term-anchor { border-radius: 7px; }
+.ws-pane-term .term-pane { border-radius: 7px; }
 /* Grid-view terminal panes: override the base overflow:auto on .term-pane.
    The base overflow:auto creates a competing native scroll container that
    fights xterm.js 6.0's JS-based SmoothScrollableElement scrolling.
@@ -203,6 +204,43 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
    the TUI rendering to misalign. */
 .term-pane.tui-active .xterm-viewport { overflow: hidden !important; }
 .term-pane .xterm-screen { padding: 0; }
+
+/* ── Persistent terminal host (TerminalHost.tsx) ─────────────────────────
+   Every xterm instance lives in a per-session .th-slot div owned by the
+   always-mounted TerminalHost. Views render only .term-anchor placeholders;
+   the host physically moves each slot into its anchored placeholder (or the
+   offscreen .th-parking area) when views switch. The pane itself is NEVER
+   unmounted, so terminal scrollback survives view switches. */
+.term-anchor {
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+.th-slot {
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.th-parking {
+  /* Offscreen at FULL SIZE — collapsing xterm's host to 0×0 invalidates its
+     render dimensions and the row cache never recovers (see the ws-grid /
+     tw-pane-slot parking comments). Real dimensions mean no resize/SIGWINCH
+     burst on show/hide and a clean refit when a pane is re-anchored. */
+  position: absolute;
+  left: -99999px;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
 .ws-input { display: flex; align-items: center; gap: 6px; padding: 4px 10px; flex: none; background: #0d0d0d; border-top: 1px solid #1a1a1a; min-height: 26px; }
 .ws-input-prompt { color: var(--accent); font-family: var(--mono); font-size: 12px; flex: none; }
 .ws-input-field { flex: 1; min-width: 0; background: transparent; border: none; outline: none; color: #e8e8e8; font-family: var(--mono); font-size: 12px; line-height: 1.4; }

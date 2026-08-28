@@ -72,6 +72,12 @@ export function TerminalPane({
   onTuiChangeRef.current = onTuiChange;
   const onLinkClickRef = useRef(onLinkClick);
   onLinkClickRef.current = onLinkClick;
+  // paneId is allowed to change WITHOUT remounting the xterm (it can differ per
+  // view: `p-<ws>-<i>` in the grid vs `workspace-<sid>` in the split view). The
+  // xterm instance is keyed by sessionId only; paneId is read fresh whenever a
+  // TUI transition fires, so auto-expand still routes to the right grid pane.
+  const paneIdRef = useRef(paneId);
+  paneIdRef.current = paneId;
 
   const closeMenu = useCallback(() => setMenu(null), []);
 
@@ -240,7 +246,7 @@ export function TerminalPane({
         onToast?.('Renderer stalled — recovering session', true);
         setRecoveryTick((t) => t + 1);
       },
-      onTuiChange: (active) => onTuiChangeRef.current?.(active, paneId),
+      onTuiChange: (active) => onTuiChangeRef.current?.(active, paneIdRef.current),
     });
 
     window.setTimeout(() => {
@@ -375,7 +381,7 @@ export function TerminalPane({
       try { term.dispose(); } catch { /* noop */ }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, paneId, recoveryTick]);
+  }, [sessionId, recoveryTick]);
 
   // Push visibility/focus changes to Rust whenever they change.
   useEffect(() => {

@@ -1,13 +1,10 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { TerminalPane } from '../terminal/TerminalPane';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { TerminalAnchor } from './TerminalHost';
 import { TerminalInput } from '../terminal/TerminalInput';
 import { TerminalManager } from '../terminal/TerminalManager';
 import { isTauri } from '../terminal/channels';
 import { cleanModel, isClosed } from '../lib/format';
 import type { UnifiedTerminal } from '../types';
-
-/** Memoized terminal renderer — one terminal changing never re-renders the rest. */
-const TerminalPaneMemo = memo(TerminalPane);
 
 interface Props {
   /** Session id of the terminal to display (the "focused" terminal). */
@@ -18,8 +15,6 @@ interface Props {
   sessionIds: string[];
   /** All unified terminals for metadata lookups. */
   terminals: Record<string, UnifiedTerminal>;
-  /** Toast callback. */
-  onToast?: (msg: string, error?: boolean) => void;
   /** Restart a terminal. */
   onRestart?: (sessionId: string) => void;
   /** Kill a terminal. */
@@ -32,8 +27,6 @@ interface Props {
   pendingLines: number;
   /** Callback when user scrolls to bottom (clears pending indicator). */
   onScrollToBottom?: () => void;
-  /** Called when terminal output contains a clickable file-path link. */
-  onLinkClick?: (filePath: string, lineNumber?: number) => void;
 }
 
 /**
@@ -62,14 +55,12 @@ export function TerminalWorkspace({
   sessionId,
   sessionIds,
   terminals,
-  onToast,
   onRestart,
   onKill,
   onNewTerminal,
   visible,
   pendingLines,
   onScrollToBottom,
-  onLinkClick,
 }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -157,15 +148,16 @@ export function TerminalWorkspace({
     setMenuOpen(false);
   }, [sessionId]);
 
-  // ── Persistent multiplexer ────────────────────────────────────────────
-  // Render ONE xterm pane for EVERY workspace session (deduped), not just the
-  // focused one. Only the focused pane is shown (display:flex); the rest are
-  // hidden (display:none) but stay mounted. This mirrors the grid view and is
-  // what fixes "panels go blank when I switch tabs": previously this component
-  // rendered a single pane keyed to the focused session, so every tab switch
-  // changed sessionId/paneId → the old xterm was disposed and a fresh, EMPTY
-  // one was created (no scrollback replay) → blank until the next output.
-  // Keeping panes mounted means switching focus is just a CSS show/hide.
+  // ── Persistent slot anchors ───────────────────────────────────────────
+  // This view no longer renders xterm instances directly — TerminalHost (App
+  // level, always mounted) owns ONE <TerminalPane> per session and physically
+  // moves each session's slot div into the anchor rendered below. All anchors
+  // stay mounted here across focus changes, so switching the focused terminal
+  // is a pure CSS show/hide: no xterm is disposed, no scrollback is lost.
+  // Anchors keep today's offscreen-parking semantics: the ACTIVE anchor is
+  // displayed in place, the rest are parked OFFSCREEN at full size (never
+  // display:none) — collapsing xterm's host to 0×0 invalidates its render
+  // dimensions and the row cache never recovers.
   const mountedIds = Array.from(
     new Set([...sessionIds, ...(sessionId ? [sessionId] : [])]),
   );
@@ -268,17 +260,7 @@ export function TerminalWorkspace({
                   }
             }
           >
-            <TerminalPaneMemo
-              sessionId={sid}
-              paneId={`workspace-${sid}`}
-              onToast={onToast}
-              onRestart={onRestart}
-              onKill={onKill}
-              onNewTerminal={onNewTerminal}
-              visible={visible && sid === sessionId}
-              focused={visible && sid === sessionId}
-              onLinkClick={onLinkClick}
-            />
+            <TerminalAnchor sessionId={sid} />
           </div>
           );
         })}

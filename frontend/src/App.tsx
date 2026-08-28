@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTerminals } from './hooks/useTerminals';
 import { LiveClock } from './components/LiveClock';
 import { StatsBar, StatsBarCompact } from './components/StatsBar';
@@ -24,7 +24,7 @@ import { SearchPanel } from './components/SearchPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { InspectorOverlay } from './components/InspectorOverlay';
 import { InspectorPanel } from './components/InspectorPanel';
-import { TerminalPane } from './terminal/TerminalPane';
+import { TerminalHost, TerminalAnchor } from './components/TerminalHost';
 import { TerminalInput } from './terminal/TerminalInput';
 import { tauri, listenEvent, isTauri, type EgoLiteStatus } from './terminal/channels';
 import { Scheduler } from './terminal/TerminalScheduler';
@@ -74,9 +74,6 @@ function useElementSize<T extends HTMLElement>() {
   }, []);
   return { ref, size };
 }
-
-/** Memoized terminal renderer — one terminal changing never re-renders the rest. */
-const TerminalPaneMemo = memo(TerminalPane);
 
 export default function App() {
   const { terminals, tokenUsage, connected, lastUpdate } = useTerminals();
@@ -416,6 +413,57 @@ export default function App() {
     return Array.from(new Set(ids));
   }, [workspaces]);
 
+  // ── Persistent terminal host (shared pane pool) ────────────────────────
+  // TerminalHost (always mounted in <main>) renders ONE <TerminalPane> per
+  // session and keeps it mounted across EVERY view/panel switch, so xterm
+  // instances and their scrollback survive leaving and re-entering the
+  // workspace / grid / cards / kanban / memory / ceo views.
+  const terminalSessionIds = useMemo(
+    () =>
+      Array.from(new Set([...allWorkspaceSessionIds, ...(focusedTerminal ? [focusedTerminal] : [])])),
+    [allWorkspaceSessionIds, focusedTerminal],
+  );
+
+  // Per-session visible/focused/paneId for the CURRENT view. PaneId drives
+  // TUI auto-expand routing only — the xterm instance is keyed by sessionId
+  // and never remounts when this changes (TerminalPane reads it via a ref).
+  const terminalSessionStates = useMemo(() => {
+    const states: Record<string, { paneId: string; visible: boolean; focused: boolean }> = {};
+    const set = (sid: string, paneId: string, visible: boolean, focused: boolean) => {
+      states[sid] = { paneId, visible, focused };
+    };
+    if (view === 'workspace') {
+      // All panes stay anchored (parked offscreen in their tw-pane-slots);
+      // only the focused terminal is visible.
+      for (const sid of allWorkspaceSessionIds) set(sid, `workspace-${sid}`, false, false);
+      if (focusedTerminal) set(focusedTerminal, `workspace-${focusedTerminal}`, true, true);
+    } else if (view === 'grid') {
+      // Every pane cell is anchored; only the ACTIVE workspace's cells are on
+      // screen (the rest are parked offscreen by the ws-grid containers).
+      for (const ws of workspaces) {
+        const isActiveWs = ws.id === activeId;
+        for (const pane of ws.panes) {
+          if (!pane.tty) continue;
+          set(
+            pane.tty,
+            pane.id,
+            isActiveWs,
+            isActiveWs && (expandedPane === pane.id || selectedPane === pane.id),
+          );
+        }
+      }
+    } else {
+      // cards / kanban / memory / ceo / ide / wizard: nothing visible.
+      for (const sid of allWorkspaceSessionIds) set(sid, `workspace-${sid}`, false, false);
+    }
+    // Keep focused-but-unpinned sessions mounted (parked) so a control-panel
+    // selection never disposes their xterm either.
+    if (focusedTerminal && !states[focusedTerminal]) {
+      set(focusedTerminal, `workspace-${focusedTerminal}`, false, false);
+    }
+    return states;
+  }, [view, workspaces, activeId, expandedPane, selectedPane, focusedTerminal, allWorkspaceSessionIds]);
+
   const tcmAttachSessions = isTauri()
     ? nativeSessions.map((s) => ({ id: s.id, label: `${s.id}${s.title ? ` · ${s.title}` : ''}` }))
     : list.map((tty) => ({ id: tty, label: `${tty}${unifiedTerminals[tty].agent ? ` · ${unifiedTerminals[tty].agent}` : ''}` }));
@@ -727,7 +775,7 @@ export default function App() {
     showToast('Terminal killed');
   }, [showToast, focusedTerminal, workspaces]);
 
-  const handleOpenFile = (path: string, name: string, lineNumber?: number) => {
+  const handleOpenFile = useCallback((path: string, name: string, lineNumber?: number) => {
     setActiveFile(path);
     setOpenFiles((prev) => {
       if (prev.some((f) => f.path === path)) return prev;
@@ -735,7 +783,14 @@ export default function App() {
     });
     // Store line number for gotoLine prop
     (window as any).__tto_pending_goto_line = lineNumber || null;
-  };
+  }, []);
+
+  /** Open a file from a terminal file-path link (shared by the pane pool). */
+  const handleTerminalLinkClick = useCallback((filePath: string, lineNumber?: number) => {
+    const fileName = filePath.split('/').pop() || filePath;
+    handleOpenFile(filePath, fileName);
+    if (lineNumber) showToast(`Opening ${fileName}${lineNumber ? `:${lineNumber}` : ''}`);
+  }, [handleOpenFile, showToast]);
 
   /** Recursively fetch all files up to depth 4 for command palette search. */
   async function loadAllFiles(
@@ -1253,6 +1308,23 @@ export default function App() {
           />
         )}
         <main className="main-area">
+          {/* ── Persistent terminal host — ALWAYS mounted ───────────────────
+              Every xterm instance lives here, keyed by sessionId, and is moved
+              into the active view's anchors (or parked offscreen) as the view
+              changes. Views only ever render lightweight <TerminalAnchor>s, so
+              switching workspace/grid/cards/ide/... never disposes an xterm and
+              terminal scrollback survives every switch. */}
+          <TerminalHost
+            sessionIds={terminalSessionIds}
+            sessionStates={terminalSessionStates}
+            view={view}
+            onToast={showToast}
+            onRestart={handlePaneRestart}
+            onKill={handlePaneKill}
+            onNewTerminal={handleNewTerminal}
+            onTuiChange={handleTuiChange}
+            onLinkClick={handleTerminalLinkClick}
+          />
           {view === 'wizard' ? (
             <WorkspaceWizard
               onCreate={handleWizardCreate}
@@ -1282,18 +1354,12 @@ export default function App() {
                     sessionId={focusedTerminal}
                     sessionIds={allWorkspaceSessionIds}
                     terminals={unifiedTerminals}
-                    onToast={showToast}
                     onRestart={handlePaneRestart}
                     onKill={handlePaneKill}
                     onNewTerminal={handleNewTerminal}
                     visible={view === 'workspace'}
                     pendingLines={pendingLines}
                     onScrollToBottom={handleScrollToBottom}
-                    onLinkClick={(filePath, lineNumber) => {
-                      const fileName = filePath.split('/').pop() || filePath;
-                      handleOpenFile(filePath, fileName);
-                      if (lineNumber) showToast(`Opening ${fileName}${lineNumber ? `:${lineNumber}` : ''}`);
-                    }}
                   />
                 </div>
               }
@@ -1407,7 +1473,26 @@ export default function App() {
                   key={ws.id}
                   ref={isActiveWs ? gridRef : undefined}
                   className={`ws-grid${expandedPane ? ' has-expanded' : ''}${dragAxis === 'col' ? ' dragging-col' : dragAxis === 'row' ? ' dragging-row' : dragAxis === 'corner' ? ' dragging-corner' : ''}`}
-                  style={{ ...gridStyleWs, display: view === 'grid' && isActiveWs ? undefined : 'none' }}
+                  // REFERENCE PATTERN (matches TerminalWorkspace.tsx):
+                  // Non-active workspaces are parked OFFSCREEN at full size
+                  // rather than display:none. Collapsing xterm hosts to 0×0
+                  // invalidates their render dimensions and the row cache never
+                  // recovers -> terminals come back blank/garbled after a tab
+                  // or view switch. Keeping real dimensions means no resize/SIGWINCH
+                  // burst and a clean refit on reveal (TerminalPane refits on visible).
+                  style={
+                    view === 'grid' && isActiveWs
+                      ? gridStyleWs
+                      : {
+                          ...gridStyleWs,
+                          position: 'absolute',
+                          left: '-99999px',
+                          top: 0,
+                          width: '100%',
+                          height: '100%',
+                          pointerEvents: 'none',
+                        }
+                  }
                 >
                     {ws.panes.map((pane, paneIdx) => {
                       const isExpanded = expandedPane === pane.id;
@@ -1502,17 +1587,10 @@ export default function App() {
                                 ✕
                               </button>
                             </div>
-                            <TerminalPaneMemo
-                              sessionId={sessionId}
-                              paneId={pane.id}
-                              onToast={showToast}
-                              onTuiChange={handleTuiChange}
-                              onRestart={handlePaneRestart}
-                              onKill={handlePaneKill}
-                              onNewTerminal={handleNewTerminal}
-                              visible={view === 'grid' && isActiveWs}
-                              focused={isExpanded || isSelected}
-                            />
+                            {/* The xterm itself lives in TerminalHost's shared
+                                pane pool (always mounted) — this anchor is where
+                                the host parks this pane's slot for this cell. */}
+                            <TerminalAnchor sessionId={sessionId} />
                             <TerminalInput sessionId={sessionId} />
                             {isSelected && (
                               <div
