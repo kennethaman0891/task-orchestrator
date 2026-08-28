@@ -14,7 +14,7 @@ use crate::terminal::session::{SessionDiag, SessionMeta};
 use crate::AppState;
 
 #[tauri::command]
-pub fn terminal_create(
+pub async fn terminal_create(
     state: State<'_, Arc<AppState>>,
     cwd: Option<String>,
     workspace_id: Option<String>,
@@ -22,6 +22,9 @@ pub fn terminal_create(
     rows: Option<u16>,
 ) -> Result<SessionMeta, String> {
     eprintln!("[IPC] terminal_create cwd={:?} ws_id={:?} cols={} rows={}", cwd, workspace_id, cols.unwrap_or(120), rows.unwrap_or(30));
+    // Async command: runs on the Tauri worker runtime, NOT the main (UI) thread.
+    // This keeps PTY process spawn + the `ps` tty lookup (pty::tty_for_pid)
+    // from blocking the webview and causing "Not Responding" freezes on create.
     let result = state.manager.create(
         cwd,
         workspace_id.unwrap_or_default(),
@@ -33,7 +36,7 @@ pub fn terminal_create(
 }
 
 #[tauri::command]
-pub fn terminal_attach(
+pub async fn terminal_attach(
     state: State<'_, Arc<AppState>>,
     id: String,
     on_output: Channel<Vec<u8>>,
@@ -46,13 +49,13 @@ pub fn terminal_attach(
 }
 
 #[tauri::command]
-pub fn terminal_detach(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+pub async fn terminal_detach(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
     state.manager.detach(&id)
 }
 
 /// Space view: secondary read-only mirror channel (primary renderer untouched).
 #[tauri::command]
-pub fn terminal_subscribe(
+pub async fn terminal_subscribe(
     state: State<'_, Arc<AppState>>,
     id: String,
     sub_id: u64,
@@ -63,7 +66,7 @@ pub fn terminal_subscribe(
 
 /// Remove a Space view mirror subscriber (idempotent).
 #[tauri::command]
-pub fn terminal_unsubscribe(
+pub async fn terminal_unsubscribe(
     state: State<'_, Arc<AppState>>,
     id: String,
     sub_id: u64,
@@ -72,16 +75,18 @@ pub fn terminal_unsubscribe(
 }
 
 #[tauri::command]
-pub fn terminal_write(
+pub async fn terminal_write(
     state: State<'_, Arc<AppState>>,
     id: String,
     data: Vec<u8>,
 ) -> Result<(), String> {
+    // Async: PTY write_all+flush no longer runs on the main thread, so typing
+    // into a busy/backpressured terminal can't freeze the webview.
     state.manager.write(&id, &data)
 }
 
 #[tauri::command]
-pub fn terminal_send_command(
+pub async fn terminal_send_command(
     state: State<'_, Arc<AppState>>,
     id: String,
     command: String,
@@ -90,7 +95,7 @@ pub fn terminal_send_command(
 }
 
 #[tauri::command]
-pub fn terminal_resize(
+pub async fn terminal_resize(
     state: State<'_, Arc<AppState>>,
     id: String,
     cols: u16,
@@ -100,22 +105,23 @@ pub fn terminal_resize(
 }
 
 #[tauri::command]
-pub fn terminal_close(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+pub async fn terminal_close(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
     state.manager.close(&id)
 }
 
 #[tauri::command]
-pub fn terminal_restart(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+pub async fn terminal_restart(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
+    // Async: shell respawn + `ps` tty lookup run off the main thread.
     state.manager.restart(&id)
 }
 
 #[tauri::command]
-pub fn terminal_list(state: State<'_, Arc<AppState>>) -> Vec<SessionMeta> {
-    state.manager.list()
+pub async fn terminal_list(state: State<'_, Arc<AppState>>) -> Result<Vec<SessionMeta>, String> {
+    Ok(state.manager.list())
 }
 
 #[tauri::command]
-pub fn terminal_set_title(
+pub async fn terminal_set_title(
     state: State<'_, Arc<AppState>>,
     id: String,
     title: String,
@@ -125,7 +131,7 @@ pub fn terminal_set_title(
 }
 
 #[tauri::command]
-pub fn terminal_set_tui(
+pub async fn terminal_set_tui(
     state: State<'_, Arc<AppState>>,
     id: String,
     active: bool,
@@ -135,7 +141,7 @@ pub fn terminal_set_tui(
 }
 
 #[tauri::command]
-pub fn terminal_set_focus(
+pub async fn terminal_set_focus(
     state: State<'_, Arc<AppState>>,
     id: String,
     focused: bool,
@@ -145,7 +151,7 @@ pub fn terminal_set_focus(
 }
 
 #[tauri::command]
-pub fn terminal_set_visible(
+pub async fn terminal_set_visible(
     state: State<'_, Arc<AppState>>,
     id: String,
     visible: bool,
@@ -155,27 +161,28 @@ pub fn terminal_set_visible(
 }
 
 #[tauri::command]
-pub fn terminal_diagnostics(state: State<'_, Arc<AppState>>) -> Vec<SessionDiag> {
-    state.manager.diagnostics()
+pub async fn terminal_diagnostics(state: State<'_, Arc<AppState>>) -> Result<Vec<SessionDiag>, String> {
+    Ok(state.manager.diagnostics())
 }
 
 // --- Workspace index (session↔workspace association, spec §22/§29) ---
 
 #[tauri::command]
-pub fn workspace_index_set(
+pub async fn workspace_index_set(
     state: State<'_, Arc<AppState>>,
     workspace_id: String,
     session_ids: Vec<String>,
-) {
+) -> Result<(), String> {
     state.workspaces.set_workspace_sessions(&workspace_id, session_ids);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn workspace_index_get(
+pub async fn workspace_index_get(
     state: State<'_, Arc<AppState>>,
     workspace_id: String,
-) -> Vec<String> {
-    state.workspaces.sessions_for(&workspace_id)
+) -> Result<Vec<String>, String> {
+    Ok(state.workspaces.sessions_for(&workspace_id))
 }
 
 // --- Python sidecar health (Phase 4) ---
@@ -225,7 +232,7 @@ pub async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String
 
 /// Return the user's HOME directory (cross-platform).
 #[tauri::command]
-pub fn get_home_dir() -> Option<String> {
+pub async fn get_home_dir() -> Option<String> {
     let home = super::home_dir();
     let s = home.to_string_lossy().to_string();
     if s.is_empty() { return None; }
@@ -246,7 +253,7 @@ pub struct EgoLiteStatus {
 
 /// Check if ego-lite (browser automation for AI agents) is installed.
 #[tauri::command]
-pub fn ego_lite_status() -> EgoLiteStatus {
+pub async fn ego_lite_status() -> EgoLiteStatus {
     let home = super::home_dir();
     let home_str = home.display().to_string();
 
@@ -288,7 +295,7 @@ pub fn ego_lite_status() -> EgoLiteStatus {
 // --- Launch CWD (the directory the user ran `tto` from) ---
 
 #[tauri::command]
-pub fn get_launch_cwd() -> Option<String> {
+pub async fn get_launch_cwd() -> Option<String> {
     // Read the CWD that the `tto` script wrote before launching the app.
     let path = crate::home_dir().join(".tto-web/launch-cwd");
     let content = std::fs::read_to_string(&path).ok()?;
