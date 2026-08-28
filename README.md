@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="frontend/public/screenshots/hero_banner.png" alt="tto Terminal Task Orchestrator" width="600" />
+<img src="frontend/public/desktop-icon.png" alt="tto icon" width="80" />
 
 # tto
 
@@ -16,6 +16,8 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)]()
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
+<img src="frontend/public/screenshots/hero_banner.png" alt="tto Terminal Task Orchestrator" width="600" />
+
 </div>
 
 ---
@@ -24,8 +26,8 @@
 
 <div align="center">
 
-| Workspace | File Browser | Full View |
-|-----------|-------------|-----------|
+| Main Workspace | File Browser | Full View |
+|----------------|--------------|-----------|
 | <img src="frontend/public/screenshots/03_main_view.png" width="360" alt="Main workspace view" /> | <img src="frontend/public/screenshots/04_filebrowser.png" width="360" alt="File browser panel" /> | <img src="frontend/public/screenshots/05_scrolled.png" width="360" alt="Full application view" /> |
 
 </div>
