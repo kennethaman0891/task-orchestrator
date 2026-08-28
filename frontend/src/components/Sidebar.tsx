@@ -49,7 +49,7 @@ export function Sidebar({
   };
 
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" aria-label="Workspace sidebar">
       {/* ── Workspaces (primary view) ── */}
       <div className="sidebar-section sidebar-workspaces">
         <div className="sidebar-title">Workspaces ({workspaces.length})</div>
@@ -64,6 +64,7 @@ export function Sidebar({
                 onClick={() => !editing && onSelectWorkspace(ws.id)}
                 role="button"
                 tabIndex={0}
+                aria-current={isActive ? 'page' : undefined}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !editing) onSelectWorkspace(ws.id);
                   if (e.key === 'Escape' && editing) setEditingId(null);

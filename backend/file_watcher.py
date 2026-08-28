@@ -8,6 +8,9 @@ import os
 from pathlib import Path
 from typing import Callable, Dict, Optional, Set
 
+# Directories to skip during scanning (avoid node_modules, .git, etc.)
+EXCLUDED_DIRS = {'.git', '.venv', 'venv', '__pycache__', 'node_modules', 'dist', 'build', '.tox', '.mypy_cache', '.pytest_cache', 'target', '.next', '.parcel-cache'}
+
 # Track last-known mtimes per path to detect changes
 _file_mtime_cache: Dict[str, float] = {}
 _active_watchers: Dict[str, asyncio.Task] = {}
@@ -72,11 +75,22 @@ async def stop_watching(directory: str) -> None:
     _file_mtime_cache.update({k: v for k, v in _file_mtime_cache.items() if not k.startswith(prefix)})
 
 
+def _is_excluded(path: Path, root: Path) -> bool:
+    """Check if path contains any excluded directory component."""
+    try:
+        rel_parts = path.relative_to(root).parts
+        return any(part in EXCLUDED_DIRS for part in rel_parts)
+    except ValueError:
+        return False
+
+
 async def _scan_directory(root: Path, broadcast_fn: Callable[[dict], None]) -> None:
     """Scan directory and broadcast changes."""
     current_files: Set[str] = set()
 
     for path in root.rglob("*"):
+        if _is_excluded(path, root):
+            continue
         if path.is_file():
             rel = str(path.relative_to(root))
             mtime = _get_mtime(path)

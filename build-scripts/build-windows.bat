@@ -16,9 +16,16 @@ call :check_tool node "Node.js (v18+)" || exit /b 1
 call :check_tool npm "npm" || exit /b 1
 call :check_tool git "Git" || exit /b 1
 
+:: Anchor to repo root for consistent navigation
+set "REPO_ROOT=%~dp0.."
+echo   Repo root: %REPO_ROOT%
+
+:: Ensure correct Rust target is installed
+rustup target add x86_64-pc-windows-msvc >nul 2>&1
+
 echo.
 echo [2/5] Installing frontend dependencies...
-cd /d "%~dp0..\frontend"
+cd /d "%REPO_ROOT%\frontend"
 call npm ci
 if errorlevel 1 (
     echo ERROR: npm ci failed
@@ -35,8 +42,8 @@ if errorlevel 1 (
 
 echo.
 echo [4/5] Building Tauri Windows app...
-cd /d "%~dp0..\\frontend\\src-tauri"
-cargo tauri build --target x86_64-pc-windows-msvc
+cd /d "%REPO_ROOT%\frontend\src-tauri"
+cargo tauri build --target x86_64-pc-windows-msvc --bundles app,msi
 if errorlevel 1 (
     echo ERROR: Tauri build failed
     exit /b 1

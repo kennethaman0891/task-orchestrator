@@ -254,11 +254,13 @@ pub fn ego_lite_status() -> EgoLiteStatus {
     #[cfg(not(target_os = "windows"))]
     let app_installed = std::path::Path::new("/Applications/ego-lite.app").exists()
         || std::path::Path::new("/Applications/ego (lite).app").exists();
-    // Windows: %LOCALAPPDATA%\Programs\ego-lite, %PROGRAMFILES%\ego-lite, etc.
+    // Windows: modern install locations (winget/NSIS place here)
     #[cfg(target_os = "windows")]
     let app_installed = [
-        format!("{}\\ego-lite", home.display()),
-        // Also check the usual install locations under Program Files / Local AppData
+        // winget / common installer locations
+        format!("{}\\AppData\\Local\\Programs\\ego-lite", home.display()),
+        format!("{}\\AppData\\Roaming\\ego-lite", home.display()),
+        // Traditional Program Files locations
         "C:\\Program Files\\ego-lite".to_string(),
         "C:\\Program Files (x86)\\ego-lite".to_string(),
     ].iter().any(|p| std::path::Path::new(p).exists());

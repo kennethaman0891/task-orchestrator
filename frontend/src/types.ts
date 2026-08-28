@@ -75,6 +75,7 @@ export interface OrchestratorSplit {
   description: string;
   model: string;
   status: 'queued' | 'running' | 'done' | 'blocked' | 'pending';
+  retry_count: number;
 }
 
 export interface OrchestratorRun {
@@ -86,6 +87,34 @@ export interface OrchestratorRun {
   status: 'planning' | 'dispatching' | 'running' | 'done' | 'failed';
   error: string;
   splits: OrchestratorSplit[];
+  agent_enabled: boolean;
+  agent_actions: AgentAction[];
+  summary: string;
+}
+
+export interface AgentAction {
+  type: string;
+  message: string;
+  timestamp: number;
+  split_id: string;
+}
+
+export interface AgentConfig {
+  enabled: boolean;
+  auto_retry: boolean;
+  max_retries: number;
+  stall_timeout: number;
+  chain_mode: boolean;
+  synthesis: boolean;
+  poll_interval: number;
+}
+
+export interface AgentStatus {
+  loop_running: boolean;
+  config: AgentConfig;
+  active_runs: number;
+  agent_runs: number;
+  total_actions: number;
 }
 
 export interface StateMessage {
@@ -104,4 +133,37 @@ export interface StateMessage {
 export interface UnifiedTerminal extends TerminalEntry {
   session_id?: string;
   rust_status?: string;
+}
+
+// ── UI Inspector (Agentation-style) ───────────────────────────────────────────
+
+export type InspectorMode = 'normal' | 'hover' | 'selected' | 'annotating';
+
+export interface InspectedElement {
+  id: string;
+  domTag: string;
+  domId?: string;
+  className: string;
+  role?: string;
+  ariaLabel?: string;
+  textContent: string;
+  selector: string;
+  parentSelector?: string;
+  boundingBox: { x: number; y: number; w: number; h: number };
+  computedStyles: Record<string, string>;
+  attributes: Record<string, string>;
+  componentName?: string;
+  sourceFile?: string;
+  sourceLine?: number;
+  sourceColumn?: number;
+  /** True only when we found an exact match; false when we guessed or don't know. */
+  sourceExact: boolean;
+  detectedAt: number;
+}
+
+export interface Annotation {
+  id: string;
+  element: InspectedElement;
+  userComment: string;
+  createdAt: number;
 }

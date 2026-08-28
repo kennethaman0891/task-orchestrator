@@ -188,7 +188,10 @@ function ContextMenu({
           const n = prompt('Rename to:', target.name);
           if (n && n !== target.name) {
             console.info(`[FileBrowser] rename: ${target.path ? `${target.path}/${target.name}` : target.name} → ${n}`);
-            onDismiss();
+            // Don't dismiss until rename completes — keep menu open on failure
+            renameItem(target.path, target.name, n, target.isDir, onToast, () => {})
+              .then(() => onDismiss())
+              .catch(() => onToast(`Rename failed`, true));
           }
         }}
       >
@@ -348,8 +351,8 @@ function FileTree({
         const full = path ? `${path}/${d.name}` : d.name;
         const isOpen = !!expanded[full];
         return (
-          <div
-            key={d.name}
+            <div
+            key={full}
             className="fb-item fb-dir"
             onContextMenu={(e) => handleContextMenu(e, d)}
           >
@@ -389,7 +392,7 @@ function FileTree({
         const full = path ? `${path}/${d.name}` : d.name;
         if (!expanded[full]) return null;
         return (
-          <div key={`sub-${d.name}`} style={{ paddingLeft: 12 }}>
+          <div key={`sub-${full}`} style={{ paddingLeft: 12 }}>
             <FileTree
               path={full}
               setPath={setPath}
@@ -408,7 +411,7 @@ function FileTree({
         const full = path ? `${path}/${f.name}` : f.name;
         return (
           <div
-            key={f.name}
+            key={full}
             className="fb-item fb-file"
             onClick={() => {
               // Prevent single-click from opening the file when the user is

@@ -22,13 +22,15 @@ import { GitStatusBadge } from './components/GitStatusBadge';
 import { GitSourceControl } from './components/GitSourceControl';
 import { SearchPanel } from './components/SearchPanel';
 import { SettingsModal } from './components/SettingsModal';
+import { InspectorOverlay } from './components/InspectorOverlay';
+import { InspectorPanel } from './components/InspectorPanel';
 import { TerminalPane } from './terminal/TerminalPane';
 import { TerminalInput } from './terminal/TerminalInput';
 import { tauri, listenEvent, isTauri, type EgoLiteStatus } from './terminal/channels';
 import { Scheduler } from './terminal/TerminalScheduler';
 import { TerminalManager } from './terminal/TerminalManager';
 import { IDEView } from './components/IDEView';
-import { isClosed, cleanModel, baseName } from './lib/format';
+import { isClosed, cleanModel, baseName, modifierLabel } from './lib/format';
 import { launchCli, pushSessions, pushWorkspaces, fetchRemoteSessions, fetchRemoteWorkspaces, setTerminalAppliedModel, resetTerminalTasks, waitForOpencodeBoot, listFiles } from './api/client';
 import {
   type Workspace, type TemplateKey, type GridMode, newWorkspace,
@@ -37,7 +39,7 @@ import {
   templateCols, GRID_GAP,
 } from './workspace';
 import type { SessionMeta } from './terminal/types';
-import type { UnifiedTerminal } from './types';
+import type { UnifiedTerminal, Annotation } from './types';
 import type { FileEntry } from './api/client';
 import { useTerminalState } from './hooks/useTerminalState';
 
@@ -96,6 +98,9 @@ export default function App() {
   const [searchPanelOpen, setSearchPanelOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [gitPanelOpen, setGitPanelOpen] = useState(false);
+  // ── UI Inspector (⌘+Shift+A) ------------------------------------------
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [annotations, setAnnotations] = useState<Annotation[]>([]);
 
   // ── New: focused terminal + view mode ──────────────────────────────────
   const [focusedTerminal, setFocusedTerminal] = useState<string | null>(null);
@@ -284,6 +289,11 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
+      // Skip shortcut handling when user is typing in an input/textarea/contenteditable
+      const tag = document.activeElement?.tagName;
+      const isInput = document.activeElement?.getAttribute('contenteditable') === 'true'
+        || (document.activeElement as any)?.isContentEditable;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || isInput) return;
       if (e.key === 't' || e.key === 'T') {
         e.preventDefault();
         setView('wizard');
@@ -302,6 +312,10 @@ export default function App() {
         // Cmd+Shift+G: Toggle git panel
         e.preventDefault();
         setGitPanelOpen((o) => !o);
+      } else if (e.shiftKey && (e.key === 'a' || e.key === 'A')) {
+        // Cmd+Shift+A: Toggle UI inspector
+        e.preventDefault();
+        setInspectorOpen((o) => !o);
       } else if (/^[1-9]$/.test(e.key)) {
         e.preventDefault();
         const idx = Number(e.key) - 1;
@@ -1177,6 +1191,18 @@ export default function App() {
             </span>
           )}
           <LiveClock />
+          {inspectorOpen && (
+            <span
+              className="inspector-mode-badge"
+              onClick={() => setInspectorOpen(false)}
+              title={`${modifierLabel()}+Shift+A to toggle`}
+            >
+              INSPECT
+              {annotations.length > 0 && (
+                <span className="inspector-counter">· {annotations.length}</span>
+              )}
+            </span>
+          )}
         </div>
       </header>
 
@@ -1529,7 +1555,7 @@ export default function App() {
 
               <div className="status-bar-row">
                 <GitStatusBadge
-                  workspacePath=""
+                  workspacePath={activeWs?.projectPath || ''}
                   onOpenInTerminal={() => showToast('Git badge clicked')}
                 />
                 <div className="muted-line">
@@ -1638,7 +1664,7 @@ export default function App() {
 
           <div className="status-bar-row">
             <GitStatusBadge
-              workspacePath=""
+              workspacePath={activeWs?.projectPath || ''}
               onOpenInTerminal={() => showToast('Git badge clicked')}
             />
             <div className="muted-line">
@@ -1681,6 +1707,18 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* ── UI Inspector (⌘+Shift+A) ─────────────────────────────────── */}
+      <InspectorOverlay
+        isOpen={inspectorOpen}
+        annotations={annotations}
+      />
+      <InspectorPanel
+        activeTty={list[0] || null}
+        activeProjectPath={activeWs?.projectPath}
+        activeWorkspaceName={activeWs?.name}
+        onAnnotationsChange={setAnnotations}
+      />
     </div>
   );
 }

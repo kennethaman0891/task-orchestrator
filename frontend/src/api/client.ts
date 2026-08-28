@@ -6,6 +6,17 @@ function api(path: string): string {
   return `${apiBase()}${path}`;
 }
 
+/** Default fetch timeout (ms) — prevents hanging when sidecar is unresponsive. */
+const FETCH_TIMEOUT_MS = 10000;
+
+/** Fetch wrapper with automatic timeout via AbortController. */
+function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = FETCH_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeoutMs);
+  const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
+  return fetch(input, { ...init, signal }).finally(() => clearTimeout(id));
+}
+
 export interface FileEntry {
   name: string;
   is_dir: boolean;
@@ -21,7 +32,7 @@ export interface GitStatus {
 
 export function getGitStatus(workspacePath = ''): Promise<GitStatus> {
   const q = workspacePath ? `?path=${encodeURIComponent(workspacePath)}` : '';
-  return fetch(api(`/api/git/status${q}`)).then((res) => handle<GitStatus>(res));
+  return fetchWithTimeout(api(`/api/git/status${q}`)).then((res) => handle<GitStatus>(res));
 }
 
 export interface GitDiffResponse {
@@ -30,11 +41,11 @@ export interface GitDiffResponse {
 }
 
 export function getGitDiff(filepath: string): Promise<GitDiffResponse> {
-  return fetch(api(`/api/git/diff?path=${encodeURIComponent(filepath)}`)).then((res) => handle<GitDiffResponse>(res));
+  return fetchWithTimeout(api(`/api/git/diff?path=${encodeURIComponent(filepath)}`)).then((res) => handle<GitDiffResponse>(res));
 }
 
 export function stageFiles(paths: string): Promise<{ ok: boolean }> {
-  return fetch(api('/api/git/stage'), {
+  return fetchWithTimeout(api('/api/git/stage'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ paths }),
@@ -42,7 +53,7 @@ export function stageFiles(paths: string): Promise<{ ok: boolean }> {
 }
 
 export function unstageFiles(paths: string): Promise<{ ok: boolean }> {
-  return fetch(api('/api/git/unstage'), {
+  return fetchWithTimeout(api('/api/git/unstage'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ paths }),
@@ -58,7 +69,7 @@ export interface SearchResult {
 
 export function searchFiles(query: string, searchPath = ''): Promise<{ results: SearchResult[] }> {
   const q = searchPath ? `?query=${encodeURIComponent(query)}&path=${encodeURIComponent(searchPath)}&max_results=100` : `?query=${encodeURIComponent(query)}&max_results=100`;
-  return fetch(api(`/api/search${q}`)).then((res) => handle<{ results: SearchResult[] }>(res));
+  return fetchWithTimeout(api(`/api/search${q}`)).then((res) => handle<{ results: SearchResult[] }>(res));
 }
 
 export interface FileList {
@@ -357,11 +368,12 @@ export function runOrchestrator(
   terminals: OrchestratorTerminalInput[],
   model = '',
   memoryContext = '',
+  agentEnabled = false,
 ): Promise<{ ok: boolean; run: import('../types').OrchestratorRun }> {
   return fetch(api('/api/orchestrator/run'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ task, workspace_id: workspaceId, workspace_name: workspaceName, terminals, model, memory_context: memoryContext }),
+    body: JSON.stringify({ task, workspace_id: workspaceId, workspace_name: workspaceName, terminals, model, memory_context: memoryContext, agent_enabled: agentEnabled }),
   }).then((res) => handle<{ ok: boolean; run: import('../types').OrchestratorRun }>(res));
 }
 
@@ -495,15 +507,15 @@ export function dismissSuggestion(tty: string): Promise<{ ok: boolean }> {
 }
 
 export function listFiles(path = ''): Promise<FileList> {
-  return fetch(api(`/api/files?path=${encodeURIComponent(path)}`)).then((res) => handle<FileList>(res));
+  return fetchWithTimeout(api(`/api/files?path=${encodeURIComponent(path)}`)).then((res) => handle<FileList>(res));
 }
 
 export function getFile(path: string): Promise<FileContent> {
-  return fetch(api(`/api/file?path=${encodeURIComponent(path)}`)).then((res) => handle<FileContent>(res));
+  return fetchWithTimeout(api(`/api/file?path=${encodeURIComponent(path)}`)).then((res) => handle<FileContent>(res));
 }
 
 export function putFile(path: string, content: string): Promise<{ ok: boolean }> {
-  return fetch(api('/api/file'), {
+  return fetchWithTimeout(api('/api/file'), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path, content })
@@ -514,10 +526,10 @@ export function putFile(path: string, content: string): Promise<{ ok: boolean }>
 export function uploadProject(file: File): Promise<{ ok: boolean; path: string; name: string }> {
   const form = new FormData();
   form.append('file', file);
-  return fetch(api('/api/project/upload'), {
+  return fetchWithTimeout(api('/api/project/upload'), {
     method: 'POST',
     body: form,
-  }).then((res) => handle<{ ok: boolean; path: string; name: string }>(res));
+  }, 30000).then((res) => handle<{ ok: boolean; path: string; name: string }>(res));
 }
 
 export function sendNotification(category: string, message: string): Promise<{ ok: boolean }> {
@@ -526,6 +538,29 @@ export function sendNotification(category: string, message: string): Promise<{ o
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ category, message }),
   }).then((res) => handle<{ ok: boolean }>(res));
+}
+
+// ── UI Inspector: send annotation context to agent terminal ───────────────────
+
+export interface AnnotationPayload {
+  comment: string;
+  elementTag: string;
+  elementClass: string;
+  componentName: string;
+  sourceFile?: string;
+  projectPath?: string;
+  boundingBox: { x: number; y: number; w: number; h: number };
+}
+
+export function sendAnnotationToAgent(
+  tty: string,
+  payload: AnnotationPayload,
+): Promise<{ ok: boolean; task_id: string }> {
+  return fetch(api('/api/annotations/send-to-agent'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tty, ...payload }),
+  }).then((res) => handle<{ ok: boolean; task_id: string }>(res));
 }
 
 // ── File Content Cache ──────────────────────────────────────────────────────
@@ -547,4 +582,46 @@ export function invalidateFileCache(path?: string): void {
   } else {
     fileCache.clear();
   }
+}
+
+// --- Agentic Layer API -----------------------------------------------------
+
+import type { AgentConfig, AgentStatus } from '../types';
+
+export function fetchAgentConfig(): Promise<AgentConfig> {
+  return fetch(api('/api/orchestrator/agent/config')).then((res) => handle<AgentConfig>(res));
+}
+
+export function updateAgentConfig(config: Partial<AgentConfig>): Promise<{ ok: boolean; config: AgentConfig }> {
+  return fetch(api('/api/orchestrator/agent/config'), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(config),
+  }).then((res) => handle<{ ok: boolean; config: AgentConfig }>(res));
+}
+
+export function fetchAgentStatus(): Promise<AgentStatus> {
+  return fetch(api('/api/orchestrator/agent/status')).then((res) => handle<AgentStatus>(res));
+}
+
+export function toggleRunAgent(runId: string, enabled: boolean): Promise<{ ok: boolean; agent_enabled: boolean }> {
+  return fetch(api(`/api/orchestrator/run/${runId}/agent?enabled=${enabled}`), {
+    method: 'PATCH',
+  }).then((res) => handle<{ ok: boolean; agent_enabled: boolean }>(res));
+}
+
+export function getRunActions(runId: string, limit = 50): Promise<{ run_id: string; actions: import('../types').AgentAction[]; total: number }> {
+  return fetch(api(`/api/orchestrator/run/${runId}/actions?limit=${limit}`)).then((res) =>
+    handle<{ run_id: string; actions: import('../types').AgentAction[]; total: number }>(res),
+  );
+}
+
+export function startAgentLoop(): Promise<{ ok: boolean; running: boolean }> {
+  return fetch(api('/api/orchestrator/agent/start'), { method: 'POST' })
+    .then((res) => handle<{ ok: boolean; running: boolean }>(res));
+}
+
+export function stopAgentLoop(): Promise<{ ok: boolean; running: boolean }> {
+  return fetch(api('/api/orchestrator/agent/stop'), { method: 'POST' })
+    .then((res) => handle<{ ok: boolean; running: boolean }>(res));
 }

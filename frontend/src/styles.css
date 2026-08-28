@@ -152,7 +152,13 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .ws-pane > .terminal-card { border: none; border-radius: 0; flex: 1; min-height: 0; height: auto; }
 .ws-pane-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 100%; }
 .ws-pane-assign { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; max-width: 200px; }
-.ws-pane-term { display: flex; flex-direction: column; padding: 0; overflow: hidden; border-radius: 7px; background: #050605; border: 1px solid #2a2e2a; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.025); overscroll-behavior: contain; }
+.ws-pane-term { display: flex; flex-direction: column; padding: 0; overflow: visible; border-radius: 7px; background: #050605; border: 1px solid #2a2e2a; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.025); overscroll-behavior: contain; }
+/* Grid-view terminal panes: override the base overflow:auto on .term-pane.
+   The base overflow:auto creates a competing native scroll container that
+   fights xterm.js 6.0's JS-based SmoothScrollableElement scrolling.
+   overflow:visible removes the competing container so xterm's internal
+   viewport scrolling works correctly — matching the .tw-output fix. */
+.ws-pane-term .term-pane { min-height: 0; overflow: visible; }
 .ws-pane-head { display: flex; align-items: center; gap: 7px; padding: 5px 9px; flex: none; background: #171917; border-bottom: 1px solid #2c302c; user-select: none; min-height: 30px; }
 .ws-traffic { display: flex; align-items: center; gap: 6px; flex: none; }
 .ws-traffic i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
@@ -380,6 +386,30 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .orch-composer-send:hover:not(:disabled) { transform: scale(1.05); }
 .orch-composer-send:disabled { opacity: 0.4; cursor: not-allowed; }
 .orch-composer-hint { font-size: 10px; color: var(--muted); text-align: center; margin-top: 6px; }
+
+/* Orchestrator Agent Layer ------------------------------------------------ */
+.orch-agent-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); cursor: pointer; margin-left: auto; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); white-space: nowrap; transition: border-color 0.15s, color 0.15s; }
+.orch-agent-toggle:hover { color: var(--text); border-color: var(--accent); }
+.orch-agent-toggle input { accent-color: var(--accent); }
+.orch-agent-toggle:has(input:checked) { color: var(--accent); border-color: rgba(74,158,255,0.4); background: rgba(74,158,255,0.08); }
+.orch-agent-log { margin-top: 14px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: rgba(255,255,255,0.02); }
+.orch-agent-log-title { font-size: 11px; font-weight: 600; padding: 6px 10px; background: rgba(74,158,255,0.06); border-bottom: 1px solid var(--border); color: var(--text); }
+.orch-agent-log-entries { max-height: 200px; overflow-y: auto; }
+.orch-agent-entry { display: flex; align-items: flex-start; gap: 6px; padding: 4px 10px; font-size: 11px; border-bottom: 1px solid rgba(255,255,255,0.04); color: var(--muted); }
+.orch-agent-entry:last-child { border-bottom: none; }
+.orch-agent-time { flex: none; font-family: var(--mono); font-size: 9px; color: #555; min-width: 55px; }
+.orch-agent-type { flex: none; font-size: 12px; }
+.orch-agent-msg { flex: 1; min-width: 0; }
+.orch-agent-retry .orch-agent-msg { color: var(--yellow); }
+.orch-agent-stall_warning .orch-agent-msg { color: var(--yellow); }
+.orch-agent-give_up .orch-agent-msg { color: var(--red); }
+.orch-agent-toggle-entry .orch-agent-msg { color: var(--accent); }
+.orch-agent-completed .orch-agent-msg { color: var(--green); }
+.orch-agent-synthesis .orch-agent-msg { color: var(--purple); }
+.orch-agent-partial_complete .orch-agent-msg { color: var(--yellow); }
+.orch-summary { margin-top: 12px; border: 1px solid rgba(74,222,128,0.3); border-radius: 8px; overflow: hidden; background: rgba(74,222,128,0.04); }
+.orch-summary-title { font-size: 11px; font-weight: 600; padding: 6px 10px; background: rgba(74,222,128,0.08); border-bottom: 1px solid rgba(74,222,128,0.2); color: var(--green); }
+.orch-summary-body { padding: 8px 10px; font-size: 11px; color: var(--text); line-height: 1.5; white-space: pre-wrap; }
 
 /* Command Palette ---------------------------------------------------------- */
 .cmd-palette-overlay {
@@ -3376,4 +3406,143 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+/* ── UI Inspector (Agentation-style) ─────────────────────────────────────── */
+
+/* Data attribute set by the overlay on hovered elements */
+[data-inspect-hover] {
+  outline: 1.5px solid var(--accent);
+  outline-offset: -1.5px;
+  border-radius: 2px;
+  opacity: 0.88;
+  transition: outline-color 0.08s ease, opacity 0.08s ease;
+}
+[data-inspect-hover]:focus-visible {
+  outline-color: var(--green);
+}
+
+/* Floating tooltip that follows the cursor during hover */
+.inspection-tooltip {
+  position: fixed;
+  z-index: 10000;
+  background: #1a1d1a;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 7px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  pointer-events: none;
+  white-space: nowrap;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.5);
+  transform: translate(-50%, -130%);
+  letter-spacing: 0.02em;
+}
+
+/* Numbered badge pinned to each saved annotation's element */
+.inspector-marker {
+  position: fixed;
+  z-index: 10001;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #000;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  pointer-events: none;
+  box-shadow: 0 0 0 2px var(--panel), 0 1px 6px rgba(0,0,0,0.5);
+  transition: left 0.15s ease, top 0.15s ease;
+}
+
+/* Annotation editor panel — floats near the selected element */
+.inspector-panel {
+  position: fixed;
+  z-index: 10002;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px;
+  width: 340px;
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+  box-shadow: 0 8px 40px rgba(0,0,0,0.55);
+  color: var(--text);
+  animation: inspector-panel-in 0.15s ease;
+}
+@keyframes inspector-panel-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.inspector-panel-close {
+  background: none; border: none; color: var(--muted); cursor: pointer;
+  font-size: 18px; line-height: 1; padding: 0 2px;
+}
+.inspector-panel-close:hover { color: var(--red); }
+.inspector-panel-header {
+  display: flex; justify-content: space-between; align-items: center;
+  margin-bottom: 6px;
+}
+.inspector-panel-component { font-size: 13px; font-weight: 600; }
+.inspector-panel-selector {
+  font-size: 11px; color: var(--muted); font-family: var(--mono);
+  margin-bottom: 8px; word-break: break-all;
+}
+.inspector-panel-meta {
+  font-size: 11px; color: var(--muted); margin-bottom: 10px;
+  line-height: 1.6;
+}
+.inspector-panel-meta b { color: var(--text); font-weight: 500; }
+.inspector-panel-field label {
+  display: block; font-size: 10px; text-transform: uppercase;
+  letter-spacing: 0.06em; color: var(--muted); margin-bottom: 4px;
+}
+.inspector-panel-field textarea {
+  width: 100%; min-height: 80px; resize: vertical;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+  color: var(--text); padding: 8px; font-size: 12px;
+  font-family: inherit; line-height: 1.5;
+}
+.inspector-panel-field textarea:focus {
+  outline: none; border-color: var(--accent);
+}
+.inspector-panel-actions {
+  display: flex; gap: 8px; margin-top: 10px;
+}
+.inspector-panel-actions button {
+  flex: 1; padding: 7px 0; border-radius: 6px; font-size: 12px;
+  cursor: pointer; font-weight: 500; transition: filter 0.1s;
+}
+.inspector-panel-actions button:disabled { opacity: 0.4; cursor: not-allowed; }
+.btn-send-agent {
+  background: var(--accent); color: #0d1117; border: none; font-weight: 600;
+}
+.btn-send-agent:hover:not(:disabled) { filter: brightness(1.1); }
+.btn-cancel-panel {
+  background: transparent; color: var(--muted); border: 1px solid var(--border);
+}
+.btn-cancel-panel:hover:not(:disabled) { color: var(--text); border-color: var(--muted); }
+.inspector-send-err {
+  font-size: 11px; color: var(--red); margin-top: 6px;
+}
+
+/* Mode indicator badge in the header */
+.inspector-mode-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 8px; border-radius: 4px;
+  border: 1px solid var(--accent); color: var(--accent);
+  font-size: 10px; font-weight: 600; letter-spacing: 0.06em;
+  animation: inspector-pulse 2.4s infinite;
+  cursor: pointer;
+}
+.inspector-mode-badge:hover { background: rgba(59,156,255,0.08); }
+@keyframes inspector-pulse {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.55; }
+}
+.inspector-counter {
+  font-size: 10px; color: var(--muted); font-weight: 400;
 }

@@ -45,7 +45,7 @@ jobs:
 
       - name: Build Tauri app
         working-directory: frontend/src-tauri
-        run: cargo tauri build --target ${{ matrix.target }}
+        run: cargo tauri build --target ${{ matrix.target }} --bundles app,msi
 
       - name: Upload MSI artifact
         uses: actions/upload-artifact@v4

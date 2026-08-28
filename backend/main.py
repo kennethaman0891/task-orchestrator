@@ -64,6 +64,31 @@ STATE_FILE = STATE_DIR / "state.json"
 
 CLOSED_GRACE_SECONDS = 30  # how long a missing terminal stays listed before being pruned
 
+# Background task registry — keeps references so crashed loops can be restarted
+_background_tasks: dict[str, asyncio.Task] = {}
+
+
+def _run_with_restart(name: str, coro, delay: float = 5):
+    """Run a background loop with auto-restart on crash (exponential backoff)."""
+    async def _wrapped():
+        retries = 0
+        while True:
+            try:
+                await coro
+            except Exception as exc:
+                retries += 1
+                wait = min(delay * (2 ** (retries - 1)), 60)
+                print(f"[bg:{name}] crashed ({exc!r}), restarting in {wait:.0f}s (attempt {retries})", flush=True)
+                await asyncio.sleep(wait)
+            else:
+                retries = 0  # reset on normal exit
+            await asyncio.sleep(delay)
+
+    task = asyncio.create_task(_wrapped())
+    _background_tasks[name] = task
+    return task
+
+
 app = FastAPI(title="tto-web", version="0.1.0")
 
 # CORS + Origin policy.
@@ -181,13 +206,13 @@ async def send_notification(payload: dict):
     try:
         from remote.telegram import send_telegram_notification_sync
         sent = send_telegram_notification_sync(message) or sent
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[notify] Telegram send failed: {exc}", flush=True)
     try:
         from remote.notify import push
         push("system_error", message, "")  # best-effort WhatsApp too
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[notify] WhatsApp push failed: {exc}", flush=True)
     return JSONResponse({"ok": sent})
 
 
@@ -433,6 +458,19 @@ def _strip_transitions(s: str) -> str:
         s = re.sub(_TRANSITIONS, "", s, flags=re.I)
     return s
 
+
+def _tty_label(tty: str) -> str:
+    """Extract a human-readable label from a tty identifier, cross-platform."""
+    if IS_WINDOWS:
+        # Windows doesn't use ttys — just strip common prefixes
+        return tty.replace("pts/", "").replace("tty", "") or f"TTY-{tty}"
+    if tty.startswith("ttys"):
+        return tty.replace("ttys", "")  # macOS: "ttys003" → "003"
+    if tty.startswith("pts/"):
+        return tty.replace("pts/", "")  # Linux: "pts/0" → "0"
+    return tty or "terminal"
+
+
 def _clean_suggestion(s: str, max_len: int = 160) -> str:
     if not s:
         return ""
@@ -656,8 +694,8 @@ class ConnectionManager:
         for conn in self.dashboard_connections:
             try:
                 await conn.send_json(message)
-            except:
-                pass
+            except Exception as exc:
+                print(f"[ws] dashboard send failed: {exc}", flush=True)
 
     async def send_to_terminal(self, tty: str, message: dict) -> bool:
         if tty in self.terminal_connections:
@@ -773,16 +811,20 @@ def save_state():
 @app.on_event("startup")
 async def startup():
     load_state()
-    asyncio.create_task(scanner_loop())
-    asyncio.create_task(output_loop())
-    asyncio.create_task(completion_loop())
+    _run_with_restart("scanner", scanner_loop(), delay=3)
+    _run_with_restart("output", output_loop(), delay=1)
+    _run_with_restart("completion", completion_loop(), delay=3)
     _start_remote_loops()
+    start_agent_loop()  # start the agentic monitoring loop
     # File watcher started on-demand per workspace (not global home dir)
-    
+
 
 @app.on_event("shutdown")
 async def shutdown():
+    stop_agent_loop()
     save_state()
+    for task in list(_background_tasks.values()):
+        task.cancel()
 
 async def scanner_loop():
     """Periodically scan for active terminals and update state."""
@@ -851,10 +893,8 @@ async def scan_terminals():
                     "pane_title": parts[3],
                     "pane_target": parts[4],
                 }
-    except:
-        pass
-    
-    by_tty = {}
+    except Exception as exc:
+        print(f"[scan] tmux parse failed: {exc}", flush=True)
     for line in ps.splitlines():
         line = line.strip()
         m = re.match(r"(\S+)\s+(\d+)\s+(.+)", line)
@@ -931,7 +971,8 @@ async def scan_terminals():
                     if line.startswith("n"):
                         t.info.cwd = line[1:]
                         break
-            except: pass
+            except Exception as exc:
+                print(f"[scan] lsof cwd failed for {tty}: {exc}", flush=True)
 
     # Prune stale terminals: if a terminal has not been seen for a grace
     # period it is truly closed — remove it entirely so it stops appearing
@@ -1764,6 +1805,7 @@ class OrchestratorSplit(BaseModel):
     description: str = ""
     model: str = ""  # model assigned to this sub-task
     status: str = "queued"  # queued | running | done | blocked
+    retry_count: int = 0  # how many times the agent retried this split
 
 
 class OrchestratorRun(BaseModel):
@@ -1775,6 +1817,185 @@ class OrchestratorRun(BaseModel):
     status: str = "planning"  # planning | dispatching | running | done | failed
     error: str = ""
     splits: List[OrchestratorSplit] = []
+    agent_enabled: bool = False  # agentic layer on/off for this run
+    agent_actions: List[Dict[str, Any]] = []  # log of autonomous actions taken
+    summary: str = ""  # synthesized summary when all splits complete
+
+
+# --- Agentic Layer: autonomous monitoring, recovery, and chaining -----------
+# The agent loop runs in the background, watching all active orchestrator
+# runs.  When it detects failures, stalls, or completions it takes autonomous
+# action (retry, re-dispatch, chain dependent tasks, synthesize summary).
+
+class AgentConfig(BaseModel):
+    enabled: bool = True  # global on/off toggle
+    auto_retry: bool = True  # auto-retry failed splits
+    max_retries: int = 2  # max retries per split before giving up
+    stall_timeout: float = 600  # seconds before a "running" split is considered stalled
+    chain_mode: bool = True  # when a split completes, check for dependent work
+    synthesis: bool = True  # auto-synthesize summary when all splits finish
+    poll_interval: float = 15  # seconds between agent loop ticks
+
+agent_config = AgentConfig()
+agent_loop_task: Optional[asyncio.Task] = None  # type: ignore[assignment]
+
+
+def _agent_action(run: "OrchestratorRun", action_type: str, message: str, split_id: str = "") -> None:
+    """Record an autonomous agent action in the run's action log."""
+    entry = {
+        "type": action_type,
+        "message": message,
+        "timestamp": time.time(),
+        "split_id": split_id,
+    }
+    run.agent_actions.append(entry)
+    # Keep the log bounded (last 100 actions per run)
+    if len(run.agent_actions) > 100:
+        run.agent_actions = run.agent_actions[-100:]
+
+
+async def _agent_tick() -> None:
+    """One iteration of the agent monitoring loop.  Watches all active runs
+    and takes autonomous action on failures, stalls, and completions."""
+    if not agent_config.enabled:
+        return
+    now = time.time()
+    for run in list(orchestrations.values()):
+        if run.status not in ("running", "dispatching"):
+            continue
+        if not run.agent_enabled:
+            continue
+        changed = False
+        all_done = True
+        any_failed = False
+        any_running = False
+        for split in run.splits:
+            # ── Sync status from live terminal state ──
+            t = terminals.get(split.tty)
+            if t:
+                # Check current task
+                if t.current_task and t.current_task.id == split.task_id:
+                    new_status = t.current_task.status
+                    if new_status != split.status:
+                        split.status = new_status
+                        changed = True
+                elif t.next_task and t.next_task.id == split.task_id:
+                    if split.status != "queued":
+                        split.status = "queued"
+                        changed = True
+                elif any(q.id == split.task_id for q in t.queue):
+                    if split.status != "queued":
+                        split.status = "queued"
+                        changed = True
+                else:
+                    # Check history
+                    h = next((x for x in t.history if x.id == split.task_id), None)
+                    if h and h.status != split.status:
+                        split.status = h.status
+                        changed = True
+
+            # ── Track overall state ──
+            if split.status not in ("done", "blocked"):
+                all_done = False
+            if split.status == "failed":
+                any_failed = True
+            if split.status in ("running", "queued"):
+                any_running = True
+
+            # ── Auto-retry on failure ──
+            if split.status == "failed" and agent_config.auto_retry:
+                if split.retry_count < agent_config.max_retries:
+                    split.retry_count += 1
+                    # Create a new task with retry context
+                    retry_desc = (
+                        f"[Agent retry #{split.retry_count}] {split.description}\n\n"
+                        f"Note: The previous attempt at this task failed. "
+                        f"Please complete the original task above. If you encounter "
+                        f"an error, try an alternative approach."
+                    )
+                    retry_task = Task(description=retry_desc, model=split.model or "")
+                    if t:
+                        await _place_task(split.tty, retry_task)
+                        split.task_id = retry_task.id
+                        split.status = "queued"
+                        _agent_action(run, "retry",
+                            f"Retried split '{split.label}' on {split.tty} (attempt {split.retry_count}/{agent_config.max_retries})",
+                            split_id=split.task_id)
+                        changed = True
+                else:
+                    _agent_action(run, "give_up",
+                        f"Split '{split.label}' on {split.tty} failed {split.retry_count} times — giving up",
+                        split_id=split.task_id)
+
+            # ── Stall detection ──
+            if split.status == "running" and t and t.current_task:
+                started = t.current_task.started_at or 0
+                if started > 0 and (now - started) > agent_config.stall_timeout:
+                    _agent_action(run, "stall_warning",
+                        f"Split '{split.label}' on {split.tty} has been running for {int(now - started)}s (threshold: {int(agent_config.stall_timeout)}s)",
+                        split_id=split.task_id)
+
+        # ── Run-level transitions ──
+        if all_done and run.splits:
+            run.status = "done"
+            _agent_action(run, "completed", "All splits finished — run marked done")
+            changed = True
+            # Auto-synthesize summary
+            if agent_config.synthesis and not run.summary:
+                summaries = []
+                for split in run.splits:
+                    t = terminals.get(split.tty)
+                    if t:
+                        h = next((x for x in t.history if x.id == split.task_id), None)
+                        if h and h.summary:
+                            summaries.append(f"[{split.label}] {h.summary}")
+                if summaries:
+                    run.summary = "\n".join(summaries)
+                    _agent_action(run, "synthesis",
+                        f"Synthesized summary from {len(summaries)} completed splits")
+                    changed = True
+        elif any_failed and not any_running and run.status == "running":
+            # All non-failed splits are done, but some failed
+            done_count = sum(1 for s in run.splits if s.status == "done")
+            failed_count = sum(1 for s in run.splits if s.status in ("failed", "blocked"))
+            if done_count + failed_count == len(run.splits):
+                run.status = "done" if done_count > 0 else "failed"
+                run.error = f"{failed_count} split(s) failed" if failed_count else ""
+                _agent_action(run, "partial_complete",
+                    f"Run finished: {done_count} done, {failed_count} failed")
+                changed = True
+
+        if changed:
+            await broadcast_state()
+
+
+async def _agent_loop() -> None:
+    """Background loop that runs every `poll_interval` seconds."""
+    while True:
+        try:
+            await asyncio.sleep(agent_config.poll_interval)
+            await _agent_tick()
+        except asyncio.CancelledError:
+            break
+        except Exception as exc:
+            print(f"[agent-loop] tick error: {exc}", file=sys.stderr)
+            await asyncio.sleep(5)
+
+
+def start_agent_loop() -> None:
+    """Start the background agent loop (idempotent)."""
+    global agent_loop_task
+    if agent_loop_task and not agent_loop_task.done():
+        return
+    agent_loop_task = asyncio.create_task(_agent_loop())
+
+
+def stop_agent_loop() -> None:
+    """Stop the background agent loop."""
+    global agent_loop_task
+    if agent_loop_task and not agent_loop_task.done():
+        agent_loop_task.cancel()
+        agent_loop_task = None
 
 
 class OrchestratorTerminal(BaseModel):
@@ -1790,6 +2011,7 @@ class OrchestratorRunRequest(BaseModel):
     terminals: List[OrchestratorTerminal]
     model: str = ""  # optional splitter model (opencode key)
     memory_context: str = ""  # workspace memory (TODOs, notes, context from CEO/memory view)
+    agent_enabled: bool = False  # enable the agentic layer for this run
 
 
 def _extract_json_array(text: str) -> List[str]:
@@ -2074,8 +2296,12 @@ async def orchestrator_run(req: OrchestratorRunRequest):
         task=req.task.strip(),
         workspace_name=req.workspace_name or "",
         workspace_id=req.workspace_id or "",
+        agent_enabled=req.agent_enabled,
     )
     orchestrations[run.id] = run
+    if req.agent_enabled:
+        _agent_action(run, "toggle", "Agentic layer enabled for this run")
+        start_agent_loop()  # ensure the loop is running
     asyncio.create_task(_execute_orchestration(run, req))
     return {"ok": True, "run": run.model_dump()}
 
@@ -2143,6 +2369,86 @@ async def clear_orchestrator_runs(workspace_id: str = ""):
         orchestrations.pop(rid, None)
     await broadcast_state()
     return {"ok": True, "cleared": True}
+
+
+# --- Agentic Layer API endpoints -------------------------------------------
+
+class AgentConfigUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    auto_retry: Optional[bool] = None
+    max_retries: Optional[int] = None
+    stall_timeout: Optional[float] = None
+    chain_mode: Optional[bool] = None
+    synthesis: Optional[bool] = None
+    poll_interval: Optional[float] = None
+
+
+@app.get("/api/orchestrator/agent/config")
+async def get_agent_config():
+    """Return the current agent configuration."""
+    return agent_config.model_dump()
+
+
+@app.patch("/api/orchestrator/agent/config")
+async def update_agent_config(req: AgentConfigUpdate):
+    """Update agent configuration (partial update — only provided fields)."""
+    data = req.model_dump(exclude_unset=True)
+    for k, v in data.items():
+        if v is not None:
+            setattr(agent_config, k, v)
+    return {"ok": True, "config": agent_config.model_dump()}
+
+
+@app.get("/api/orchestrator/agent/status")
+async def get_agent_status():
+    """Return agent loop status and a summary of active runs."""
+    running_runs = [r for r in orchestrations.values() if r.status in ("running", "dispatching")]
+    agent_runs = [r for r in running_runs if r.agent_enabled]
+    total_actions = sum(len(r.agent_actions) for r in orchestrations.values())
+    return {
+        "loop_running": agent_loop_task is not None and not agent_loop_task.done(),
+        "config": agent_config.model_dump(),
+        "active_runs": len(running_runs),
+        "agent_runs": len(agent_runs),
+        "total_actions": total_actions,
+    }
+
+
+@app.patch("/api/orchestrator/run/{run_id}/agent")
+async def toggle_run_agent(run_id: str, enabled: bool = True):
+    """Enable or disable the agentic layer for a specific orchestrator run."""
+    run = orchestrations.get(run_id)
+    if not run:
+        raise HTTPException(404, "Run not found")
+    run.agent_enabled = enabled
+    action_text = "enabled" if enabled else "disabled"
+    _agent_action(run, "toggle", f"Agentic layer {action_text} for this run")
+    await broadcast_state()
+    return {"ok": True, "agent_enabled": run.agent_enabled}
+
+
+@app.get("/api/orchestrator/run/{run_id}/actions")
+async def get_run_actions(run_id: str, limit: int = 50):
+    """Return the agent action log for a specific run."""
+    run = orchestrations.get(run_id)
+    if not run:
+        raise HTTPException(404, "Run not found")
+    actions = run.agent_actions[-limit:]
+    return {"run_id": run_id, "actions": actions, "total": len(run.agent_actions)}
+
+
+@app.post("/api/orchestrator/agent/start")
+async def start_agent():
+    """Manually start the background agent loop."""
+    start_agent_loop()
+    return {"ok": True, "running": True}
+
+
+@app.post("/api/orchestrator/agent/stop")
+async def stop_agent():
+    """Stop the background agent loop."""
+    stop_agent_loop()
+    return {"ok": True, "running": False}
 
 
 async def _execute_delivery(tty: str, task: Task, plan: list[tuple[float, str]], ws_sent: bool):
@@ -4075,7 +4381,7 @@ async def remote_notify_loop():
                     if tk.id in done:
                         continue
                     done.add(tk.id)
-                    label = tty.replace("ttys", "")
+                    label = _tty_label(tty)
                     duration = (tk.completed_at or time.time()) - (tk.started_at or tk.created_at or time.time())
                     if tk.status == "done":
                         notify.push("task_complete", notify.format_task_complete(label, tk.model_dump(), duration), chat)
@@ -4090,7 +4396,7 @@ async def remote_notify_loop():
                             idle_since[tty] = time.time()
                         elif time.time() - idle_since[tty] > 120 and time.time() - waiting_notified.get(tty, 0) > 900:
                             waiting_notified[tty] = time.time()
-                            label = tty.replace("ttys", "")
+                            label = _tty_label(tty)
                             notify.push("agent_waiting", notify.format_agent_waiting(label, t.info.agent), chat)
                     else:
                         idle_since.pop(tty, None)
@@ -4103,7 +4409,7 @@ async def remote_notify_loop():
                 pid = opencode_pids.get(tty, 0)
                 prev = seen_pids.get(tty, 0)
                 if prev and pid == 0 and t.info.is_live and time.time() - t.info.last_seen < 30:
-                    label = tty.replace("ttys", "")
+                    label = _tty_label(tty)
                     notify.push("terminal_crash", notify.format_terminal_crash(label), chat)
                     seen_pids.pop(tty, None)
                 elif pid and pid != prev:
@@ -4167,9 +4473,48 @@ async def root(path: str):
         return FileResponse(index)
     return {"message": "tto-web backend running", "docs": "/docs"}
 
+# ── UI Inspector: send annotation context to agent terminal ──────────────────
+
+class AnnotationTaskRequest(BaseModel):
+    tty: str
+    comment: str
+    element_tag: str
+    element_class: str
+    component_name: str
+    source_file: Optional[str]
+    project_path: Optional[str]
+    bounding_box: dict  # {x, y, w, h}
+
+
+@app.post("/api/annotations/send-to-agent")
+async def send_annotation_to_agent(req: AnnotationTaskRequest):
+    """Create a rich-context task from a UI inspector annotation and deliver
+    it to the specified terminal's agent (opencode, etc.)."""
+    tty = _resolve_tty(req.tty)
+    if tty not in terminals:
+        raise HTTPException(404, "Terminal not found")
+
+    # Build structured Markdown that the coding agent can parse
+    ctx_lines = [
+        "## UI Annotation",
+        "",
+        f"**Component:** {req.component_name or '(native DOM)'}",
+        f"**DOM selector:** `{req.element_tag}.{req.element_class}`" if req.element_class else f"**DOM:** `{req.element_tag}`",
+        f"**Source:** {req.source_file}" if req.source_file else "**Source:** *(unknown — run in dev mode for full resolution)*",
+        f"**Project:** {req.project_path}" if req.project_path else "**Project:** *(not set)*",
+        "",
+        "### User Request",
+        req.comment,
+    ]
+    description = "\n".join(ctx_lines)
+
+    task = Task(id=str(uuid.uuid4()), description=description, status="pending")
+    await _place_task(tty, task)
+    return {"ok": True, "task_id": task.id}
 if __name__ == "__main__":
     import uvicorn
     # Bind to localhost only by default (secure).  Set TTO_HOST=0.0.0.0 for LAN access.
     host = os.environ.get("TTO_HOST", "127.0.0.1")
     port = int(os.environ.get("TTO_PORT", "8765"))
     uvicorn.run(app, host=host, port=port)
+

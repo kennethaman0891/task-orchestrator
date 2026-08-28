@@ -49,7 +49,7 @@ export function IDEView({
 
   // Load root directory based on workspace path
   useEffect(() => {
-    const rootPath = projectPath || '/Users/kennethaman';
+    const rootPath = projectPath || '';
     loadFileTree(rootPath);
   }, [projectPath]);
 
@@ -308,7 +308,7 @@ function TreeNodeItem({ node, onFileClick, activeFile, expandedDirs, loadingDirs
 
   return (
     <div className="ide-tree-item">
-      <button className={`ide-tree-row ${node.path === activeFile ? 'active' : ''}`} onClick={() => { if (node.isDir) toggleDir(node.path); onFileClick(node); }}>
+      <button className={`ide-tree-row ${node.path === activeFile ? 'active' : ''}`} onClick={() => { if (node.isDir) { toggleDir(node.path); return; } onFileClick(node); }}>
         {node.isDir ? (
           <>
             <span className="ide-tree-toggle" title={isExpanded ? 'Collapse' : 'Expand'}>{isLoading ? '⟳' : isExpanded ? '▾' : '▸'}</span>

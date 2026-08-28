@@ -109,10 +109,8 @@ export function WorkspaceTaskCenter({
 
   // --- Interactive wire connections (user-drawn, persisted per workspace) ---
   const [wireSource, setWireSource] = useState<string | null>(null);
-  const [wires, setWires] = useState<WireConnection[]>(() => {
-    try { return JSON.parse(localStorage.getItem(`tto-wires-${activeId}`) || '[]'); }
-    catch { return []; }
-  });
+  // Initialize empty — load from localStorage in useEffect to avoid dual-read divergence
+  const [wires, setWires] = useState<WireConnection[]>([]);
 
   // Persist wires per workspace
   useEffect(() => {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { TerminalEntry, UnifiedTerminal, OrchestratorRun } from '../types';
+import type { TerminalEntry, UnifiedTerminal, OrchestratorRun, AgentAction } from '../types';
 import type { Workspace } from '../workspace';
 import {
   addTask,
@@ -74,6 +74,7 @@ function OrchestratorPanel({
   const [pollTick, setPollTick] = useState(0);
   const [splitModel, setSplitModel] = useState('');
   const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [agentEnabled, setAgentEnabled] = useState(true);  // agentic layer toggle
   // Per-terminal model overrides: {tty: modelKey}
   const [terminalModels, setTerminalModels] = useState<Record<string, string>>({});
   // Which terminal's model dropdown is currently open (for single-select UX)
@@ -179,7 +180,7 @@ function OrchestratorPanel({
         if (pending.length) parts.push('## Pending TODOs\n' + pending.map((e: { content: string }, i: number) => `${i + 1}. ${e.content}`).join('\n'));
         memoryContext = parts.join('\n\n');
       } catch { /* ignore */ }
-      await runOrchestrator(text, ws?.id || wsId, ws?.name || wsId, inputs, splitModel, memoryContext);
+      await runOrchestrator(text, ws?.id || wsId, ws?.name || wsId, inputs, splitModel, memoryContext, agentEnabled);
       onToast(`⚡ Orchestrating across ${inputs.length} terminal${inputs.length > 1 ? 's' : ''}…`);
       setTaskText('');
       setPollTick((n) => n + 1); // immediate refresh so the run appears now
@@ -317,6 +318,14 @@ function OrchestratorPanel({
               <option key={m} value={m}>{m}</option>
             ))}
           </select>
+          <label className="orch-agent-toggle" title="Enable autonomous monitoring, auto-retry on failure, and live status tracking">
+            <input
+              type="checkbox"
+              checked={agentEnabled}
+              onChange={(e) => setAgentEnabled(e.target.checked)}
+            />
+            🤖 Agent mode
+          </label>
         </div>
         <div className={`orch-composer-box ${live.length === 0 ? 'disabled' : ''}`}>
           <textarea
@@ -527,6 +536,48 @@ function OrchestratorChatMessage({
           )}
           {run.status === 'done' && liveBlocked > 0 && (
             <div className="orch-note">{liveBlocked} sub-task(s) blocked — check those terminals.</div>
+          )}
+
+          {/* ── AGENT ACTION LOG ── */}
+          {run.agent_enabled && run.agent_actions && run.agent_actions.length > 0 && (
+            <div className="orch-agent-log">
+              <div className="orch-agent-log-title">
+                🤖 Agent Actions ({run.agent_actions.length})
+              </div>
+              <div className="orch-agent-log-entries">
+                {run.agent_actions.map((action: AgentAction, i: number) => (
+                  <div key={i} className={`orch-agent-entry orch-agent-${action.type}`}>
+                    <span className="orch-agent-time">
+                      {new Date(action.timestamp * 1000).toLocaleTimeString()}
+                    </span>
+                    <span className="orch-agent-type">
+                      {action.type === 'retry' ? '🔄' :
+                       action.type === 'stall_warning' ? '⚠️' :
+                       action.type === 'give_up' ? '❌' :
+                       action.type === 'toggle' ? '🤖' :
+                       action.type === 'completed' ? '✅' :
+                       action.type === 'synthesis' ? '📝' :
+                       action.type === 'partial_complete' ? '⚠️' :
+                       '📋'}
+                    </span>
+                    <span className="orch-agent-msg">{action.message}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* ── SYNTHESIZED SUMMARY ── */}
+          {run.summary && (
+            <div className="orch-summary">
+              <div className="orch-summary-title">📋 Summary</div>
+              <div className="orch-summary-body">{run.summary}</div>
+            </div>
+          )}
+
+          {/* ── RETRY INDICATOR ON SPLITS ── */}
+          {!run.agent_actions?.length && run.splits.some((s) => s.retry_count > 0) && (
+            <div className="orch-note">🔄 Agent retried {run.splits.filter((s) => s.retry_count > 0).length} split(s)</div>
           )}
         </div>
       </div>

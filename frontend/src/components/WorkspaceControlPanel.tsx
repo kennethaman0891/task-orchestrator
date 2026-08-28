@@ -102,12 +102,18 @@ export function WorkspaceControlPanel({
   const liveCount = resolvedTerminals.filter((t) => t.status !== 'empty' && t.status !== 'closed').length;
   const activeCount = resolvedTerminals.filter((t) => t.status === 'running').length;
 
-  // Task stats
+  // Task stats — scoped to the active workspace's terminals only
   const taskStats = useMemo(() => {
     let completed = 0;
     let inProgress = 0;
     let failed = 0;
+    // Get only terminals belonging to the active workspace
+    const wsTerminals = workspaces.find((w) => w.id === activeId)?.panes
+      ?.map((p) => p.tty)
+      .filter(Boolean) || [];
     for (const t of Object.values(terminals)) {
+      // Skip if this terminal doesn't belong to the active workspace
+      if ((t as any).tty && !wsTerminals.includes((t as any).tty)) continue;
       if (t.history) {
         for (const h of t.history) {
           if (h.status === 'done') completed++;
@@ -119,7 +125,7 @@ export function WorkspaceControlPanel({
       }
     }
     return { completed, inProgress, failed };
-  }, [terminals]);
+  }, [terminals, activeId, workspaces]);
 
   return (
     <div className="wcp">
@@ -149,26 +155,28 @@ export function WorkspaceControlPanel({
         )}
       </div>
 
-      {/* ── View mode toggle ── */}
-      <div className="wcp-section">
-        <div className="wcp-section-title">View Mode</div>
-        <div className="wcp-viewmodes">
-          {(['focus', 'split', 'grid'] as ViewMode[]).map((mode) => (
-            <button
-              key={mode}
-              className={`wcp-viewmode ${viewMode === mode ? 'active' : ''}`}
-              onClick={() => onSetViewMode(mode)}
-              title={`${
-                mode === 'focus' ? 'One terminal fills the left panel' :
-                mode === 'split' ? '2-4 terminals in resizable panes' :
-                '5-16 terminals displayed compactly'
-              }`}
-            >
-              {mode === 'focus' ? '⊞' : mode === 'split' ? '⊟' : '▦'}
-              {' '}{mode.charAt(0).toUpperCase() + mode.slice(1)}
-            </button>
-          ))}
-        </div>
+       {/* ── View mode toggle ── */}
+       <div className="wcp-section">
+         <div className="wcp-section-title">View Mode</div>
+         <div className="wcp-viewmodes" role="radiogroup" aria-label="Terminal layout mode">
+           {(['focus', 'split', 'grid'] as ViewMode[]).map((mode) => (
+             <button
+               key={mode}
+               role="radio"
+               aria-checked={viewMode === mode}
+               className={`wcp-viewmode ${viewMode === mode ? 'active' : ''}`}
+               onClick={() => onSetViewMode(mode)}
+               title={`${
+                 mode === 'focus' ? 'One terminal fills the left panel' :
+                 mode === 'split' ? '2-4 terminals in resizable panes' :
+                 '5-16 terminals displayed compactly'
+               }`}
+             >
+               {mode === 'focus' ? '⊞' : mode === 'split' ? '⊟' : '▦'}
+               {' '}{mode.charAt(0).toUpperCase() + mode.slice(1)}
+             </button>
+           ))}
+         </div>
       </div>
 
       {/* ── Terminal list ── */}

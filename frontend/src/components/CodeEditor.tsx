@@ -263,18 +263,21 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }:
           ))}
         </div>
         <div className="editor-actions">
-          {/* Lint dot */}
-          <span
-            className={`lint-dot ${lintEnabled ? 'lint-ok' : 'lint-off'}`}
-            title={lintEnabled ? 'Linting enabled — syntax checking active' : 'Linting disabled — click to enable'}
-            onClick={() => {
-              const next = !lintEnabled;
-              try { localStorage.setItem('lintEnabled', String(next)); } catch {}
-              setLintEnabled(next);
-            }}
-          >
-            ●
-          </span>
+           {/* Lint dot — clickable button for keyboard accessibility */}
+           <button
+             type="button"
+             className={`lint-dot ${lintEnabled ? 'lint-ok' : 'lint-off'}`}
+             title={lintEnabled ? 'Linting enabled — syntax checking active' : 'Linting disabled — click to enable'}
+             aria-pressed={lintEnabled}
+             aria-label={lintEnabled ? 'Linting enabled' : 'Linting disabled'}
+             onClick={() => {
+               const next = !lintEnabled;
+               try { localStorage.setItem('lintEnabled', String(next)); } catch {}
+               setLintEnabled(next);
+             }}
+           >
+             ●
+           </button>
           {/* Auto-save toggle */}
           <button
             className={`mini-btn autosave-btn${autoSave ? ' autosave-on' : ''}`}
