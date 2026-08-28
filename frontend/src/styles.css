@@ -153,12 +153,18 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .ws-pane-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 100%; }
 .ws-pane-assign { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; max-width: 200px; }
 .ws-pane-term { display: flex; flex-direction: column; padding: 0; overflow: visible; border-radius: 7px; background: #050605; border: 1px solid #2a2e2a; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.025); overscroll-behavior: contain; }
+.ws-pane-term > .term-pane { border-radius: 7px; }
 /* Grid-view terminal panes: override the base overflow:auto on .term-pane.
    The base overflow:auto creates a competing native scroll container that
    fights xterm.js 6.0's JS-based SmoothScrollableElement scrolling.
    overflow:visible removes the competing container so xterm's internal
    viewport scrolling works correctly — matching the .tw-output fix. */
-.ws-pane-term .term-pane { min-height: 0; overflow: visible; }
+.ws-pane-term .term-pane {
+  min-height: 0;
+  /* xterm.js 6.0 manages scrolling internally.
+     overflow:hidden gives xterm a fixed-size box to fill. */
+  overflow: hidden;
+}
 .ws-pane-head { display: flex; align-items: center; gap: 7px; padding: 5px 9px; flex: none; background: #171917; border-bottom: 1px solid #2c302c; user-select: none; min-height: 30px; }
 .ws-traffic { display: flex; align-items: center; gap: 6px; flex: none; }
 .ws-traffic i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
@@ -186,9 +192,10 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .term-pane .xterm-viewport {
   background: #000;
   overscroll-behavior: contain;
-  /* Do NOT override transform — xterm.js uses transform:translateY() to
-     implement viewport scrolling. Forcing transform:none breaks scrolling
-     and causes the UI to break when scrolling up. */
+  /* xterm.js 6.0 uses SmoothScrollableElement with transform:translateY()
+     for viewport scrolling. Do NOT override transform or overflow — xterm
+     manages these properties internally. The parent .term-pane uses
+     overflow:hidden to create a fixed-size bounding box. */
 }
 
 /* When a TUI (alternate screen) is active, lock the viewport to prevent
@@ -2324,7 +2331,11 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
    overflow:visible removes the competing container so xterm's JS scroll works. */
 .tw-output .term-pane {
   min-height: 0;
-  overflow: visible;
+  /* xterm.js 6.0 manages scrolling internally via SmoothScrollableElement.
+     overflow:hidden creates a fixed-size bounding box that xterm fills.
+     This prevents the xterm viewport from extending beyond the container
+     and getting clipped by parent overflow:hidden constraints. */
+  overflow: hidden;
 }
 
 /* Command input bar — fixed at bottom */

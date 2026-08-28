@@ -154,16 +154,41 @@ export function TerminalPane({
     (host as unknown as { _tto?: unknown })._tto = { term, search };
 
     let tuiActive = false;
-    const fitTerm = () => {
-      if (tuiActive) return;
+    const fitTerm = (force = false) => {
+      if (tuiActive && !force) return;
       const w = host.clientWidth;
       const h = host.clientHeight;
       if (w < 20 || h < 20) return;
 
+      // Use xterm's internal CharSizeService for accurate cell dimensions
+      // rather than canvas approximation, which can mismatch xterm's rendering.
+      const getCharSize = (): { w: number; h: number } => {
+        try {
+          const core = (term as any)._core;
+          const css = core?._charSizeService;
+          if (css && css.width > 0 && css.height > 0) {
+            return { w: css.width, h: css.height };
+          }
+        } catch { /* noop */ }
+        return measureCell(term.options.fontSize as number);
+      };
+
       let bestSize = term.options.fontSize as number;
       let bestCells = 0;
       for (let size = MAX_FONT; size >= MIN_FONT; size -= 1) {
-        const m = measureCell(size);
+        // Temporarily set font size to measure at that size
+        const prevSize = term.options.fontSize;
+        if (prevSize !== size) {
+          term.options.fontSize = size;
+          try {
+            const core = (term as any)._core;
+            core?._charSizeService?.measure();
+          } catch { /* noop */ }
+        }
+        const m = getCharSize();
+        if (prevSize !== size) {
+          term.options.fontSize = prevSize;
+        }
         const cols = Math.floor(w / m.w);
         const rows = Math.floor(h / m.h);
         if (cols >= TARGET_COLS && rows >= TARGET_ROWS) {
@@ -180,6 +205,7 @@ export function TerminalPane({
       if (fontChanged) {
         term.options.fontSize = bestSize;
       }
+      // Re-measure with the final font size
       try {
         const core = (term as any)._core;
         core?._charSizeService?.measure();
@@ -265,6 +291,10 @@ export function TerminalPane({
       if (title) TerminalManager.setTitle(sessionId, title);
     });
 
+    // Expose fitTerm/pushSize to the visibility-change effect via refs
+    fitRef.current = fitTerm;
+    pushSizeRef.current = pushSize;
+
     let fitFrame = 0;
     let lastW = host.clientWidth;
     let lastH = host.clientHeight;
@@ -313,6 +343,14 @@ export function TerminalPane({
           host.classList.toggle(TUI_CLASS, active);
           if (!active) {
             try { term.refresh(0, term.rows - 1); } catch { /* noop */ }
+            // Force a resize after TUI exit — the viewport dimensions may be
+            // wrong because fitTerm() was blocked during TUI mode. Use force=true
+            // to bypass the tuiActive guard. A small delay lets xterm finish
+            // switching back to the normal buffer before we measure.
+            window.setTimeout(() => {
+              try { fitTerm(true); } catch { /* noop */ }
+              pushSize();
+            }, 50);
           }
         }
       } catch { /* disposed */ }
@@ -322,6 +360,8 @@ export function TerminalPane({
       window.clearInterval(fitTimer);
       window.clearInterval(pollTui);
       host.classList.remove(TUI_CLASS);
+      fitRef.current = null;
+      pushSizeRef.current = null;
       clearTimeout(resizeTimeout);
       if (fitFrame) window.cancelAnimationFrame(fitFrame);
       ro.disconnect();
@@ -343,6 +383,34 @@ export function TerminalPane({
     TerminalManager.setVisible(sessionId, visible);
     TerminalManager.setFocus(sessionId, focused);
   }, [sessionId, visible, focused]);
+
+  // Force a refit when the terminal becomes visible after being hidden.
+  // Hidden terminals (parked at left:-99999px) have stale dimensions;
+  // showing them without a refit causes the viewport to be wrong.
+  // We store a ref to the latest fitTerm/pushSize so this effect can call
+  // them without being in the main effect's closure.
+  const fitRef = useRef<((force?: boolean) => void) | null>(null);
+  const pushSizeRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (!visible || !isTauri()) return;
+    const host = hostRef.current;
+    if (!host) return;
+    const timer = window.setTimeout(() => {
+      // Re-measure char size with xterm's internal service
+      const handle = (host as unknown as { _tto?: { term?: Terminal } })._tto?.term;
+      if (handle) {
+        try {
+          const core = (handle as any)._core;
+          core?._charSizeService?.measure();
+        } catch { /* noop */ }
+      }
+      // Trigger a forced refit via the stored ref
+      fitRef.current?.(true);
+      pushSizeRef.current?.();
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [visible, sessionId]);
 
   // TUI wheel gesture handling
   useEffect(() => {
