@@ -414,6 +414,20 @@ function FileTree({
           <div
             key={full}
             className="fb-item fb-file"
+            draggable="true"
+            onDragStart={(e) => {
+              // Set the file path as drag data so terminals can receive it
+              e.dataTransfer.setData('text/plain', full);
+              e.dataTransfer.setData('application/x-tto-file', full);
+              e.dataTransfer.effectAllowed = 'copy';
+              // Create a compact drag ghost
+              const ghost = document.createElement('div');
+              ghost.textContent = `📄 ${f.name}`;
+              ghost.style.cssText = 'position:fixed;top:-1000px;left:-1000px;padding:4px 10px;background:#1a1d1a;border:1px solid #4a9eff;border-radius:6px;color:#e8e8e8;font:12px monospace;white-space:nowrap;z-index:9999;pointer-events:none;';
+              document.body.appendChild(ghost);
+              e.dataTransfer.setDragImage(ghost, 0, 0);
+              setTimeout(() => ghost.remove(), 0);
+            }}
             onClick={() => {
               // Prevent single-click from opening the file when the user is
               // in the middle of a double-click rename sequence.

@@ -99,6 +99,7 @@ export function WorkspaceTaskCenter({
   const [selectedPaneId, setSelectedPaneId] = useState<string | null>(null);
 
   // --- Wire overlay: sidebar item refs + pending mentions ---
+  const sideContainerRef = useRef<HTMLDivElement>(null);
   const sideListRef = useRef<HTMLDivElement>(null);
   const sideItemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const setSideItemRef = useCallback((paneId: string) => (el: HTMLButtonElement | null) => {
@@ -137,7 +138,8 @@ export function WorkspaceTaskCenter({
         (w) => (w.from === wireSource && w.to === paneId) || (w.from === paneId && w.to === wireSource)
       );
       if (!exists) {
-        setWires((prev) => [...prev, { from: wireSource, to: paneId, color: '#4a9eff' }]);
+        const WIRE_COLORS = ['#4a9eff', '#c084fc', '#4ade80', '#fb923c', '#f472b6', '#22d3ee', '#facc15', '#f87171'];
+        setWires((prev) => [...prev, { from: wireSource, to: paneId, color: WIRE_COLORS[prev.length % WIRE_COLORS.length] }]);
         onToast(`⚡ Wire connected: ${wireSource} ↔ ${paneId}`);
       } else {
         // Remove existing wire
@@ -726,7 +728,15 @@ export function WorkspaceTaskCenter({
       {/* ── Split view: sidebar + detail ── */}
       <div className="tcm-body">
         {/* left: terminal sidebar */}
-        <div className="tcm-side">
+        <div ref={sideContainerRef} className="tcm-side" style={{ position: 'relative' }}>
+          <WireOverlay
+            containerRef={sideContainerRef}
+            scrollRef={sideListRef}
+            connections={wireConnections}
+            itemRefs={sideItemRefs.current}
+            wireSource={wireSource}
+            onEndpointClick={handleEndpointClick}
+          />
           <div className="tcm-side-title">
             <span>TERMINALS</span>
             <span className="tcm-side-count">{liveCount} / {resolved.length} ACTIVE</span>
@@ -736,14 +746,7 @@ export function WorkspaceTaskCenter({
               🔌 Click another terminal to connect — or click {wireSource} again to cancel
             </div>
           )}
-          <div ref={sideListRef} className="tcm-side-list" style={{ position: 'relative' }}>
-            <WireOverlay
-              containerRef={sideListRef}
-              connections={wireConnections}
-              itemRefs={sideItemRefs.current}
-              wireSource={wireSource}
-              onEndpointClick={handleEndpointClick}
-            />
+          <div ref={sideListRef} className="tcm-side-list">
             {resolved.map(({ num, paneId, res }) => {
               const entry = res?.entry ?? null;
               const closed = entry ? isClosed(entry) : false;

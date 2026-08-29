@@ -32,6 +32,7 @@ import { TerminalManager } from './terminal/TerminalManager';
 import { IDEView } from './components/IDEView';
 import { isClosed, cleanModel, baseName, modifierLabel } from './lib/format';
 import { launchCli, pushSessions, pushWorkspaces, fetchRemoteSessions, fetchRemoteWorkspaces, setTerminalAppliedModel, resetTerminalTasks, waitForOpencodeBoot, listFiles } from './api/client';
+import { apiBase } from './api/base';
 import {
   type Workspace, type TemplateKey, type GridMode, newWorkspace,
   loadWorkspaces, saveWorkspaces, loadActiveWs, saveActiveWs,
@@ -786,8 +787,69 @@ export default function App() {
     showToast('Terminal killed');
   }, [showToast, focusedTerminal, workspaces]);
 
+  const handleSendToTerminal = useCallback(async (tty: string, filePath: string) => {
+    try {
+      if (isTauri()) {
+        // In Tauri mode: `tty` from the IDE panel is actually the pane's tty
+        // field, which is the Rust session id (e.g. "terminal-1").
+        // Resolve to the real session id: check unifiedTerminals first, then
+        // treat the value itself as a session id (panes store session ids).
+        const entry = unifiedTerminals[tty];
+        const sid = entry?.session_id || tty;
+        // Type the file path into the terminal character-by-character
+        // so the user can see it and press Enter themselves.
+        // Using write() (not sendCommand) avoids auto-executing in TUIs.
+        const text = `cat '${filePath.replace(/'/g, "'\\''")}'`;
+        const encoder = new TextEncoder();
+        await tauri.write(sid, encoder.encode(text));
+        showToast(`File path typed in terminal — press Enter to run`);
+      } else {
+        const res = await fetch(`${apiBase()}/api/terminals/${tty}/send-file`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ file_path: filePath }),
+        });
+        if (!res.ok) throw new Error('Failed');
+        showToast(`File sent to terminal`);
+      }
+    } catch {
+      showToast('Failed to send file to terminal', true);
+    }
+  }, [isTauri, tauri, unifiedTerminals, apiBase, showToast]);
+
+  /** Handle files dragged into a terminal pane — shell-escapes paths and injects them into the PTY. */
+  const handleDrop = useCallback((sessionId: string, paths: string[]) => {
+    if (!isTauri() || paths.length === 0) return;
+    tauri.dropFiles(sessionId, paths).catch((e: unknown) => {
+      console.error('[drop] failed:', e);
+    });
+  }, []);
+
+  /** Send a raw command string from the IDE panel to a terminal. */
+  const handleSendCommand = useCallback(async (tty: string, command: string) => {
+    try {
+      if (isTauri()) {
+        const entry = unifiedTerminals[tty];
+        const sid = entry?.session_id || tty;
+        // Type the command + newline so it executes immediately
+        const encoder = new TextEncoder();
+        await tauri.write(sid, encoder.encode(command + '\n'));
+        showToast(`Command sent to ${tty}`);
+      } else {
+        const res = await fetch(`${apiBase()}/api/terminals/${tty}/command`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command: command + '\n' }),
+        });
+        if (!res.ok) throw new Error('Failed');
+        showToast(`Command sent to ${tty}`);
+      }
+    } catch {
+      showToast('Failed to send command', true);
+    }
+  }, [isTauri, tauri, unifiedTerminals, apiBase, showToast]);
+
   const handleOpenFile = useCallback((path: string, name: string, lineNumber?: number) => {
-    setActiveFile(path);
     setOpenFiles((prev) => {
       if (prev.some((f) => f.path === path)) return prev;
       return [...prev, { path, name }];
@@ -1335,6 +1397,7 @@ export default function App() {
             onNewTerminal={handleNewTerminal}
             onTuiChange={handleTuiChange}
             onLinkClick={handleTerminalLinkClick}
+            onDrop={handleDrop}
           />
           {view === 'wizard' ? (
             <WorkspaceWizard
@@ -1343,6 +1406,8 @@ export default function App() {
             />
           ) : view === 'ide' ? (
             <IDEView
+              workspaces={workspaces}
+              activeId={activeId}
               projectPath={activeWs?.projectPath}
               openFiles={openFiles}
               activeFile={activeFile}
@@ -1350,6 +1415,13 @@ export default function App() {
               setOpenFiles={setOpenFiles}
               handleOpenFile={handleOpenFile}
               onToast={showToast}
+              onSendToTerminal={handleSendToTerminal}
+              terminals={unifiedTerminals}
+              onSelectWorkspace={(id) => {
+                setActiveId(id);
+                // File tree auto-reloads via IDEView's useEffect on projectPath
+              }}
+              onSendCommand={handleSendCommand}
             />
           ) : view === 'workspace' ? (
             /* ── TWO-PANEL WORKSPACE LAYOUT (SplitView) ── */

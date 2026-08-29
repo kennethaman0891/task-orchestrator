@@ -909,6 +909,7 @@ async def scan_terminals():
                 }
     except Exception as exc:
         print(f"[scan] tmux parse failed: {exc}", flush=True)
+    by_tty = {}
     for line in ps.splitlines():
         line = line.strip()
         m = re.match(r"(\S+)\s+(\d+)\s+(.+)", line)
@@ -1235,6 +1236,76 @@ async def launch_cli(tty: str, payload: LaunchCommand):
     save_state()
     await broadcast_state()
     return {"ok": True, "tty": tty, "command": command}
+
+class SendFileRequest(BaseModel):
+    file_path: str
+
+class CommandRequest(BaseModel):
+    command: str
+
+@app.post("/api/terminals/{tty}/send-file")
+async def send_file_to_terminal(tty: str, payload: SendFileRequest):
+    """Send a file's contents into the terminal's PTY."""
+    if tty not in terminals:
+        raise HTTPException(404, "Terminal not found")
+    file_path = payload.file_path.strip()
+    if not file_path:
+        raise HTTPException(400, "file_path is required")
+    try:
+        content = Path(file_path).read_bytes()
+    except FileNotFoundError:
+        raise HTTPException(404, f"File not found: {file_path}")
+    except PermissionError:
+        raise HTTPException(403, f"Permission denied: {file_path}")
+    except OSError as e:
+        raise HTTPException(500, f"Failed to read file: {e}")
+    # Use tmux send-keys to paste the raw content into the pane (no Enter).
+    pane = tmux_pane_targets.get(tty) or find_tmux_pane(tty)
+    if pane:
+        try:
+            subprocess.run(
+                ["tmux", "send-keys", "-l", content.decode("utf-8", "replace")],
+                capture_output=True, timeout=5,
+            )
+            return {"success": True}
+        except Exception as e:
+            raise HTTPException(500, f"Failed to send to terminal: {e}")
+    # Fallback: Terminal.app do-script with escaped content.
+    wid, _ = _find_tab_by_tty(tty)
+    if not wid:
+        wid = terminal_windows.get(tty) or _find_window_by_tty(tty)
+    if wid:
+        escaped = _as_script_str(content.decode("utf-8", "replace"))
+        script = f'''
+        tell application "Terminal"
+            do script {escaped} in window id {_as_script_str(wid)}
+        end tell
+        '''
+        try:
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=8)
+            if r.returncode != 0:
+                raise HTTPException(500, f"Failed to send: {r.stderr.strip()[:300]}")
+            return {"success": True}
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(500, f"Failed to send to terminal: {e}")
+    raise HTTPException(500, "No tmux pane or Terminal.app window found for this tty")
+
+
+@app.post("/api/terminals/{tty}/command")
+async def send_command_to_terminal(tty: str, payload: CommandRequest):
+    """Send a command string to a terminal."""
+    if tty not in terminals:
+        raise HTTPException(404, "Terminal not found")
+    command = payload.command.strip()
+    if not command:
+        raise HTTPException(400, "command is required")
+    try:
+        send_to_terminal_shell(tty, command)
+        return {"success": True}
+    except Exception as e:
+        raise HTTPException(500, f"Failed to send command: {e}")
 
 @app.post("/api/terminals/{tty}/close")
 async def close_terminal(tty: str):

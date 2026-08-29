@@ -35,6 +35,8 @@ interface TerminalHostProps {
   onNewTerminal?: () => void;
   onTuiChange?: (active: boolean, paneId: string) => void;
   onLinkClick?: (filePath: string, lineNumber?: number) => void;
+  /** Handle files dragged into a terminal pane. Receives absolute paths. */
+  onDrop?: (sessionId: string, paths: string[]) => void;
 }
 
 /**
@@ -66,6 +68,7 @@ export function TerminalHost({
   onNewTerminal,
   onTuiChange,
   onLinkClick,
+  onDrop,
 }: TerminalHostProps) {
   return (
     <>
@@ -86,7 +89,8 @@ export function TerminalHost({
           onKill={onKill}
           onNewTerminal={onNewTerminal}
           onTuiChange={onTuiChange}
-          onLinkClick={onLinkClick}
+          onLinkClick={view === 'workspace' ? onLinkClick : undefined}
+          onDrop={onDrop}
         />
       ))}
     </>
@@ -103,6 +107,7 @@ interface PanePortalProps {
   onNewTerminal?: () => void;
   onTuiChange?: (active: boolean, paneId: string) => void;
   onLinkClick?: (filePath: string, lineNumber?: number) => void;
+  onDrop?: (sessionId: string, paths: string[]) => void;
 }
 
 function TerminalPanePortal({
@@ -115,6 +120,7 @@ function TerminalPanePortal({
   onNewTerminal,
   onTuiChange,
   onLinkClick,
+  onDrop,
 }: PanePortalProps) {
   // The slot div is NOT rendered by React — it is a plain DOM node that the
   // portal renders into and that TerminalAnchor physically moves between views.
@@ -162,6 +168,7 @@ function TerminalPanePortal({
       onLinkClick={view === 'workspace' ? onLinkClick : undefined}
       visible={state.visible}
       focused={state.focused}
+      onDrop={onDrop ? (paths) => onDrop(sessionId, paths) : undefined}
     />,
     slotEl,
   );

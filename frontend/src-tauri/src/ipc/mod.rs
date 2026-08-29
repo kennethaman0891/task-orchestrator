@@ -161,6 +161,28 @@ pub async fn terminal_set_visible(
 }
 
 #[tauri::command]
+pub async fn terminal_drop_files(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    // Shell-escape each path (handles spaces, quotes, glob chars) then type
+    // them as if the user dragged them into a real terminal. Files are joined
+    // with spaces and followed by \r so the shell accepts the input.
+    let mut joined = String::new();
+    for path in &paths {
+        if !joined.is_empty() {
+            joined.push(' ');
+        }
+        // Shell-escape: wrap in single quotes, escaping any embedded single quotes
+        let escaped = path.replace('\'', "'\\''");
+        joined.push_str(&format!("'{}'", escaped));
+    }
+    joined.push('\n');
+    state.manager.write(&id, joined.as_bytes())
+}
+
+#[tauri::command]
 pub async fn terminal_diagnostics(state: State<'_, Arc<AppState>>) -> Result<Vec<SessionDiag>, String> {
     Ok(state.manager.diagnostics())
 }

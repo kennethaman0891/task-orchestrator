@@ -1,19 +1,25 @@
 {
-  "version": "0.1.0",
-  "date": "2026-08-25",
+  "version": "2.3.0",
+  "date": "2026-08-29",
   "ok": true,
   "downloads": {
     "macos": "",
     "windows": ""
   },
   "changelog": [
-    "Fixed: CLI auto-close race when creating multiple terminals (staggered sends + scaled init wait)",
-    "Fixed: Session rename persistence — backend session_name now flows through to frontend display",
-    "Fixed: Terminal pane goes blank after switching workspace tabs (offscreen positioning fix)",
-    "Added: Professional workspace creation wizard (modal, grid picker, recent paths, typeahead)",
-    "Added: Windows compatibility layer (shell resolution, home_dir, sidecar lifecycle, signals)",
-    "Added: /downloads page for macOS and Windows installers",
-    "Removed: drag-and-drop .zip upload from workspace wizard",
-    "Hardened: /exit watcher no longer kills freshly-created sessions within 15s"
+    "Added: IDE View (VS Code layout — activity bar, file explorer, tabbed editor, breadcrumbs, welcome page with TTO logo, Send-to-Terminal panel, status bar)",
+    "Added: Floating colorful wire connections in Task Center (8-color palette, animated flowing particles, click-to-connect endpoints, persistent per workspace)",
+    "Added: UI Inspector (Cmd+Shift+A) for annotating UI elements",
+    "Added: Command Palette (Cmd+P) for quick file search and actions",
+    "Added: File Drag & Drop onto terminal panes (shell-escaped, injected into PTY)",
+    "Improved: Attractive sidebar redesign (gradient background, glowing live dots, hover animations, accent borders)",
+    "Improved: IDE welcome page with floating TTO logo and styled keyboard shortcuts",
+    "Improved: File send to terminal now works in Tauri mode (uses PTY directly)",
+    "Improved: CEO agent dispatch resolves Tauri sessions correctly",
+    "Improved: Wire overlay z-index raised for better visibility",
+    "Fixed: Workspace selector no longer incorrectly sends file paths",
+    "Fixed: CLI auto-close race when creating multiple terminals",
+    "Fixed: Terminal pane goes blank after switching workspace tabs",
+    "Updated: Instruction guide with all current features (v2.3.0)"
   ]
 }

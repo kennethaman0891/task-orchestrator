@@ -9,6 +9,8 @@ export interface WireConnection {
 
 interface Props {
   containerRef: React.RefObject<HTMLDivElement | null>;
+  /** Optional separate ref for the scrollable child — positions use containerRef, scroll uses scrollRef. */
+  scrollRef?: React.RefObject<HTMLDivElement | null>;
   connections: WireConnection[];
   itemRefs: Map<string, HTMLButtonElement>;
   /** Currently selected source pane for wire drawing (in "connecting" mode). */
@@ -23,7 +25,14 @@ interface Props {
  * - Click endpoint dots to start/end a wire connection
  * - Purple animated wires for pending connections, blue for linked
  */
-export function WireOverlay({ containerRef, connections, itemRefs, wireSource, onEndpointClick }: Props) {
+// Colorful wire palette — each connection gets a different color
+const WIRE_COLORS = ['#4a9eff', '#c084fc', '#4ade80', '#fb923c', '#f472b6', '#22d3ee', '#facc15', '#f87171'];
+function wireColor(index: number, preset?: string): string {
+  if (preset && preset !== '#4a9eff') return preset;
+  return WIRE_COLORS[index % WIRE_COLORS.length];
+}
+
+export function WireOverlay({ containerRef, scrollRef, connections, itemRefs, wireSource, onEndpointClick }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [paths, setPaths] = useState<Array<{
     key: string;
@@ -43,6 +52,7 @@ export function WireOverlay({ containerRef, connections, itemRefs, wireSource, o
     y: number;
     isConnected: boolean;
     isSource: boolean;
+    color: string;
   }>>([]);
 
   const recalc = useCallback(() => {
@@ -50,7 +60,8 @@ export function WireOverlay({ containerRef, connections, itemRefs, wireSource, o
     if (!container) return;
 
     const containerRect = container.getBoundingClientRect();
-    const scrollY = container.scrollTop;
+    const scroller = scrollRef?.current || container;
+    const scrollY = scroller.scrollTop;
     const newEndpoints: typeof endpoints = [];
     const newPaths: typeof paths = [];
 
@@ -58,51 +69,54 @@ export function WireOverlay({ containerRef, connections, itemRefs, wireSource, o
       const rect = el.getBoundingClientRect();
       const x = rect.right - containerRect.left + 8;
       const y = rect.top - containerRect.top + rect.height / 2 + scrollY;
-      const isConnected = connections.some((c) => c.from === paneId || c.to === paneId);
+      const connIdx = connections.findIndex((c) => c.from === paneId || c.to === paneId);
+      const isConnected = connIdx >= 0;
       const isSource = wireSource === paneId;
-      newEndpoints.push({ paneId, x, y, isConnected, isSource });
+      const color = connIdx >= 0 ? wireColor(connIdx, connections[connIdx]?.color) : '#555';
+      newEndpoints.push({ paneId, x, y, isConnected, isSource, color });
     }
 
-    for (const conn of connections) {
+    connections.forEach((conn, idx) => {
       const fromEp = newEndpoints.find((e) => e.paneId === conn.from);
       const toEp = newEndpoints.find((e) => e.paneId === conn.to);
-      if (!fromEp || !toEp) continue;
+      if (!fromEp || !toEp) return;
 
-      const midX = Math.max(fromEp.x, toEp.x) + 50;
+      const color = wireColor(idx, conn.color);
+      const midX = Math.max(fromEp.x, toEp.x) + 60;
       const d = `M ${fromEp.x} ${fromEp.y} C ${midX} ${fromEp.y}, ${midX} ${toEp.y}, ${toEp.x} ${toEp.y}`;
 
       newPaths.push({
         key: `${conn.from}-${conn.to}`,
         d,
-        color: conn.color || '#4a9eff',
+        color,
         fromX: fromEp.x,
         fromY: fromEp.y,
         toX: toEp.x,
         toY: toEp.y,
         label: conn.label,
       });
-    }
+    });
 
     setEndpoints(newEndpoints);
     setPaths(newPaths);
-  }, [connections, itemRefs, containerRef, wireSource]);
+  }, [connections, itemRefs, containerRef, scrollRef, wireSource]);
 
   useEffect(() => {
     recalc();
-    const container = containerRef.current;
-    if (!container) return;
+    const scroller = scrollRef?.current || containerRef.current;
+    if (!scroller) return;
 
     const onScroll = () => recalc();
-    container.addEventListener('scroll', onScroll, { passive: true });
+    scroller.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('resize', recalc);
     const interval = setInterval(recalc, 300);
 
     return () => {
-      container.removeEventListener('scroll', onScroll);
+      scroller.removeEventListener('scroll', onScroll);
       window.removeEventListener('resize', recalc);
       clearInterval(interval);
     };
-  }, [recalc, containerRef]);
+  }, [recalc, containerRef, scrollRef]);
 
   return (
     <svg
@@ -122,19 +136,19 @@ export function WireOverlay({ containerRef, connections, itemRefs, wireSource, o
       <defs>
         {paths.map((p) => (
           <linearGradient key={`grad-${p.key}`} id={`wire-grad-${p.key}`} x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor={p.color} stopOpacity={0.9} />
-            <stop offset="100%" stopColor={p.color} stopOpacity={0.5} />
+            <stop offset="0%" stopColor={p.color} stopOpacity={1} />
+            <stop offset="100%" stopColor={p.color} stopOpacity={0.6} />
           </linearGradient>
         ))}
         <filter id="wire-glow">
-          <feGaussianBlur stdDeviation="3" result="blur" />
+          <feGaussianBlur stdDeviation="4" result="blur" />
           <feMerge>
             <feMergeNode in="blur" />
             <feMergeNode in="SourceGraphic" />
           </feMerge>
         </filter>
         <filter id="ep-glow">
-          <feGaussianBlur stdDeviation="2" result="blur" />
+          <feGaussianBlur stdDeviation="3" result="blur" />
           <feMerge>
             <feMergeNode in="blur" />
             <feMergeNode in="SourceGraphic" />
@@ -142,18 +156,22 @@ export function WireOverlay({ containerRef, connections, itemRefs, wireSource, o
         </filter>
       </defs>
 
-      {/* Wire paths */}
+      {/* Wire paths — each gets its own vibrant color */}
       {paths.map((p) => (
         <g key={p.key}>
-          <path d={p.d} fill="none" stroke={p.color} strokeWidth={4} strokeOpacity={0.15} filter="url(#wire-glow)" />
-          <path d={p.d} fill="none" stroke={`url(#wire-grad-${p.key})`} strokeWidth={2} strokeLinecap="round" className="wire-path" />
-          <path d={p.d} fill="none" stroke={p.color} strokeWidth={2} strokeDasharray="4 12" strokeLinecap="round" className="wire-flow" />
+          {/* Glow underlay */}
+          <path d={p.d} fill="none" stroke={p.color} strokeWidth={6} strokeOpacity={0.12} filter="url(#wire-glow)" />
+          {/* Main gradient wire */}
+          <path d={p.d} fill="none" stroke={`url(#wire-grad-${p.key})`} strokeWidth={2.5} strokeLinecap="round" className="wire-path" />
+          {/* Animated flowing particles */}
+          <path d={p.d} fill="none" stroke={p.color} strokeWidth={2.5} strokeDasharray="4 14" strokeLinecap="round" className="wire-flow" strokeOpacity={0.8} />
+          {/* Label */}
           {p.label && (
             <text
               x={(p.fromX + p.toX) / 2 + 20}
-              y={(p.fromY + p.toY) / 2 - 8}
+              y={(p.fromY + p.toY) / 2 - 10}
               fill={p.color}
-              fontSize={9}
+              fontSize={10}
               fontFamily="Menlo, Monaco, SF Mono, monospace"
               textAnchor="middle"
               className="wire-label"
@@ -164,16 +182,16 @@ export function WireOverlay({ containerRef, connections, itemRefs, wireSource, o
         </g>
       ))}
 
-      {/* Endpoint dots — interactive */}
+      {/* Endpoint dots — interactive, colorful */}
       {endpoints.map((ep) => (
         <g key={ep.paneId} style={{ pointerEvents: 'all', cursor: 'crosshair' }}>
           {/* Outer glow ring */}
           <circle
             cx={ep.x}
             cy={ep.y}
-            r={ep.isSource ? 12 : 9}
-            fill={ep.isSource ? '#c084fc' : ep.isConnected ? '#4a9eff' : '#333'}
-            fillOpacity={ep.isSource ? 0.25 : ep.isConnected ? 0.15 : 0.1}
+            r={ep.isSource ? 13 : 10}
+            fill={ep.isSource ? '#c084fc' : ep.color}
+            fillOpacity={ep.isSource ? 0.25 : 0.15}
             className={ep.isSource ? 'wire-ep-ring-active' : 'wire-ep-ring'}
           />
           {/* Main dot */}
@@ -181,9 +199,9 @@ export function WireOverlay({ containerRef, connections, itemRefs, wireSource, o
             cx={ep.x}
             cy={ep.y}
             r={ep.isSource ? 6 : 5}
-            fill={ep.isSource ? '#c084fc' : ep.isConnected ? '#4a9eff' : '#555'}
-            stroke={ep.isSource ? '#c084fc' : ep.isConnected ? '#4a9eff' : '#666'}
-            strokeWidth={1.5}
+            fill={ep.isSource ? '#c084fc' : ep.color}
+            stroke={ep.isSource ? '#c084fc' : ep.color}
+            strokeWidth={2}
             className="wire-ep-dot"
             filter={ep.isSource || ep.isConnected ? 'url(#ep-glow)' : undefined}
           />
@@ -191,7 +209,7 @@ export function WireOverlay({ containerRef, connections, itemRefs, wireSource, o
           <circle
             cx={ep.x}
             cy={ep.y}
-            r={16}
+            r={18}
             fill="transparent"
             style={{ cursor: 'crosshair' }}
             onMouseDown={(e) => {

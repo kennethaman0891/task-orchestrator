@@ -100,6 +100,7 @@ pub fn run() {
             ipc::terminal_subscribe,
             ipc::terminal_unsubscribe,
             ipc::terminal_write,
+            ipc::terminal_drop_files,
             ipc::terminal_send_command,
             ipc::terminal_resize,
             ipc::terminal_close,

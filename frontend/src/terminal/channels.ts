@@ -37,6 +37,10 @@ export const tauri = {
   sendCommand(id: string, command: string): Promise<void> {
     return invoke<void>('terminal_send_command', { id, command });
   },
+  /** Shell-escape and inject dropped file paths into the terminal PTY. */
+  dropFiles(id: string, paths: string[]): Promise<void> {
+    return invoke<void>('terminal_drop_files', { id, paths });
+  },
   resize(id: string, cols: number, rows: number): Promise<void> {
     return invoke<void>('terminal_resize', { id, cols, rows });
   },

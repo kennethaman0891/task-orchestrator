@@ -4,7 +4,10 @@ import { SearchPanel } from './SearchPanel';
 import { GitSourceControl } from './GitSourceControl';
 import { SettingsModal } from './SettingsModal';
 import { listFiles } from '../api/client';
+import { apiBase } from '../api/base';
 import type { FileEntry } from '../api/client';
+import type { TerminalEntry } from '../types';
+import type { Workspace } from '../workspace';
 
 type SidebarTab = 'explorer' | 'search' | 'git' | 'settings';
 
@@ -28,6 +31,18 @@ interface Props {
   onToast: (msg: string, error?: boolean) => void;
   /** Workspace project path — file tree loads from this directory */
   projectPath?: string;
+  /** ALL workspaces for the dropdown selector */
+  workspaces?: Workspace[];
+  /** Currently active workspace ID */
+  activeId?: string;
+  /** Callback invoked when user clicks "Send" in the send-to-terminal panel */
+  onSendToTerminal?: (tty: string, filePath: string) => void | Promise<void>;
+  /** Unified terminals keyed by tty (for agent-name lookup in terminal display) */
+  terminals?: Record<string, TerminalEntry>;
+  /** Switch the active workspace (sidebar + IDE file tree update) */
+  onSelectWorkspace?: (id: string) => void;
+  /** Send a raw command string to a terminal (Tauri: write to PTY; web: POST to backend) */
+  onSendCommand?: (tty: string, command: string) => void | Promise<void>;
 }
 
 export function IDEView({
@@ -38,6 +53,12 @@ export function IDEView({
   handleOpenFile,
   onToast,
   projectPath,
+  workspaces,
+  activeId,
+  onSendToTerminal,
+  terminals,
+  onSelectWorkspace,
+  onSendCommand,
 }: Props) {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('explorer');
   const [fileTree, setFileTree] = useState<TreeNode[]>([]);
@@ -47,11 +68,33 @@ export function IDEView({
   const [sidebarWidth, setSidebarWidth] = useState(240);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  // Send-to-terminal state
+  const [selectedTty, setSelectedTty] = useState('');
+  const [selectedFilePath, setSelectedFilePath] = useState('');
+  const [sending, setSending] = useState(false);
+
+  // Terminal comment/command input state
+  const [terminalCommand, setTerminalCommand] = useState('');
+  const [commandSending, setCommandSending] = useState(false);
+  const commandInputRef = useRef<HTMLInputElement>(null);
+
+  // Derive the active workspace
+  const activeWs = workspaces?.find((w) => w.id === activeId) || workspaces?.[0];
+
   // Load root directory based on workspace path
   useEffect(() => {
     if (!projectPath) return; // backend rejects empty path (400)
     loadFileTree(projectPath);
   }, [projectPath]);
+
+  // Reset selected tty/file when active workspace changes
+  useEffect(() => {
+    const ws = workspaces?.find((w) => w.id === activeId);
+    if (ws) {
+      const tty = ws.panes.find((p) => p.tty)?.tty ?? '';
+      setSelectedTty(tty || '');
+    }
+  }, [activeId, workspaces]);
 
   const loadFileTree = async (rootPath: string) => {
     setTreeLoading(true);
@@ -162,6 +205,88 @@ export function IDEView({
     dragCleanupRef.current = cleanup;
   };
 
+  // ── Workspace selector handler ───────────────────────────────────────────
+  const handleWorkspaceChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const wsId = e.target.value;
+    if (!wsId || !workspaces) return;
+    // Switch to the selected workspace — updates sidebar highlight,
+    // reloads file tree, and refreshes terminal list.
+    onSelectWorkspace?.(wsId);
+  };
+
+  // ── Send-to-terminal handler ─────────────────────────────────────────────
+  const handleSendToTerminal = async () => {
+    if (!onSendToTerminal || !selectedTty || !selectedFilePath) return;
+    setSending(true);
+    try {
+      await onSendToTerminal(selectedTty, selectedFilePath);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  // ── Terminal command handler ─────────────────────────────────────────────
+  const handleSendCommand = async () => {
+    if (!terminalCommand.trim() || !selectedTty) return;
+    setCommandSending(true);
+    try {
+      if (onSendCommand) {
+        // Use the Tauri-aware callback (writes directly to PTY)
+        await onSendCommand(selectedTty, terminalCommand);
+      } else {
+        // Fallback: HTTP backend API
+        const baseUrl = apiBase() || 'http://127.0.0.1:8765';
+        const res = await fetch(`${baseUrl}/api/terminals/${selectedTty}/command`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command: terminalCommand + '\n' }),
+        });
+        if (!res.ok) throw new Error('Failed to send command');
+      }
+      setTerminalCommand('');
+    } catch (e) {
+      console.error('Command send failed:', e);
+      onToast?.('Failed to send command', true);
+      setTerminalCommand('');
+    } finally {
+      setCommandSending(false);
+    }
+  };
+
+  const handleCommandKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSendCommand();
+    }
+  };
+
+  // Available terminals for the active workspace (panes with a tty)
+  const availableTerminals = activeWs
+    ? activeWs.panes
+        .filter((p) => p.tty)
+        .map((p) => ({
+          tty: p.tty!,
+          agent: terminals?.[p.tty!]?.agent ?? '',
+        }))
+    : [];
+
+  // Files available for sending (open files + top-level file-tree files)
+  const availableFiles = (() => {
+    const files: { path: string; name: string }[] = [...openFiles];
+    // De-duplicate by path
+    const seen = new Set(files.map((f) => f.path));
+    for (const node of fileTree) {
+      if (!node.isDir && !seen.has(node.path)) {
+        files.push({ path: node.path, name: node.name });
+        seen.add(node.path);
+      }
+    }
+    return files;
+  })();
+
+  // Badge: does the active workspace have any live terminal?
+  const hasActiveTerminal = activeWs?.panes.some((p) => p.tty) ?? false;
+
   return (
     <div className="ide-container">
       {/* Title Bar */}
@@ -201,6 +326,25 @@ export function IDEView({
             </span>
             <button className="ide-sidebar-close" onClick={() => setSidebarTab('explorer')}>×</button>
           </div>
+
+          {/* Workspace selector — shown at top of sidebar when workspaces prop is provided */}
+          {workspaces && workspaces.length > 1 && sidebarTab === 'explorer' && (
+            <div className="ide-workspace-selector">
+              <div className="ide-terminal-badge" title={hasActiveTerminal ? 'Terminal active in this workspace' : undefined}>
+                {hasActiveTerminal ? '● Terminal' : '○ No terminal'}
+              </div>
+              <select
+                className="ide-workspace-select"
+                value={activeId || ''}
+                onChange={handleWorkspaceChange}
+              >
+                {workspaces.map((ws) => (
+                  <option key={ws.id} value={ws.id}>{ws.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="ide-sidebar-content">
             {sidebarTab === 'explorer' && !treeLoading && (
               <FileTree nodes={fileTree} onFileClick={handleFileClick} activeFile={activeFile} expandedDirs={expandedDirs} loadingDirs={loadingDirs} toggleDir={toggleDir} />
@@ -217,7 +361,92 @@ export function IDEView({
             {sidebarTab === 'settings' && (
               <SettingsContent onToast={onToast} />
             )}
+
+            {/* Terminal Command Section — shown when terminals are available */}
+            {sidebarTab === 'explorer' && availableTerminals.length > 0 && (
+              <div className="ide-terminal-section">
+                <div className="ide-terminal-section-title">Terminal Command</div>
+                <div className="ide-terminal-term-select">
+                  <select
+                    className="ide-send-select"
+                    value={selectedTty}
+                    onChange={(e) => setSelectedTty(e.target.value)}
+                    title="Select terminal to send command to"
+                  >
+                    {availableTerminals.length === 0 && <option value="">No terminals</option>}
+                    {availableTerminals.map((t) => (
+                      <option key={t.tty} value={t.tty}>
+                        {t.tty}{t.agent ? ` · ${t.agent}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="ide-terminal-command-row">
+                  <input
+                    ref={commandInputRef}
+                    type="text"
+                    className="ide-terminal-input"
+                    placeholder="Type command and press Enter..."
+                    value={terminalCommand}
+                    onChange={(e) => setTerminalCommand(e.target.value)}
+                    onKeyDown={handleCommandKeyDown}
+                    disabled={commandSending}
+                  />
+                  <button
+                    className="ide-send-btn ide-terminal-send-btn"
+                    disabled={!selectedTty || !terminalCommand.trim() || commandSending}
+                    onClick={handleSendCommand}
+                    title="Send command to terminal"
+                  >
+                    {commandSending ? '⏳' : '➤'}
+                  </button>
+                </div>
+                <div className="ide-terminal-hint">Press Enter to send</div>
+              </div>
+            )}
           </div>
+
+          {/* Send-to-Terminal panel — only when explorer tab, workspaces provided, and active workspace has terminals */}
+          {sidebarTab === 'explorer' && !!workspaces && availableTerminals.length > 0 && onSendToTerminal && (
+            <div className="ide-send-panel">
+              <div className="ide-send-panel-title">Send to Terminal</div>
+              <div className="ide-send-row">
+                <select
+                  className="ide-send-select"
+                  value={selectedTty}
+                  onChange={(e) => setSelectedTty(e.target.value)}
+                >
+                  {availableTerminals.length === 0 && <option value="">No terminals</option>}
+                  {availableTerminals.map((t) => (
+                    <option key={t.tty} value={t.tty}>
+                      {t.tty}{t.agent ? ` · ${t.agent}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="ide-send-row">
+                <select
+                  className="ide-send-select"
+                  value={selectedFilePath}
+                  onChange={(e) => setSelectedFilePath(e.target.value)}
+                >
+                  <option value="">Select a file…</option>
+                  {availableFiles.map((f) => (
+                    <option key={f.path} value={f.path}>{f.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="ide-send-row">
+                <button
+                  className="ide-send-btn"
+                  disabled={!selectedTty || !selectedFilePath || sending}
+                  onClick={handleSendToTerminal}
+                >
+                  {sending ? 'Sending…' : 'Send'}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Resize Handle */}
@@ -229,12 +458,14 @@ export function IDEView({
           <div className="ide-editor-tabs">
             {openFiles.length === 0 && (
               <div className="ide-welcome">
+                <img src="/desktop-icon.png" alt="tto" className="ide-welcome-logo" />
                 <h1>Welcome to tto IDE</h1>
+                <p className="ide-welcome-sub">Terminal Task Orchestrator — Code, Command, Conquer</p>
                 <p>Select a file from Explorer to start editing</p>
                 <div className="ide-shortcuts">
-                  <span>⌘P — Command Palette</span>
-                  <span>⌘⇧F — Search Files</span>
-                  <span>⌘⇧G — Source Control</span>
+                  <span className="ide-shortcut"><kbd>⌘P</kbd> Command Palette</span>
+                  <span className="ide-shortcut"><kbd>⌘⇧F</kbd> Search Files</span>
+                  <span className="ide-shortcut"><kbd>⌘⇧G</kbd> Source Control</span>
                 </div>
               </div>
             )}

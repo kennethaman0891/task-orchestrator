@@ -80,10 +80,15 @@ export function TerminalPane({
   paneIdRef.current = paneId;
 
   const closeMenu = useCallback(() => setMenu(null), []);
+  const onDropRef = useRef(onDrop);
+  onDropRef.current = onDrop;
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    // Accept both OS file drags and sidebar file-path drags
+    const dt = e.dataTransfer;
+    if (dt) dt.dropEffect = 'copy';
     setDragOver(true);
   }, []);
 
@@ -96,12 +101,81 @@ export function TerminalPane({
     e.preventDefault();
     e.stopPropagation();
     setDragOver(false);
-    const files = Array.from(e.dataTransfer.files);
-    const paths = files.map((f: any) => f.path || f.name);
-    if (paths.length > 0 && onDrop) {
-      onDrop(paths as string[]);
+    const dt = e.dataTransfer;
+    // 1) OS file drag
+    const files = Array.from(dt.files);
+    const filePaths = files.map((f: any) => f.path || f.name).filter(Boolean);
+    if (filePaths.length > 0 && onDrop) {
+      onDrop(filePaths as string[]);
+      return;
+    }
+    // 2) Sidebar drag: file path in text data
+    const textPath = dt.getData('text/plain') || dt.getData('application/x-tto-file');
+    if (textPath && onDrop) {
+      onDrop([textPath]);
     }
   }, [onDrop]);
+
+  // Native DOM drag-and-drop listeners on the host element.
+  // xterm.js renders a canvas that can intercept React synthetic events;
+  // native listeners on the actual DOM node guarantee we catch every drop.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    const onDragOver = (e: DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      setDragOver(true);
+    };
+    const onDragLeave = (e: DragEvent) => {
+      e.preventDefault();
+      setDragOver(false);
+    };
+    const onDropNative = (e: DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setDragOver(false);
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      // 1) OS file drag: files are in dataTransfer.files
+      const files = Array.from(dt.files);
+      const filePaths = files.map((f: any) => f.path || f.name).filter(Boolean);
+      if (filePaths.length > 0 && onDropRef.current) {
+        onDropRef.current(filePaths as string[]);
+        return;
+      }
+      // 2) Sidebar drag: file path is in text/plain data
+      const textPath = dt.getData('text/plain') || dt.getData('application/x-tto-file');
+      if (textPath && onDropRef.current) {
+        onDropRef.current([textPath]);
+      }
+    };
+
+    host.addEventListener('dragover', onDragOver, { capture: true });
+    host.addEventListener('dragleave', onDragLeave, { capture: true });
+    host.addEventListener('drop', onDropNative, { capture: true });
+
+    // Fallback: also listen on the host's parent for events that xterm's
+    // canvas might forward to a different target.
+    const parent = host.parentElement;
+    if (parent && parent !== host) {
+      parent.addEventListener('dragover', onDragOver, { capture: true });
+      parent.addEventListener('drop', onDropNative, { capture: true });
+    }
+
+    return () => {
+      host.removeEventListener('dragover', onDragOver, { capture: true });
+      host.removeEventListener('dragleave', onDragLeave, { capture: true });
+      host.removeEventListener('drop', onDropNative, { capture: true });
+      if (parent && parent !== host) {
+        parent.removeEventListener('dragover', onDragOver, { capture: true });
+        parent.removeEventListener('drop', onDropNative, { capture: true });
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Keyboard: Cmd+F → show search bar.
   useEffect(() => {

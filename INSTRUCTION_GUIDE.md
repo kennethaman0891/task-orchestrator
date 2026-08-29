@@ -13,7 +13,9 @@ runs them all in parallel, live.
 
 ### Frontend — what you see on screen
 - The interface: terminal windows, **Orchestrator board** (Kanban), Task
-  Center, file browser, code editor, token-usage panel.
+  Center, file browser, code editor, token-usage panel, **IDE view** (VS Code
+  layout), **floating colorful wire connections**, **Command Palette**, and
+  **UI Inspector**.
 - Lives in `frontend/`. Runs as a **desktop app** (Tauri) and also as a web
   page at `http://localhost:1420` (dev) or `http://localhost:8765`.
 
@@ -269,17 +271,36 @@ npm run tauri dev    # or: npm run tauri build  →  .app/.dmg in src-tauri/targ
 
 ### 5.0 Views
 
-- **Workspace** — default. Multi-pane grid (templates 1/2/4/6/8/10/12/14/16),
-  each pane a live terminal with an always-visible quick-command bar
-  (`TerminalInput`), pane header (traffic lights, expand, close), and right-click
-  menu (Copy / Paste / Clear / Search / Restart / Kill / New Terminal).
+- **Workspace** — default. Two-panel layout: left side shows a full-height
+  terminal with header (status dot, agent badge, model, CWD, context menu),
+  and right side shows a control panel with terminal list, model picker,
+  task queue, and inline code editor. `SplitView` makes the divider
+  draggable. Every xterm instance is persistent across view switches
+  (parked offscreen, never unmounted).
+- **Grid** — multi-pane card grid (templates 1/2/4/6/8/10/12/14/16),
+  each pane a live terminal with traffic-light controls, expand/restore,
+  proportional drag-to-resize, and TUI auto-expand (fullscreen CLI mode).
+- **IDE** — VS Code-like layout: activity bar (Explorer / Search / Git /
+  Settings), resizable sidebar with file tree, tabbed editor (CodeMirror 6),
+  breadcrumbs, welcome page with TTO logo, "Send to Terminal" panel, and
+  status bar (file info, dirty indicator, encoding).
 - **Kanban (Orchestrator)** — a ChatGPT-style orchestrator: type one goal,
   pick a workspace, and it splits the goal into sub-tasks across the
   workspace's terminals with live progress. The 🆘 **Emergency To-do → Fitted
   Prompt** tool sits below it (compiles a long to-do list into a prompt sized
   to the selected model's context window).
-- **Cards** — one card per terminal with full task/context/history/tokens.
+- **Cards (Task Center)** — one card per terminal with full task/context/
+  history/tokens. **Floating colorful wire connections**: click endpoint dots
+  on terminals to draw animated wires that route tasks between linked
+  terminals automatically. Each wire gets a unique vibrant color (blue,
+  purple, green, orange, pink, cyan, yellow, red). Wires are persisted per
+  workspace in localStorage.
 - **Table** — compact terminal list (terminal, agent, path, current task, tokens).
+- **Memory** — workspace session memory, persisting context across tasks.
+- **CEO Scheduler** — day-by-day task plan with calendar view, dispatch
+  today button, plan progress bar, and Telegram notifications on dispatch.
+- **Wizard** — workspace creation wizard with project path, terminal count,
+  and CLI auto-launch.
 
 ### 5.1 Live Updates
 
@@ -318,10 +339,71 @@ via CSS variables, saved to localStorage.
 - Supports `@terminal` mentions to target specific terminals, bulk sends, and
   "Apply now" (restarts the CLI on the chosen model immediately, with
   recovery if the model fails to launch).
+- **Floating Wire Connections**: click the endpoint dot on any terminal in the
+  sidebar to start a wire, click another terminal to connect them. Wires are
+  colorful (each connection gets a unique vibrant color), animated with
+  flowing particles, and persist per workspace. Tasks sent to a wired
+  terminal are automatically routed to all connected terminals.
+- **@mention routing**: type `@terminal-name` in the task input to target
+  specific terminals. Mentioned terminals get live wire previews while typing.
+
+## 5.5 IDE View (VS Code Layout)
+
+A full IDE experience within TTO:
+
+- **Activity Bar**: Explorer (file tree), Search (full-text), Git (source
+  control), Settings (editor preferences).
+- **Explorer Sidebar**: collapsible file tree from the workspace's project
+  path, with expand/collapse, loading indicators, and file type icons.
+- **Tabbed Editor**: CodeMirror 6 with syntax highlighting, line numbers,
+  word wrap, minimap toggle, tab size, and font size settings.
+- **Welcome Page**: TTO logo with floating animation, keyboard shortcuts.
+- **Send to Terminal**: select a terminal and file from the sidebar, click
+  Send to paste file content into the terminal's PTY.
+- **Breadcrumbs**: file path segments above the editor.
+- **Status Bar**: current file, line/column, encoding, dirty indicator.
+- **Resizable Sidebar**: drag the divider to resize.
+- **Keyboard Shortcuts**: `⌘⇧F` Search, `⌘⇧G` Git, `⌘⇧,` Settings.
+
+## 5.6 UI Inspector (⌘+Shift+A)
+
+Annotate any UI element on screen:
+
+- Toggle with `⌘+Shift+A` — highlights elements under the cursor.
+- Click to select and add annotations (text notes, bug reports, design
+  feedback).
+- Annotations are managed through the InspectorPanel floating panel.
+- Counter badge in the header shows total annotations.
+
+## 5.7 Command Palette (⌘+P)
+
+Quick access to files and actions:
+
+- Press `⌘+P` to open the palette.
+- Type to search files (indexed from the workspace project path).
+- Quick actions: New Terminal, New Workspace.
+- Keyboard navigation: ↑↓ to move, Enter to select, Esc to close.
+
+## 5.8 Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `⌘+T` | New workspace (wizard) |
+| `⌘+P` | Command palette |
+| `⌘⇧F` | Search files |
+| `⌘⇧G` | Source control |
+| `⌘⇧,` | Settings |
+| `⌘⇧A` | UI Inspector |
+| `⌘+1–9` | Switch to workspace 1–9 |
+
+## 5.9 File Drag & Drop
+
+Drag files from your OS file manager directly onto a terminal pane. The file
+path is automatically escaped and injected into the PTY.
 
 ---
 
-## 5.5 Remote Control (WhatsApp via OpenWA) — optional
+## 5.10 Remote Control (WhatsApp via OpenWA) — optional
 
 A thin, optional subsystem (`backend/remote/`) lets you control TTO from your
 phone through WhatsApp. It talks to the EXTERNAL OpenWA service (port 2785)
@@ -557,7 +639,8 @@ npm run tauri build  # rebuild the desktop app with the new UI
 | 1.0.0 | 2026-08-12 | **Tauri 2 native desktop migration** — Rust PTY engine (portable-pty), binary output channels, priority render scheduler, workspace session index + restore, sidecar auto-spawn/stop |
 | 2.0.0 | 2026-08-13 | Tauri 2 Desktop (React 19 + Vite 6 + xterm.js + CodeMirror 6). Native terminals replace the Python/tmux engine; Python sidecar stays for tasks/tokens/files/LLM. Unified terminal map links workspace panes ↔ cards/kanban/table |
 | 2.1.0 | 2026-08-16 | Kanban becomes the **Orchestrator**: ChatGPT-style chat that splits one goal into per-terminal sub-tasks with live progress, per-workspace isolation (`workspace_id`-filtered runs), task **auto-completion** via opencode's `step-finish/stop` DB marker, Task Center model pinning with CLI restart, CLI recovery on broken models, workspace-scoped clear, `tto` one-word launcher, mobile-responsive chat UI |
-| 2.2.0 | 2026-08-16 | **Current** — **Remote Control (WhatsApp via OpenWA)**: optional `backend/remote/` subsystem (parser, auth/allowlist, rate limit, safety classification, expiring confirmations, formatter, service bridge, OpenWA client, webhook, notifications), `/api/remote/*` routes, Rust relay `raw_input`/`restart`/`close` by tty, Remote Control panel in the header, `scripts/start-openwa.sh` etc., `.env` support, stdlib test suite, `docs/remote-control.md` |
+| 2.2.0 | 2026-08-16 | **Remote Control (WhatsApp via OpenWA)**: optional `backend/remote/` subsystem (parser, auth/allowlist, rate limit, safety classification, expiring confirmations, formatter, service bridge, OpenWA client, webhook, notifications), `/api/remote/*` routes, Rust relay `raw_input`/`restart`/`close` by tty, Remote Control panel in the header, `scripts/start-openwa.sh` etc., `.env` support, stdlib test suite, `docs/remote-control.md` |
+| 2.3.0 | 2026-08-29 | **Current** — **IDE View** (VS Code layout: activity bar, file explorer sidebar, tabbed CodeMirror editor, breadcrumbs, welcome page with TTO logo, Send-to-Terminal panel, resizable sidebar, status bar), **Workspace two-panel layout** (SplitView: terminal + control panel), **UI Inspector** (`⌘+Shift+A`), **Command Palette** (`⌘+P`), **File Drag & Drop** onto terminals, **Floating colorful wire connections** in Task Center (8-color palette, animated flowing particles, click-to-connect endpoints), **Attractive sidebar redesign** (gradient background, glowing live dots, hover animations, active state with accent border), improved **CEO Scheduler dispatch** with Tauri PTY support, keyboard shortcuts table, `ide-send-file` Tauri fallback for native sessions |
 
 ---
 
@@ -567,7 +650,7 @@ MIT — use freely, modify freely, sell if you want.
 
 ---
 
-*End of Guide — v2.0.0 Tauri 2 Native Desktop Architecture*
+*End of Guide — v2.3.0 Tauri 2 Native Desktop Architecture*
 *Built for Kenneth Aman's 30+ terminal workflow. Solves: "I don't know which
 terminal has which task, I can't see tmux session names, I need to send tasks
 from a web UI without page reloads."*
