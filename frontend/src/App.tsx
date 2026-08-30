@@ -30,6 +30,7 @@ import { tauri, listenEvent, isTauri, type EgoLiteStatus } from './terminal/chan
 import { Scheduler } from './terminal/TerminalScheduler';
 import { TerminalManager } from './terminal/TerminalManager';
 import { IDEView } from './components/IDEView';
+import { WelcomeVideo } from './components/WelcomeVideo';
 import { isClosed, cleanModel, baseName, modifierLabel } from './lib/format';
 import { launchCli, pushSessions, pushWorkspaces, fetchRemoteSessions, fetchRemoteWorkspaces, setTerminalAppliedModel, resetTerminalTasks, waitForOpencodeBoot, listFiles } from './api/client';
 import { apiBase } from './api/base';
@@ -164,6 +165,7 @@ export default function App() {
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
 
   const [startupReady, setStartupReady] = useState(false);
+  const [showWelcome, setShowWelcome] = useState(true);
   useEffect(() => {
     if (!isTauri() || !connected || startupReady) return;
     resetTerminalTasks().finally(() => setStartupReady(true));
@@ -1296,6 +1298,10 @@ export default function App() {
       prev.map((w) => (w.id === id ? { ...w, projectPath } : w)),
     );
   };
+
+  if (showWelcome) {
+    return <WelcomeVideo onComplete={() => setShowWelcome(false)} />;
+  }
 
   return (
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>

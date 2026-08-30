@@ -3838,3 +3838,38 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
   margin-top: 4px;
   opacity: 0.7;
 }
+
+/* ── Welcome Video Splash Screen ── */
+.welcome-video-overlay {
+  position: fixed;
+  inset: 0;
+  background: #000;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+}
+.welcome-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.welcome-skip-btn {
+  position: absolute;
+  bottom: 30px;
+  right: 30px;
+  background: rgba(255,255,255,0.15);
+  border: 1px solid rgba(255,255,255,0.3);
+  color: #fff;
+  padding: 10px 20px;
+  border-radius: 6px;
+  font-size: 14px;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  transition: all 0.2s;
+}
+.welcome-skip-btn:hover {
+  background: rgba(255,255,255,0.25);
+  border-color: rgba(255,255,255,0.5);
+}
