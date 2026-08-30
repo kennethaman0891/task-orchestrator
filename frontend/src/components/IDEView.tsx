@@ -3,13 +3,15 @@ import { CodeEditor, fileIcon } from './CodeEditor';
 import { SearchPanel } from './SearchPanel';
 import { GitSourceControl } from './GitSourceControl';
 import { SettingsModal } from './SettingsModal';
+import { GoLivePanel } from './GoLivePanel';
+import { CodeRunner } from './CodeRunner';
 import { listFiles } from '../api/client';
 import { apiBase } from '../api/base';
 import type { FileEntry } from '../api/client';
 import type { TerminalEntry } from '../types';
 import type { Workspace } from '../workspace';
 
-type SidebarTab = 'explorer' | 'search' | 'git' | 'settings';
+type SidebarTab = 'explorer' | 'search' | 'git' | 'settings' | 'golive' | 'runner';
 
 interface TreeNode {
   name: string;
@@ -312,6 +314,8 @@ export function IDEView({
           <button className={`ide-activity-btn ${sidebarTab === 'explorer' ? 'active' : ''}`} onClick={() => setSidebarTab('explorer')} title="Explorer (Cmd+Shift+E)">📁</button>
           <button className={`ide-activity-btn ${sidebarTab === 'search' ? 'active' : ''}`} onClick={() => setSidebarTab('search')} title="Search (Cmd+Shift+F)">🔍</button>
           <button className={`ide-activity-btn ${sidebarTab === 'git' ? 'active' : ''}`} onClick={() => setSidebarTab('git')} title="Source Control (Cmd+Shift+G)">⎇</button>
+          <button className={`ide-activity-btn ${sidebarTab === 'runner' ? 'active' : ''}`} onClick={() => setSidebarTab('runner')} title="Run / Compile (Cmd+Shift+R)">▶</button>
+          <button className={`ide-activity-btn ${sidebarTab === 'golive' ? 'active' : ''}`} onClick={() => setSidebarTab('golive')} title="Go Live">🌐</button>
           <button className={`ide-activity-btn ${sidebarTab === 'settings' ? 'active' : ''}`} onClick={() => { setSidebarTab('settings'); setSettingsOpen(true); }} title="Settings">⚙</button>
         </div>
 
@@ -322,6 +326,8 @@ export function IDEView({
               {sidebarTab === 'explorer' && 'Explorer'}
               {sidebarTab === 'search' && 'Search'}
               {sidebarTab === 'git' && 'Source Control'}
+              {sidebarTab === 'runner' && 'Run / Compile'}
+              {sidebarTab === 'golive' && 'Go Live'}
               {sidebarTab === 'settings' && 'Settings'}
             </span>
             <button className="ide-sidebar-close" onClick={() => setSidebarTab('explorer')}>×</button>
@@ -357,10 +363,20 @@ export function IDEView({
             )}
             {sidebarTab === 'git' && (
               <GitSourceControl onToast={onToast} onOpenFile={handleOpenFile} />
-            )}
-            {sidebarTab === 'settings' && (
-              <SettingsContent onToast={onToast} />
-            )}
+            )}              {sidebarTab === 'settings' && (
+                <SettingsContent onToast={onToast} />
+              )}
+              {sidebarTab === 'golive' && (
+                <GoLivePanel projectPath={projectPath} activeFile={activeFile} />
+              )}
+              {sidebarTab === 'runner' && (
+                <CodeRunner
+                  activeFile={activeFile}
+                  activeFileName={activeFile?.split('/').pop()}
+                  terminals={terminals}
+                  onSendCommand={onSendCommand}
+                />
+              )}
 
             {/* Terminal Command Section — shown when terminals are available */}
             {sidebarTab === 'explorer' && availableTerminals.length > 0 && (

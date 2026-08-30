@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "tto — Terminal Task Orchestrator",
+        "title": "tto \u2014 Terminal Task Orchestrator",
         "width": 1440,
         "height": 900,
         "minWidth": 900,
@@ -27,13 +27,19 @@
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["**"]
+        "scope": [
+          "**"
+        ]
       }
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "msi"],
+    "targets": [
+      "app",
+      "dmg",
+      "msi"
+    ],
     "category": "DeveloperTool",
     "icon": [
       "icons/32x32.png",
@@ -41,6 +47,13 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "minimumSystemVersion": "10.15"
+    },
+    "windows": {
+      "wix": null,
+      "nsis": null
+    }
   }
 }

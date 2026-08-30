@@ -32,7 +32,8 @@
 | **macOS** (Intel) | *Coming Soon* | — |
 | **Windows** | *Coming Soon* | — |
 
-> **Note:** Pre-built binaries require the Python sidecar to be running. See [Installation](#installation) for details.
+> **Note:** This is a **private repository**. Pre-built binaries are available for authorized users only. 
+> Requires the Python sidecar to be running. See [Installation](#installation) for details.
 
 ### From Source
 

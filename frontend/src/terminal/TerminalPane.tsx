@@ -7,24 +7,8 @@ import '@xterm/xterm/css/xterm.css';
 import { TerminalManager } from './TerminalManager';
 import { isTauri } from './channels';
 
-// ── Terminal sizing targets ──────────────────────────────────────────────
-const TARGET_COLS = 80;
-const TARGET_ROWS = 24;
-const MAX_FONT = 14;
-const MIN_FONT = 8;
-
-/** Measure the pixel dimensions of a single character cell at `fontSize`. */
+/** Cross-platform monospace font stack. */
 const MONO_FONT = '"SF Mono", Menlo, Monaco, "Cascadia Mono", Consolas, "Liberation Mono", monospace';
-
-const measureCell = (fontSize: number): { w: number; h: number } => {
-  try {
-    const ctx = document.createElement('canvas').getContext('2d');
-    if (!ctx) return { w: 8, h: 16 };
-    ctx.font = `${fontSize}px ${MONO_FONT}`;
-    const m = ctx.measureText('M');
-    return { w: Math.ceil(m.width), h: Math.ceil(fontSize * 1.2) };
-  } catch { return { w: 8, h: 16 }; }
-};
 
 interface Props {
   /** Rust session id (pane.tty). */
@@ -240,63 +224,14 @@ export function TerminalPane({
       const h = host.clientHeight;
       if (w < 20 || h < 20) return;
 
-      // Use xterm's internal CharSizeService for accurate cell dimensions
-      // rather than canvas approximation, which can mismatch xterm's rendering.
-      const getCharSize = (): { w: number; h: number } => {
-        try {
-          const core = (term as any)._core;
-          const css = core?._charSizeService;
-          if (css && css.width > 0 && css.height > 0) {
-            return { w: css.width, h: css.height };
-          }
-        } catch { /* noop */ }
-        return measureCell(term.options.fontSize as number);
-      };
-
-      let bestSize = term.options.fontSize as number;
-      let bestCells = 0;
-      for (let size = MAX_FONT; size >= MIN_FONT; size -= 1) {
-        // Temporarily set font size to measure at that size
-        const prevSize = term.options.fontSize;
-        if (prevSize !== size) {
-          term.options.fontSize = size;
-          try {
-            const core = (term as any)._core;
-            core?._charSizeService?.measure();
-          } catch { /* noop */ }
-        }
-        const m = getCharSize();
-        if (prevSize !== size) {
-          term.options.fontSize = prevSize;
-        }
-        const cols = Math.floor(w / m.w);
-        const rows = Math.floor(h / m.h);
-        if (cols >= TARGET_COLS && rows >= TARGET_ROWS) {
-          bestSize = size;
-          break;
-        }
-        const cells = cols * rows;
-        if (cells > bestCells) {
-          bestCells = cells;
-          bestSize = size;
-        }
-      }
-      const fontChanged = term.options.fontSize !== bestSize;
-      if (fontChanged) {
-        term.options.fontSize = bestSize;
-      }
-      // Re-measure with the final font size
-      try {
-        const core = (term as any)._core;
-        core?._charSizeService?.measure();
-      } catch { /* noop */ }
-      const prevCols = term.cols;
-      const prevRows = term.rows;
+      // Let xterm's FitAddon handle all sizing calculations internally.
+      // The previous manual font-size loop (iterating 14→8, temporarily
+      // swapping term.options.fontSize) corrupted xterm's internal
+      // CharSizeService cache, causing garbled canvas rendering.
       try { fit.fit(); } catch { /* noop */ }
       if (term.rows > 0) {
         try { term.refresh(0, term.rows - 1); } catch { /* noop */ }
       }
-      if (!fontChanged && term.cols === prevCols && term.rows === prevRows) return;
     };
 
     let fitAttempts = 0;

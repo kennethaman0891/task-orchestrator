@@ -3,8 +3,7 @@ import { useTerminals } from './hooks/useTerminals';
 import { LiveClock } from './components/LiveClock';
 import { StatsBar, StatsBarCompact } from './components/StatsBar';
 import { AddTerminalCard } from './components/AddTerminalCard';
-import { WorkspaceMemory } from './components/WorkspaceMemory';
-import { CEOScheduler } from './components/CEOScheduler';
+import { PlannerView } from './components/PlannerView';
 import { WorkspaceTaskCenter } from './components/WorkspaceTaskCenter';
 import { KanbanBoard } from './components/KanbanBoard';
 import { RemoteControlPanel } from './components/RemoteControlPanel';
@@ -1308,6 +1307,7 @@ export default function App() {
       <header>
         <h1>
           <span className="logo">tto</span> Terminal Task Orchestrator
+          <span className="app-version">v2.3.0</span>
         </h1>
         <div className="header-right">
           <span id="conn-status" style={{ color: connected ? 'var(--green)' : 'var(--red)' }}>
@@ -1767,22 +1767,16 @@ export default function App() {
                   onOpenNew={(wsId, paneId) => openInPane(wsId, paneId)}
                   onCreate={() => openWizard()}
                 />
-              ) : view === 'memory' ? (
-                <WorkspaceMemory
+              ) : (view === 'planner' || view === 'memory' || view === 'ceo') ? (
+                <PlannerView
                   workspaces={workspaces}
                   activeId={activeWs?.id || ''}
+                  terminals={unifiedTerminals}
                   onToast={showToast}
                 />
-              ) : view === 'ceo' ? (
-              <CEOScheduler
-                workspaces={workspaces}
-                activeId={activeWs?.id || ''}
-                terminals={unifiedTerminals}
-                onToast={showToast}
-              />
               ) : null}
 
-              {(view === 'kanban' || view === 'cards' || view === 'memory' || view === 'ceo') && activeFile && (() => {
+              {(view === 'kanban' || view === 'cards' || view === 'planner' || view === 'memory' || view === 'ceo') && activeFile && (() => {
                 const file = openFiles.find((f) => f.path === activeFile);
                 return file ? (
                   <div className="editor-section">

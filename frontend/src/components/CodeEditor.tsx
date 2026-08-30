@@ -13,6 +13,7 @@ import { autocompletion, closeBrackets } from '@codemirror/autocomplete';
 import { linter, lintGutter } from '@codemirror/lint';
 import { showMinimap } from '@oeyoews/codemirror-minimap';
 import { getFile, putFile } from '../api/client';
+import { apiBase } from '../api/base';
 
 function detectLang(filename: string) {
   const ext = filename.split('.').pop()?.toLowerCase() || '';
@@ -61,11 +62,24 @@ interface Props {
   onChange?: (dirty: boolean) => void;
 }
 
+/** Image extensions that should be previewed instead of opened in CodeMirror. */
+const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico', 'avif']);
+
+function isImageFile(filename: string): boolean {
+  const ext = filename.split('.').pop()?.toLowerCase() || '';
+  return IMAGE_EXTS.has(ext);
+}
+
 export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const saveTimerRef = useRef<number | undefined>(undefined);
   const hasChangesRef = useRef(false);
+
+  // ── Image preview detection ─────────────────────────────────────────────
+  const isImage = isImageFile(name);
+  const imageExt = name.split('.').pop()?.toLowerCase() || '';
+  const isSvg = imageExt === 'svg';
 
   // ── Breadcrumbs ────────────────────────────────────────────────────────
   const parts = path.split('/').filter(Boolean);
@@ -249,6 +263,56 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }:
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [handleSave]);
+
+  // ── Image preview renderer ──────────────────────────────────────────────
+  if (isImage) {
+    // Build a URL that the backend or Tauri filesystem can serve
+    const imageUrl = apiBase()
+      ? `${apiBase()}/api/file?path=${encodeURIComponent(path)}`
+      : `file://${path}`;
+    return (
+      <div className="editor-panel">
+        <div className="editor-header">
+          <div className="editor-breadcrumbs">
+            {parts.map((part, i) => (
+              <span key={i}>
+                {i > 0 && <span className="breadcrumb-sep">/</span>}
+                <span className="breadcrumb-part">{part}</span>
+              </span>
+            ))}
+          </div>
+          <div className="editor-actions">
+            <span className="editor-image-badge">🖼 Image Preview</span>
+            <button className="mini-btn" onClick={onClose}>×</button>
+          </div>
+        </div>
+        <div className="editor-image-preview">
+          {isSvg ? (
+            <div className="editor-image-svg-wrap">
+              <object data={imageUrl} type="image/svg+xml" className="editor-image-svg" />
+            </div>
+          ) : (
+            <img
+              src={imageUrl}
+              alt={name}
+              className="editor-image-img"
+              onError={(e) => {
+                const target = e.currentTarget as HTMLImageElement;
+                target.style.display = 'none';
+                const fallback = target.nextElementSibling as HTMLElement;
+                if (fallback) fallback.style.display = 'flex';
+              }}
+            />
+          )}
+          <div className="editor-image-fallback" style={{ display: 'none' }}>
+            <div className="editor-image-fallback-icon">🖼</div>
+            <div className="editor-image-fallback-text">Cannot preview this image</div>
+            <div className="editor-image-fallback-path">{path}</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="editor-panel">
