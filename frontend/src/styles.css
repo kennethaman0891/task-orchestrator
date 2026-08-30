@@ -3537,6 +3537,7 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .setting-input { width: 60px; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; color: var(--text); padding: 4px 8px; font-size: 13px; }
 .setting-select { background: var(--bg); border: 1px solid var(--border); border-radius: 4px; color: var(--text); padding: 4px 8px; font-size: 13px; }
 .setting-checkbox { width: 18px; height: 18px; cursor: pointer; }
+.setting-hint { font-size: 11px; color: var(--muted); max-width: 180px; text-align: right; }
 .btn-primary { margin-top: 16px; padding: 8px 16px; background: var(--accent); color: #fff; border: none; border-radius: 6px; font-size: 13px; font-weight: 500; cursor: pointer; }
 .btn-primary:hover { opacity: 0.9; }
 .ide-loading { padding: 20px; text-align: center; color: var(--muted); font-size: 13px; }

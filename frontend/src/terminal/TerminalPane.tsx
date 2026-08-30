@@ -10,6 +10,19 @@ import { isTauri } from './channels';
 /** Cross-platform monospace font stack. */
 const MONO_FONT = '"SF Mono", Menlo, Monaco, "Cascadia Mono", Consolas, "Liberation Mono", monospace';
 
+/** Default terminal font size (px). Configurable via SettingsModal. */
+const DEFAULT_TERMINAL_FONT = 11;
+const TERMINAL_FONT_KEY = 'terminalFontSize';
+
+/** Read the user's chosen terminal font size (persisted), clamped 8–20. */
+function readTerminalFontSize(): number {
+  try {
+    const v = parseInt(localStorage.getItem(TERMINAL_FONT_KEY) || '', 10);
+    if (!Number.isNaN(v)) return Math.max(8, Math.min(20, v));
+  } catch { /* ignore */ }
+  return DEFAULT_TERMINAL_FONT;
+}
+
 interface Props {
   /** Rust session id (pane.tty). */
   sessionId: string;
@@ -194,8 +207,13 @@ export function TerminalPane({
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: MONO_FONT,
-      fontSize: 13,
-      lineHeight: 1.2,
+      // Terminal font size is user-configurable (see SettingsModal) and
+      // persisted in localStorage, defaulting to a comfortably SMALL 11px so
+      // full-screen CLIs (opencode, vim, htop…) fit many columns/rows in the
+      // workspace cards instead of rendering huge/clipped. The code editor
+      // uses a separate 'editorFontSize' setting.
+      fontSize: readTerminalFontSize(),
+      lineHeight: 1.25,
       scrollback: 50000,
       allowProposedApi: true,
       theme: {

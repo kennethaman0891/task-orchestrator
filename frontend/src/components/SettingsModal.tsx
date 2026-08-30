@@ -18,6 +18,9 @@ export function SettingsModal({ onClose }: Props) {
   const [fontSize, setFontSize] = useState(() => {
     try { return parseInt(localStorage.getItem('editorFontSize') || '14'); } catch { return 14; }
   });
+  const [termFontSize, setTermFontSize] = useState(() => {
+    try { return parseInt(localStorage.getItem('terminalFontSize') || '11'); } catch { return 11; }
+  });
   const [tabSize, setTabSize] = useState(() => {
     try { return parseInt(localStorage.getItem('editorTabSize') || '2'); } catch { return 2; }
   });
@@ -34,6 +37,7 @@ export function SettingsModal({ onClose }: Props) {
   const handleSave = () => {
     try {
       localStorage.setItem('editorFontSize', String(fontSize));
+      localStorage.setItem('terminalFontSize', String(termFontSize));
       localStorage.setItem('editorTabSize', String(tabSize));
       localStorage.setItem('editorWordWrap', wordWrap ? 'true' : 'false');
       localStorage.setItem('minimapEnabled', minimapEnabled ? 'true' : 'false');
@@ -94,6 +98,23 @@ export function SettingsModal({ onClose }: Props) {
                 onChange={(e) => setMinimapEnabled(e.target.checked)}
                 className="setting-checkbox"
               />
+            </div>
+          </section>
+
+          {/* Terminal Settings */}
+          <section className="settings-section">
+            <h3>Terminal</h3>
+            <div className="setting-row">
+              <label>Font Size</label>
+              <input
+                type="number"
+                min={8}
+                max={20}
+                value={termFontSize}
+                onChange={(e) => setTermFontSize(parseInt(e.target.value) || 11)}
+                className="setting-input"
+              />
+              <span className="setting-hint">Smaller = more CLI fits; refresh terminals to apply</span>
             </div>
           </section>
 
