@@ -824,7 +824,57 @@ export default function App() {
     tauri.dropFiles(sessionId, paths).catch((e: unknown) => {
       console.error('[drop] failed:', e);
     });
+    // Check if any dropped file is an image → show preview
+    for (const p of paths) {
+      const ext = p.split('.').pop()?.toLowerCase() || '';
+      if (['png','jpg','jpeg','gif','svg','webp','bmp','avif'].includes(ext)) {
+        setImagePreview(p);
+        break;
+      }
+    }
   }, []);
+
+  // ── Image preview state (shown when image files are dropped on terminal) ──
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+
+  // ── Window-level drop fallback ──────────────────────────────────────────
+  // When dragging from the sidebar, the drop event may not reach the terminal
+  // pane because xterm.js canvas intercepts it. This window-level listener
+  // catches any file drops that weren't handled by a terminal pane and routes
+  // them to the focused terminal.
+  useEffect(() => {
+    let dropHandled = false;
+    const onWinDragOver = (e: DragEvent) => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
+    const onWinDrop = (e: DragEvent) => {
+      if (dropHandled) { dropHandled = false; return; }
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      // Get file paths from OS drag
+      const files = Array.from(dt.files);
+      const filePaths = files.map((f: any) => f.path || f.name).filter(Boolean);
+      // Get file path from sidebar drag (text/plain)
+      const textPath = dt.getData('text/plain') || dt.getData('application/x-tto-file');
+      const paths = filePaths.length > 0 ? filePaths : (textPath ? [textPath] : []);
+      if (paths.length === 0) return;
+      e.preventDefault();
+      // Route to the focused terminal
+      const target = focusedTerminal;
+      if (target) {
+        handleDrop(target, paths);
+        showToast(`Dropped ${paths.length} file(s) into ${target}`);
+      }
+    };
+    // Capture phase so we fire before any terminal pane handler
+    window.addEventListener('dragover', onWinDragOver, { capture: true });
+    window.addEventListener('drop', onWinDrop, { capture: true });
+    return () => {
+      window.removeEventListener('dragover', onWinDragOver, { capture: true });
+      window.removeEventListener('drop', onWinDrop, { capture: true });
+    };
+  }, [focusedTerminal, handleDrop, showToast]);
 
   /** Send a raw command string from the IDE panel to a terminal. */
   const handleSendCommand = useCallback(async (tty: string, command: string) => {
@@ -1845,6 +1895,47 @@ export default function App() {
       </div>
 
       <Toast toast={toast} />
+
+      {/* ── Image Preview Overlay (shown when image files are dropped on terminal) ── */}
+      {imagePreview && (
+        <div
+          style={{
+            position: 'fixed', inset: 0, zIndex: 9000,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            background: 'rgba(0,0,0,0.8)', backdropFilter: 'blur(8px)',
+          }}
+          onClick={() => setImagePreview(null)}
+        >
+          <div
+            style={{
+              position: 'relative', maxWidth: '80vw', maxHeight: '80vh',
+              background: '#1a1d1a', borderRadius: 12, border: '1px solid #333',
+              overflow: 'hidden', boxShadow: '0 20px 60px rgba(0,0,0,0.5)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+              padding: '8px 14px', borderBottom: '1px solid #333',
+              fontSize: 12, color: '#aaa',
+            }}>
+              <span>🖼 {imagePreview.split('/').pop()}</span>
+              <button
+                onClick={() => setImagePreview(null)}
+                style={{ background: 'none', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16 }}
+              >✕</button>
+            </div>
+            <img
+              src={`file://${imagePreview}`}
+              alt="Preview"
+              style={{ maxWidth: '75vw', maxHeight: '70vh', display: 'block', objectFit: 'contain' }}
+              onError={(e) => {
+                (e.currentTarget as HTMLImageElement).style.display = 'none';
+              }}
+            />
+          </div>
+        </div>
+      )}
 
       <CommandPalette
         open={commandPaletteOpen}

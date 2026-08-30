@@ -4607,6 +4607,116 @@ async def send_annotation_to_agent(req: AnnotationTaskRequest):
     task = Task(id=str(uuid.uuid4()), description=description, status="pending")
     await _place_task(tty, task)
     return {"ok": True, "task_id": task.id}
+
+
+# --- Go Live: static file server for project preview -----------------------
+
+import subprocess as _subprocess
+import threading as _threading
+import signal as _signal
+import socket as _socket
+
+# Track running serve processes: {port: subprocess.Popen}
+_serve_processes: dict[int, _subprocess.Popen] = {}
+_serve_lock = _threading.Lock()
+
+
+def _find_free_port(start: int = 18920) -> int:
+    """Find an available port starting from `start`."""
+    for port in range(start, start + 100):
+        try:
+            with _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM) as s:
+                s.bind(('127.0.0.1', port))
+                return port
+        except OSError:
+            continue
+    return start
+
+
+@app.post("/api/serve/start")
+async def serve_start(payload: dict):
+    """Start a static HTTP server for the given directory.
+    payload: {"path": "/absolute/path/to/project", "port": 18920}
+    Returns: {"ok": true, "port": 18920, "url": "http://127.0.0.1:18920"}
+    """
+    project_path = payload.get("path", "")
+    requested_port = payload.get("port", 18920)
+
+    if not project_path:
+        raise HTTPException(400, "path is required")
+
+    p = Path(project_path).resolve()
+    if not p.exists() or not p.is_dir():
+        raise HTTPException(400, f"Not a directory: {project_path}")
+
+    port = int(requested_port)
+
+    # Kill any existing server on this port
+    with _serve_lock:
+        old = _serve_processes.get(port)
+        if old:
+            try:
+                old.terminate()
+                old.wait(timeout=2)
+            except Exception:
+                try:
+                    old.kill()
+                except Exception:
+                    pass
+            _serve_processes.pop(port, None)
+
+    # Find a free port if requested one is taken
+    port = _find_free_port(port)
+
+    # Start python3 -m http.server in the project directory
+    try:
+        proc = _subprocess.Popen(
+            [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"],
+            cwd=str(p),
+            stdout=_subprocess.DEVNULL,
+            stderr=_subprocess.DEVNULL,
+        )
+        with _serve_lock:
+            _serve_processes[port] = proc
+        return {"ok": True, "port": port, "url": f"http://127.0.0.1:{port}"}
+    except Exception as e:
+        raise HTTPException(500, f"Failed to start server: {e}")
+
+
+@app.post("/api/serve/stop")
+async def serve_stop(payload: dict):
+    """Stop the static server on the given port."""
+    port = int(payload.get("port", 0))
+    if not port:
+        raise HTTPException(400, "port is required")
+    with _serve_lock:
+        proc = _serve_processes.pop(port, None)
+    if proc:
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        return {"ok": True, "message": f"Server on port {port} stopped"}
+    return {"ok": True, "message": f"No server running on port {port}"}
+
+
+@app.get("/api/serve/status")
+async def serve_status():
+    """Check which servers are running."""
+    with _serve_lock:
+        running = []
+        for port, proc in list(_serve_processes.items()):
+            if proc.poll() is None:
+                running.append({"port": port, "pid": proc.pid})
+            else:
+                _serve_processes.pop(port, None)
+    return {"servers": running}
+
+
 if __name__ == "__main__":
     import uvicorn
     # Bind to localhost only by default (secure).  Set TTO_HOST=0.0.0.0 for LAN access.

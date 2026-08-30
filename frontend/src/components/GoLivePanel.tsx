@@ -1,4 +1,5 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
+import { apiBase } from '../api/base';
 
 interface Props {
   /** The active file's directory (for choosing what to serve) */
@@ -12,8 +13,8 @@ interface Props {
  * directory and shows the result in an iframe, similar to VS Code's
  * Live Server extension.
  *
- * In Tauri mode, we use the Rust-side static file server (port 18920).
- * In web mode, we start a Python-based dev server on port 18921.
+ * Uses the backend's /api/serve/start endpoint which spawns
+ * `python3 -m http.server` in the project directory.
  */
 export function GoLivePanel({ projectPath, activeFile }: Props) {
   const [running, setRunning] = useState(false);
@@ -21,71 +22,99 @@ export function GoLivePanel({ projectPath, activeFile }: Props) {
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
+  const [loading, setLoading] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const portRef = useRef(0);
+
+  // Cleanup: stop server when component unmounts
+  useEffect(() => {
+    return () => {
+      if (portRef.current) {
+        const base = apiBase();
+        if (base) {
+          fetch(`${base}/api/serve/stop`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ port: portRef.current }),
+          }).catch(() => {});
+        }
+      }
+    };
+  }, []);
 
   const startServer = useCallback(async () => {
     if (!projectPath) {
-      setError('No project path selected');
+      setError('No project folder selected. Set a project path in the sidebar.');
       return;
     }
+    const base = apiBase();
+    if (!base) {
+      setError('Backend not available. Make sure the backend is running.');
+      return;
+    }
+
     setError('');
-    setRunning(true);
+    setLoading(true);
     try {
-      // In Tauri, we can use the built-in HTTP server
-      // The backend already serves files at /api/file?path=...
-      // We'll create a simple proxy URL
-      const baseUrl = 'http://127.0.0.1:18920';
-      setUrl(baseUrl);
-      setPort(18920);
-      // Verify the server is reachable
-      try {
-        const res = await fetch(baseUrl, { method: 'HEAD', signal: AbortSignal.timeout(3000) });
-        if (!res.ok) throw new Error('Server not responding');
-      } catch {
-        // Server might not be running — try to start it via the backend
-        try {
-          const apiBase = (await import('../api/base')).apiBase();
-          const startRes = await fetch(`${apiBase}/api/serve/start`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ path: projectPath, port: 18920 }),
-          });
-          if (startRes.ok) {
-            const data = await startRes.json();
-            if (data.port) setPort(data.port);
-          }
-        } catch {
-          // Dev server not available — show a helpful message
-          setError('Start the dev server: python -m http.server 18920 in your project directory');
-        }
+      const res = await fetch(`${base}/api/serve/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: projectPath, port }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      if (data.ok && data.url) {
+        setUrl(data.url);
+        setPort(data.port);
+        portRef.current = data.port;
+        setRunning(true);
+        setError('');
+      } else {
+        throw new Error(data.detail || 'Failed to start server');
       }
     } catch (e: any) {
       setError(e?.message || 'Failed to start server');
       setRunning(false);
+    } finally {
+      setLoading(false);
     }
-  }, [projectPath]);
+  }, [projectPath, port]);
 
-  const stopServer = useCallback(() => {
+  const stopServer = useCallback(async () => {
+    const base = apiBase();
+    if (base && portRef.current) {
+      try {
+        await fetch(`${base}/api/serve/stop`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ port: portRef.current }),
+        });
+      } catch { /* best effort */ }
+    }
     setRunning(false);
     setUrl('');
     setError('');
+    portRef.current = 0;
   }, []);
 
   // Determine the URL to show in the iframe
   const iframeUrl = (() => {
     if (!running || !url) return '';
     if (activeFile) {
-      // Show the active file if it's an HTML file
       const name = activeFile.split('/').pop() || '';
       const ext = name.split('.').pop()?.toLowerCase() || '';
-      if (ext === 'html' || ext === 'htm') {
-        // Get relative path from project root
+      if (ext === 'html' || ext === 'htm' || ext === 'svg') {
         const projectIdx = activeFile.indexOf(projectPath || '');
-        const relPath = projectIdx >= 0 ? activeFile.slice(projectIdx + (projectPath?.length || 0) + 1) : name;
+        const relPath = projectIdx >= 0
+          ? activeFile.slice(projectIdx + (projectPath?.length || 0) + 1)
+          : name;
         return `${url}/${relPath}`;
       }
     }
-    return `${url}/index.html`;
+    return `${url}/`;
   })();
 
   return (
@@ -93,26 +122,36 @@ export function GoLivePanel({ projectPath, activeFile }: Props) {
       <div className="go-live-header">
         <span className={`go-live-dot ${running ? 'running' : 'stopped'}`} />
         <span className="go-live-title">
-          {running ? 'Go Live' : 'Go Live (Offline)'}
+          {loading ? 'Starting...' : running ? 'Go Live' : 'Go Live (Offline)'}
         </span>
         {running && (
-          <span className="go-live-url" onClick={() => { window.open(url, '_blank'); }} title="Open in browser">
-            {url}:{port}
+          <span
+            className="go-live-url"
+            onClick={() => window.open(url, '_blank')}
+            title="Open in external browser"
+          >
+            {url}
           </span>
         )}
         {running ? (
           <button className="go-live-btn stop" onClick={stopServer}>⏹ Stop</button>
         ) : (
-          <button className="go-live-btn start" onClick={startServer} disabled={!projectPath}>
-            ▶ Start
+          <button
+            className="go-live-btn start"
+            onClick={startServer}
+            disabled={!projectPath || loading}
+          >
+            {loading ? '⏳' : '▶'} Start
           </button>
         )}
       </div>
       {error && (
         <div className="go-live-iframe-error">
           <div>⚠️ {error}</div>
-          <div style={{ fontSize: 11, opacity: 0.6 }}>
-            Make sure a local server is running in your project directory
+          <div style={{ fontSize: 11, opacity: 0.6, marginTop: 4 }}>
+            {error.includes('not selected')
+              ? 'Set a project path in the sidebar first'
+              : 'Make sure the backend server is running'}
           </div>
         </div>
       )}
@@ -124,16 +163,18 @@ export function GoLivePanel({ projectPath, activeFile }: Props) {
             className="go-live-iframe"
             src={iframeUrl}
             title="Go Live Preview"
-            sandbox="allow-scripts allow-same-origin allow-forms"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
           />
         </div>
       )}
-      {!running && !error && (
+      {!running && !error && !loading && (
         <div className="go-live-iframe-error">
-          <div style={{ fontSize: 24, opacity: 0.3 }}>🌐</div>
+          <div style={{ fontSize: 32, opacity: 0.2 }}>🌐</div>
           <div>Click ▶ Start to preview your project</div>
-          <div style={{ fontSize: 11, opacity: 0.5 }}>
-            Serves files from: {projectPath || '(no project selected)'}
+          <div style={{ fontSize: 11, opacity: 0.5, marginTop: 4 }}>
+            {projectPath
+              ? `Serves: ${projectPath}`
+              : 'Set a project path in the sidebar first'}
           </div>
         </div>
       )}
@@ -145,7 +186,11 @@ export function GoLivePanel({ projectPath, activeFile }: Props) {
             readOnly
             title="Preview URL"
           />
-          <button className="go-live-refresh" onClick={() => setRefreshKey((k) => k + 1)} title="Refresh preview">
+          <button
+            className="go-live-refresh"
+            onClick={() => setRefreshKey((k) => k + 1)}
+            title="Refresh preview"
+          >
             ↻
           </button>
         </div>
