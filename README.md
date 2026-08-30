@@ -28,9 +28,9 @@
 
 | Platform | Download | Version |
 |----------|----------|---------|
-| **macOS** (Apple Silicon) | [Download .dmg](https://github.com/kennethaman0891/tto/releases/download/v2.3.0/tto_darwin_arm64.dmg) | v2.3.0 |
-| **macOS** (Intel) | [Download .dmg](https://github.com/kennethaman0891/tto/releases/download/v2.3.0/tto_darwin_arm64.dmg) (Rosetta) | v2.3.0 |
-| **Windows** | [Download .exe](https://github.com/kennethaman0891/tto/releases) (CI build) | v2.3.0 |
+| **macOS** (Apple Silicon) | [Download .dmg](https://github.com/kennethaman0891/tto/releases/download/v2.3.1/tto_darwin_arm64.dmg) | v2.3.1 |
+| **macOS** (Intel) | [Download .dmg](https://github.com/kennethaman0891/tto/releases/download/v2.3.1/tto_darwin_arm64.dmg) (Rosetta) | v2.3.1 |
+| **Windows** | [Download .exe](https://github.com/kennethaman0891/tto/releases) (CI build) | v2.3.1 |
 
 > **Note:** This is a **private repository**. Pre-built binaries are available for authorized users only. 
 > Requires the Python sidecar to be running. See [Installation](#installation) for details.
