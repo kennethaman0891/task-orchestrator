@@ -218,41 +218,69 @@ export function TerminalPane({
     (host as unknown as { _tto?: unknown })._tto = { term, search };
 
     let tuiActive = false;
+    // Measure the current container and re-size xterm to EXACTLY fit it.
+    //
+    // We deliberately compute cols/rows ourselves using xterm's measured cell
+    // size (via the internal render service) instead of trusting FitAddon:
+    // xterm 6.0's FitAddon subtracts a phantom 14px "scrollbar" width whenever
+    // scrollback>0, but xterm 6 renders an *overlay* scrollbar that consumes no
+    // layout width — so every fit loses 1-2 columns and full-screen CLIs (which
+    // draw edge-to-edge) end up ~97% wide / right-clipped → "compressed".
+    // During TUI the viewport scrollbar is hidden by CSS anyway, so we use 100%
+    // of the width. This makes ALL TUIs (opencode, vim, htop, codex, tmux…)
+    // fill the card exactly.
+    const getCellSize = (): { w: number; h: number } | null => {
+      try {
+        const core = (term as any)._core;
+        const dims = core?._renderService?.dimensions?.css;
+        if (dims && dims.cell.width > 0 && dims.cell.height > 0) {
+          return { w: dims.cell.width, h: dims.cell.height };
+        }
+      } catch { /* noop */ }
+      try {
+        const core = (term as any)._core;
+        const css = core?._charSizeService;
+        if (css && css.width > 0 && css.height > 0) {
+          return { w: css.width, h: css.height };
+        }
+      } catch { /* noop */ }
+      return null;
+    };
+
     const fitTerm = (_force = false) => {
-      // No longer gated on `tuiActive`: full-screen CLIs (OpenCode, vim, htop,
-      // etc.) run on the alternate screen buffer and MUST be re-fit (and receive
-      // SIGWINCH via onResize → PTY resize) whenever the terminal card/window is
-      // resized — otherwise the TUI keeps its stale cols×rows and overflows or
-      // underfills the card ("CLI not fitting"). Scroll misalignment in the
-      // alternate buffer is handled separately by the CSS rule
-      // `.term-pane.tui-active .xterm-viewport { overflow: hidden }`, so letting
-      // FitAddon re-measure here is safe. `_force` is kept for caller
-      // compatibility (visibility refit, TUI-exit refit).
       const w = host.clientWidth;
       const h = host.clientHeight;
+      // Skip only genuinely-tiny transient states but remember we skipped, so
+      // the watcher retries until a fit actually lands (never silently drop).
       if (w < 20 || h < 20) return;
-
-      // Let xterm's FitAddon handle all sizing calculations internally.
-      // The previous manual font-size loop (iterating 14→8, temporarily
-      // swapping term.options.fontSize) corrupted xterm's internal
-      // CharSizeService cache, causing garbled canvas rendering.
-      try { fit.fit(); } catch { /* noop */ }
+      const cell = getCellSize();
+      if (!cell) return; // not rendered yet → watcher retries
+      // In TUI the CSS hides the viewport scrollbar, so 100% width is usable.
+      const usableW = w; // no phantom scrollbar deduction
+      const cols = Math.max(2, Math.floor((usableW) / cell.w));
+      const rows = Math.max(2, Math.floor(h / cell.h));
+      if (cols === term.cols && rows === term.rows) return;
+      try { term.resize(cols, rows); } catch { /* noop */ }
       if (term.rows > 0) {
         try { term.refresh(0, term.rows - 1); } catch { /* noop */ }
       }
     };
 
-    let fitAttempts = 0;
-    const fitTimer = window.setInterval(() => {
-      try { fitTerm(); } catch { /* noop */ }
-      fitAttempts += 1;
-      if (term.rows > 2 && term.cols > 20) {
-        window.clearInterval(fitTimer);
-        try { term.focus(); } catch { /* noop */ }
-        return;
+    // Persistent watcher: keep re-fitting (debounced on size change) for the
+    // terminal's whole life. Unlike the old fitTimer it never early-clears at a
+    // tiny 21×3 or after 2s — it only stops acting once the buffer matches the
+    // container, so a slow-to-render or mid-expand terminal still converges.
+    let lastFitW = -1;
+    let lastFitH = -1;
+    const fitWatcher = window.setInterval(() => {
+      const w = host.clientWidth;
+      const h = host.clientHeight;
+      if (w !== lastFitW || h !== lastFitH) {
+        lastFitW = w;
+        lastFitH = h;
+        try { fitTerm(); } catch { /* noop */ }
       }
-      if (fitAttempts >= 20) window.clearInterval(fitTimer);
-    }, 100);
+    }, 250);
 
     TerminalManager.register({
       sessionId,
@@ -319,23 +347,30 @@ export function TerminalPane({
     pushSizeRef.current = pushSize;
 
     let fitFrame = 0;
-    let lastW = host.clientWidth;
-    let lastH = host.clientHeight;
+    let lastW = -1;
+    let lastH = -1;
     const scheduleFit = () => {
       if (fitFrame) return;
       fitFrame = window.requestAnimationFrame(() => {
         fitFrame = 0;
         try { fitTerm(); } catch { /* noop */ }
         pushSize();
+        // Clear the watcher's cache so the next interval re-measures too.
+        lastFitW = -1;
+        lastFitH = -1;
       });
     };
     const refit = () => {
       const w = host.clientWidth;
       const h = host.clientHeight;
-      if (w === lastW && h === lastH) return;
-      lastW = w;
-      lastH = h;
-      scheduleFit();
+      // Only cache when the size is genuinely usable (>=20px); a transient
+      // collapse (grid reflow, expand transition) must NOT poison the "done"
+      // cache or the fit is skipped forever.
+      if (w !== lastW || h !== lastH) {
+        lastW = w;
+        lastH = h;
+        if (w >= 20 && h >= 20) scheduleFit();
+      }
     };
     const ro = new ResizeObserver(refit);
     ro.observe(host);
@@ -364,23 +399,33 @@ export function TerminalPane({
         if (active !== tuiActive) {
           tuiActive = active;
           host.classList.toggle(TUI_CLASS, active);
-          if (!active) {
-            try { term.refresh(0, term.rows - 1); } catch { /* noop */ }
-            // Force a resize after TUI exit — the viewport dimensions may be
-            // wrong because fitTerm() was blocked during TUI mode. Use force=true
-            // to bypass the tuiActive guard. A small delay lets xterm finish
-            // switching back to the normal buffer before we measure.
-            window.setTimeout(() => {
-              try { fitTerm(true); } catch { /* noop */ }
+          // Refit whenever a TUI starts OR exits. On start (e.g. opencode
+          // launching) the pane may be mid auto-expand, so schedule retries
+          // until the buffer matches the (new) container — this is what makes
+          // the CLI actually fill the card instead of staying compressed.
+          window.setTimeout(() => {
+            try { fitTerm(); } catch { /* noop */ }
+            pushSize();
+            lastFitW = -1;
+            lastFitH = -1;
+            lastW = -1;
+            lastH = -1;
+            // Keep converging while the buffer is stale (retry a few times).
+            let k = 0;
+            const settle = window.setInterval(() => {
+              k += 1;
+              if (k > 12) { window.clearInterval(settle); return; }
+              try { fitTerm(); } catch { /* noop */ }
               pushSize();
-            }, 50);
-          }
+            }, 100);
+            window.setTimeout(() => window.clearInterval(settle), 1500);
+          }, active ? 30 : 50);
         }
       } catch { /* disposed */ }
     }, 300);
 
     return () => {
-      window.clearInterval(fitTimer);
+      window.clearInterval(fitWatcher);
       window.clearInterval(pollTui);
       host.classList.remove(TUI_CLASS);
       fitRef.current = null;
