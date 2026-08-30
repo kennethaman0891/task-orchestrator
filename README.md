@@ -28,9 +28,9 @@
 
 | Platform | Download | Version |
 |----------|----------|---------|
-| **macOS** (Apple Silicon) | [Download .dmg](https://github.com/kennethaman0891/tto/releases/latest/download/tto.dmg) | Latest |
-| **macOS** (Intel) | [Download .dmg](https://github.com/kennethaman0891/tto/releases/latest/download/tto-x64.dmg) | Latest |
-| **Windows** | [Download .msi](https://github.com/kennethaman0891/tto/releases/latest/download/tto.msi) | Latest |
+| **macOS** (Apple Silicon) | [Download .dmg](https://github.com/kennethaman0891/tto/releases/download/v2.3.0/tto_darwin_arm64.dmg) | v2.3.0 |
+| **macOS** (Intel) | *Coming Soon* | — |
+| **Windows** | *Coming Soon* | — |
 
 > **Note:** Pre-built binaries require the Python sidecar to be running. See [Installation](#installation) for details.
 
