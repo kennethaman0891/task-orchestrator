@@ -354,7 +354,18 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
    scrolling — the alternate buffer has no scrollback, and scrolling causes
    the TUI rendering to misalign. */
 .term-pane.tui-active .xterm-viewport { overflow: hidden !important; }
-.term-pane .xterm-screen { padding: 0; }
+/* The xterm screen (cell grid + DOM rows) is sized to cols x cellW, so with a
+   fractional leftover it lands up to ~1 cell narrower than the card and leaves
+   a black band the full-screen CLIs (opencode, htop, vim…) show on the right.
+   Pin the rendered screen (and its canvas/rows layers) to the FULL card width —
+   TerminalPane now rounds columns to the nearest column, so the inline cell
+   grid already spans the card; this garantees the screen box itself matches
+   the container exactly. Height is left to xterm: flooring the row count keeps
+   the bottom row (TUI status bars) fully visible. */
+.term-pane .xterm-screen { padding: 0; width: 100% !important; }
+.term-pane .xterm-screen canvas,
+.term-pane .xterm-screen .xterm-rows,
+.term-pane .xterm-screen .xterm-rows > div { width: 100% !important; }
 
 /* ── Persistent terminal host (TerminalHost.tsx) ─────────────────────────
    Every xterm instance lives in a per-session .th-slot div owned by the

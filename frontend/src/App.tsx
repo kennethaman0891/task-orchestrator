@@ -53,26 +53,32 @@ let restoreDone = false;
  * container size (which already excludes header, toolbar and sidebar).
  */
 function useElementSize<T extends HTMLElement>() {
-  const ref = useRef<T | null>(null);
+  // Callback ref: re-runs the observer whenever the tracked element (re)mounts.
+  // `.container` only exists while view === 'grid', i.e. it mounts AFTER App's
+  // first render — a plain useEffect([]) would observe nothing and leave the
+  // size at {0,0}, which made the grid layout fall back to window.innerWidth
+  // (too many columns → panes clamped to their min width → tiny compressed
+  // terminal cards).
+  const [node, setNode] = useState<T | null>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
+  const ref = useCallback((el: T | null) => setNode((prev) => (prev === el ? prev : el)), []);
   useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
+    if (!node) return;
     let raf = 0;
     const measure = () => {
       raf = 0;
-      setSize({ w: el.clientWidth, h: el.clientHeight });
+      setSize({ w: node.clientWidth, h: node.clientHeight });
     };
     const ro = new ResizeObserver(() => {
       if (!raf) raf = requestAnimationFrame(measure);
     });
-    ro.observe(el);
+    ro.observe(node);
     measure();
     return () => {
       if (raf) cancelAnimationFrame(raf);
       ro.disconnect();
     };
-  }, []);
+  }, [node]);
   return { ref, size };
 }
 

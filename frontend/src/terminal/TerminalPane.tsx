@@ -275,7 +275,14 @@ export function TerminalPane({
       if (!cell) return false; // not rendered yet → watcher retries
       // In TUI the CSS hides the viewport scrollbar, so 100% width is usable.
       const usableW = w; // no phantom scrollbar deduction
-      const cols = Math.max(2, Math.floor((usableW) / cell.w));
+      // Round columns to the NEAREST whole column instead of always flooring:
+      // the renderer draws cells at cols x cell.w, and flooring wastes up to a
+      // full column of the card (582px / 6.62px = 87.9 -> 87 cols = 576px — a
+      // 6px black band on the right edge that full-screen CLIs expose as
+      // "compressed"). Rounding fills the card; the <0.5-cell overhang (<=~3px)
+      // is clipped by .term-pane's overflow:hidden, same as the border radius.
+      // Rows stay FLOORED so the bottom row (TUI status bars) is never clipped.
+      const cols = Math.max(2, Math.round(usableW / cell.w));
       const rows = Math.max(2, Math.floor(h / cell.h));
       if (cols === term.cols && rows === term.rows) return true; // already correct
       try { term.resize(cols, rows); } catch { return false; }
