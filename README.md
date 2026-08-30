@@ -22,6 +22,172 @@
 
 ---
 
+## 📥 Download & Install
+
+### Quick Start — Pre-built Binaries
+
+| Platform | Download | Version |
+|----------|----------|---------|
+| **macOS** (Apple Silicon) | [Download .dmg](https://github.com/kennethaman0891/tto/releases/latest/download/tto.dmg) | Latest |
+| **macOS** (Intel) | [Download .dmg](https://github.com/kennethaman0891/tto/releases/latest/download/tto-x64.dmg) | Latest |
+| **Windows** | [Download .msi](https://github.com/kennethaman0891/tto/releases/latest/download/tto.msi) | Latest |
+
+> **Note:** Pre-built binaries require the Python sidecar to be running. See [Installation](#installation) for details.
+
+### From Source
+
+#### macOS / Linux
+
+```bash
+# Clone the repository
+git clone https://github.com/kennethaman0891/tto.git
+cd tto
+
+# Install Rust (if not installed)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+
+# Install Node.js dependencies
+cd frontend && npm install && cd ..
+
+# Install Python dependencies
+pip install fastapi uvicorn[standard] pydantic aiohttp websockets psutil
+
+# Run the backend sidecar
+python backend/main.py
+
+# In another terminal, build and run the desktop app
+cd frontend/src-tauri && npx tauri dev
+```
+
+#### Windows
+
+```powershell
+# Clone the repository
+git clone https://github.com/kennethaman0891/tto.git
+cd tto
+
+# Install Rust via rustup
+Invoke-WebRequest -Uri https://win.rustup.rs/x86_64 -OutFile rustup-init.exe
+.
+ustup-init.exe
+
+# Install Node.js dependencies
+cd frontend
+npm install
+cd ..
+
+# Install Python dependencies
+pip install fastapi uvicorn[standard] pydantic aiohttp websockets psutil
+
+# Run the backend sidecar
+python backend/main.py
+
+# Build and run the desktop app
+cd frontend\src-tauri
+npx tauri dev
+```
+
+### Running the Application
+
+Once built and the sidecar is running:
+
+```bash
+# Method 1: Using Tauri dev mode
+cd frontend/src-tauri
+npx tauri dev
+
+# Method 2: Running the built app (macOS)
+open /Applications/tto.app
+
+# Method 3: Running the built app (Windows)
+& "C:\Program Files	to	to.exe"
+```
+
+---
+
+
+---
+
+## 📥 Download & Install
+
+### Quick Start — Pre-built Binaries
+
+| Platform | Download | Version |
+|----------|----------|---------|
+| **macOS** (Apple Silicon) | [Download .dmg](https://github.com/kennethaman0891/tto/releases/latest/download/tto.dmg) | Latest |
+| **macOS** (Intel) | [Download .dmg](https://github.com/kennethaman0891/tto/releases/latest/download/tto-x64.dmg) | Latest |
+| **Windows** | [Download .msi](https://github.com/kennethaman0891/tto/releases/latest/download/tto.msi) | Latest |
+
+> **Note:** Pre-built binaries require the Python sidecar to be running. See [Installation](#installation) for details.
+
+### From Source
+
+#### macOS / Linux
+
+```bash
+# Clone the repository
+git clone https://github.com/kennethaman0891/tto.git
+cd tto
+
+# Install Rust (if not installed)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+
+# Install Node.js dependencies
+cd frontend && npm install && cd ..
+
+# Install Python dependencies
+pip install fastapi uvicorn[standard] pydantic aiohttp websockets psutil
+
+# Run the backend sidecar
+python backend/main.py
+
+# In another terminal, build and run the desktop app
+cd frontend/src-tauri && npx tauri dev
+```
+
+#### Windows
+
+```powershell
+# Clone the repository
+git clone https://github.com/kennethaman0891/tto.git
+cd tto
+
+# Install Rust via rustup
+Invoke-WebRequest -Uri https://win.rustup.rs/x86_64 -OutFile rustup-init.exe
+.\rustup-init.exe
+
+# Install Node.js dependencies
+cd frontend
+npm install
+cd ..
+
+# Install Python dependencies
+pip install fastapi uvicorn[standard] pydantic aiohttp websockets psutil
+
+# Run the backend sidecar
+python backend/main.py
+
+# Build and run the desktop app
+cd frontend\src-tauri
+npx tauri dev
+```
+
+### Running the Application
+
+Once built and the sidecar is running:
+
+```bash
+# Method 1: Using Tauri dev mode
+cd frontend/src-tauri
+npx tauri dev
+
+# Method 2: Running the built app (macOS)
+open /Applications/tto.app
+
+# Method 3: Running the built app (Windows)
+& "C:\Program Files\tto\tto.exe"
+```
+
 ## 📸 Screenshots
 
 <div align="center">
