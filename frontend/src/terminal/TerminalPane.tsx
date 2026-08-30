@@ -218,8 +218,16 @@ export function TerminalPane({
     (host as unknown as { _tto?: unknown })._tto = { term, search };
 
     let tuiActive = false;
-    const fitTerm = (force = false) => {
-      if (tuiActive && !force) return;
+    const fitTerm = (_force = false) => {
+      // No longer gated on `tuiActive`: full-screen CLIs (OpenCode, vim, htop,
+      // etc.) run on the alternate screen buffer and MUST be re-fit (and receive
+      // SIGWINCH via onResize → PTY resize) whenever the terminal card/window is
+      // resized — otherwise the TUI keeps its stale cols×rows and overflows or
+      // underfills the card ("CLI not fitting"). Scroll misalignment in the
+      // alternate buffer is handled separately by the CSS rule
+      // `.term-pane.tui-active .xterm-viewport { overflow: hidden }`, so letting
+      // FitAddon re-measure here is safe. `_force` is kept for caller
+      // compatibility (visibility refit, TUI-exit refit).
       const w = host.clientWidth;
       const h = host.clientHeight;
       if (w < 20 || h < 20) return;
