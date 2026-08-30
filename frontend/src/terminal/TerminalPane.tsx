@@ -247,38 +247,43 @@ export function TerminalPane({
       return null;
     };
 
-    const fitTerm = (_force = false) => {
+    const fitTerm = (_force = false): boolean => {
       const w = host.clientWidth;
       const h = host.clientHeight;
       // Skip only genuinely-tiny transient states but remember we skipped, so
       // the watcher retries until a fit actually lands (never silently drop).
-      if (w < 20 || h < 20) return;
+      if (w < 20 || h < 20) return false;
       const cell = getCellSize();
-      if (!cell) return; // not rendered yet → watcher retries
+      if (!cell) return false; // not rendered yet → watcher retries
       // In TUI the CSS hides the viewport scrollbar, so 100% width is usable.
       const usableW = w; // no phantom scrollbar deduction
       const cols = Math.max(2, Math.floor((usableW) / cell.w));
       const rows = Math.max(2, Math.floor(h / cell.h));
-      if (cols === term.cols && rows === term.rows) return;
-      try { term.resize(cols, rows); } catch { /* noop */ }
+      if (cols === term.cols && rows === term.rows) return true; // already correct
+      try { term.resize(cols, rows); } catch { return false; }
       if (term.rows > 0) {
         try { term.refresh(0, term.rows - 1); } catch { /* noop */ }
       }
+      return true;
     };
 
     // Persistent watcher: keep re-fitting (debounced on size change) for the
     // terminal's whole life. Unlike the old fitTimer it never early-clears at a
     // tiny 21×3 or after 2s — it only stops acting once the buffer matches the
     // container, so a slow-to-render or mid-expand terminal still converges.
+    // The size cache is only stamped when a fit actually LANDED, so a transient
+    // failure (null cell measurement) always retries on the next tick.
     let lastFitW = -1;
     let lastFitH = -1;
     const fitWatcher = window.setInterval(() => {
       const w = host.clientWidth;
       const h = host.clientHeight;
       if (w !== lastFitW || h !== lastFitH) {
-        lastFitW = w;
-        lastFitH = h;
-        try { fitTerm(); } catch { /* noop */ }
+        const landed = fitTerm();
+        if (landed) {
+          lastFitW = w;
+          lastFitH = h;
+        }
       }
     }, 250);
 
