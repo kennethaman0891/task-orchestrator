@@ -48,6 +48,18 @@ import { useTerminalState } from './hooks/useTerminalState';
 let restoreDone = false;
 
 /**
+ * Initial PTY size for freshly-created terminals. Must be GENEROUS (not 80×24):
+ * a full-screen CLI (opencode, vim, htop…) reads TIOCGWINSZ the moment it
+ * launches and draws its layout at that width. If it launches into an 80-col
+ * PTY it draws an 80-col TUI and its banner/lines WRAP (garbled, "compressed").
+ * We create wide (120×40) so the first frame is reasonable; TerminalPane's fit
+ * then resizes to the exact card size and sends SIGWINCH. Rows 40 so full tall
+ * cards don't clip the launch frame either.
+ */
+const INITIAL_TERMINAL_COLS = 120;
+const INITIAL_TERMINAL_ROWS = 40;
+
+/**
  * Measure an element's size with a ResizeObserver (rAF-throttled).
  * Drives the responsive grid engine — the workspace adapts to the ACTUAL
  * container size (which already excludes header, toolbar and sidebar).
@@ -238,8 +250,8 @@ export default function App() {
             agent: s.agent || '',
             created_at: 0,
             last_activity: 0,
-            cols: 80,
-            rows: 24,
+            cols: INITIAL_TERMINAL_COLS,
+            rows: INITIAL_TERMINAL_ROWS,
             tui_active: false,
             pid: 0,
             tty: s.tty,
@@ -284,7 +296,7 @@ export default function App() {
         restoringRef.current.add(key);
         assignPane(ws.id, pane.id, null);
         tauri
-          .create(ws.projectPath || undefined, ws.id, 80, 24)
+          .create(ws.projectPath || undefined, ws.id, INITIAL_TERMINAL_COLS, INITIAL_TERMINAL_ROWS)
           .then((meta) => assignPane(ws.id, pane.id, meta.id))
           .catch(() => {})
           .finally(() => restoringRef.current.delete(key));
@@ -598,7 +610,7 @@ export default function App() {
       const created: string[] = [];
       for (const pane of ws.panes) {
         try {
-          const meta = await tauri.create(ws.projectPath || undefined, ws.id, 80, 24);
+          const meta = await tauri.create(ws.projectPath || undefined, ws.id, INITIAL_TERMINAL_COLS, INITIAL_TERMINAL_ROWS);
           assignPane(ws.id, pane.id, meta.id);
           created.push(meta.id);
         } catch (e) {
@@ -708,8 +720,8 @@ export default function App() {
       const meta = await tauri.create(
         ws?.projectPath || undefined,
         wsId,
-        80,
-        24,
+        INITIAL_TERMINAL_COLS,
+        INITIAL_TERMINAL_ROWS,
       );
       assignPane(wsId, paneId, meta.id);
       if (ws?.projectPath) {
@@ -743,8 +755,8 @@ export default function App() {
         const meta = await tauri.create(
           activeWs.projectPath || undefined,
           activeWs.id,
-          80,
-          24,
+          INITIAL_TERMINAL_COLS,
+          INITIAL_TERMINAL_ROWS,
         );
         const emptyPane = activeWs.panes.find((p) => !p.tty);
         if (emptyPane) {
