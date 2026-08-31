@@ -65,6 +65,7 @@ impl TerminalManager {
         rows: u16,
     ) -> Result<SessionMeta, String> {
         let id = self.next_id();
+        eprintln!("[MANAGER] create() id={}, cwd={:?}, ws={}", id, cwd, workspace_id);
         let shell = pty::user_shell();
         let cwd_path = {
             let raw = cwd.unwrap_or_default();
@@ -114,6 +115,7 @@ impl TerminalManager {
         };
 
         let session = Arc::new(TerminalSession::new(meta.clone(), handle, rx));
+        eprintln!("[MANAGER] insert session={} tty={}", id, meta.tty);
         self.sessions.lock().insert(id.clone(), session);
         let _ = self.app.emit("terminal-updated", ());
         Ok(meta)
@@ -127,9 +129,11 @@ impl TerminalManager {
         on_output: Channel<Vec<u8>>,
         on_exit: Channel<()>,
     ) -> Result<(), String> {
+        eprintln!("[MANAGER] attach() id={}", id);
         let sessions = self.sessions.lock();
         let session = sessions.get(id).ok_or_else(|| format!("no session {id}"))?;
         recovery::attach(session, on_output, on_exit);
+        eprintln!("[MANAGER] attach() id={} -> OK", id);
         Ok(())
     }
 

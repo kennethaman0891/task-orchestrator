@@ -152,7 +152,7 @@ function TerminalPanePortal({
     if (!slotEl) return;
     const dest = getTerminalAnchor(sessionId) ?? getParkingElement();
     if (slotEl.parentNode !== dest) dest.appendChild(slotEl);
-  }, [slotEl, sessionId, state]);
+  }, [slotEl, sessionId]);
 
   if (!slotEl) return null;
 

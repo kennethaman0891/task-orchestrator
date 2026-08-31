@@ -40,8 +40,18 @@ export function getParkingElement(): HTMLElement {
 
 /** The slot div that hosts a session's xterm (created by TerminalHost). */
 export function setSlotNode(sessionId: string, el: HTMLElement | null): void {
-  if (el) slotNodes.set(sessionId, el);
-  else slotNodes.delete(sessionId);
+  if (el) {
+    // Guard: if a slot already exists for this sessionId, remove it from its
+    // current parent before re-registering. This prevents stale references
+    // from causing slots to be orphaned or double-registered.
+    const existing = slotNodes.get(sessionId);
+    if (existing && existing !== el && existing.parentNode) {
+      existing.parentNode.removeChild(existing);
+    }
+    slotNodes.set(sessionId, el);
+  } else {
+    slotNodes.delete(sessionId);
+  }
 }
 
 export function getSlotNode(sessionId: string): HTMLElement | null {
@@ -50,8 +60,22 @@ export function getSlotNode(sessionId: string): HTMLElement | null {
 
 /** Register (or clear, with null) the slot destination a view renders. */
 export function setTerminalAnchor(sessionId: string, el: HTMLElement | null): void {
-  if (el) anchors.set(sessionId, el);
-  else anchors.delete(sessionId);
+  if (el) {
+    // Guard: if an anchor already exists for this sessionId, remove it first.
+    // This handles the case where React reuses a DOM element for a different
+    // session (e.g. during view switches or pane reassignment).
+    const existing = anchors.get(sessionId);
+    if (existing && existing !== el) {
+      // Return any slot that was sitting in the old anchor back to parking
+      const oldSlot = slotNodes.get(sessionId);
+      if (oldSlot && oldSlot.parentNode === existing) {
+        getParkingElement().appendChild(oldSlot);
+      }
+    }
+    anchors.set(sessionId, el);
+  } else {
+    anchors.delete(sessionId);
+  }
 }
 
 /** Get the currently registered anchor for a session, if any. */

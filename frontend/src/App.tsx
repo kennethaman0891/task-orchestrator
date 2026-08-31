@@ -436,12 +436,17 @@ export default function App() {
   // just show/hide on focus change — the fix for panes going blank on tab switch.
   const allWorkspaceSessionIds = useMemo(() => {
     const ids: string[] = [];
+    const seen = new Set<string>();
     for (const ws of workspaces) {
       for (const p of ws.panes) {
-        if (p.tty) ids.push(p.tty);
+        if (!p.tty) continue;
+        if (!seen.has(p.tty)) {
+          seen.add(p.tty);
+          ids.push(p.tty);
+        }
       }
     }
-    return Array.from(new Set(ids));
+    return ids;
   }, [workspaces]);
 
   // ── Persistent terminal host (shared pane pool) ────────────────────────
@@ -713,6 +718,29 @@ export default function App() {
       )
     );
   }, []);
+
+  // Guard: detect and clear duplicate sessionIds across panes. If two panes
+  // share a sessionId they compete for the same slot/anchor and the last-to-
+  // register anchor wins, leaving other cards empty or showing stale content
+  // from the shared xterm instance.
+  useEffect(() => {
+    const seen = new Set<string>();
+    const duplicates: Array<{ wsId: string; paneId: string }> = [];
+    for (const ws of workspaces) {
+      for (const p of ws.panes) {
+        if (!p.tty) continue;
+        if (seen.has(p.tty)) {
+          duplicates.push({ wsId: ws.id, paneId: p.id });
+        } else {
+          seen.add(p.tty);
+        }
+      }
+    }
+    for (const dup of duplicates) {
+      console.warn(`[tto] DUPLICATE sessionId in pane ${dup.paneId} (ws ${dup.wsId}) — clearing to force re-creation`);
+      assignPane(dup.wsId, dup.paneId, null);
+    }
+  }, [workspaces, assignPane]);
 
   const openInPane = async (wsId: string, paneId: string) => {
     try {
@@ -1672,33 +1700,34 @@ export default function App() {
                           startPaneDrag(e, e.currentTarget),
                       };
 
-                      if (isTerminal) {
-                        const sessionId = pane.tty!;
-                        return (
-                          <div className={paneClass} key={pane.id} {...paneDragProps}>
-                            <div className="ws-pane-head">
-                              <span className="ws-traffic" aria-hidden="true">
-                                <i className="t-close" />
-                                <i className="t-min" />
-                                <button
-                                  className={`t-max${isExpanded ? ' active' : ''}`}
-                                  onClick={() => toggleManualExpand(pane.id)}
-                                  title={isExpanded ? 'Click to restore grid' : 'Expand to full workspace'}
-                                />
-                              </span>
-                              <span className="ws-pane-title">{(() => {
-                                const entry = unifiedTerminals[sessionId];
-                                const agent = entry?.agent || '';
-                                const model = entry?.model || (entry as any)?.applied_model || '';
-                                const shortModel = model ? cleanModel(model) : '';
-                                return (
-                                  <>
-                                    {agent && <span className="ws-pane-agent">{agent}</span>}
-                                    {shortModel && <span className="ws-pane-model">{shortModel}</span>}
-                                    <span className="ws-pane-id">{sessionId}</span>
-                                  </>
-                                );
-                              })()}</span>
+                       if (isTerminal) {
+                         const sessionId = pane.tty!;
+                         return (
+                           <div className={paneClass} key={pane.id} {...paneDragProps}>
+                             <div className="ws-pane-head">
+                               <span className="ws-traffic" aria-hidden="true">
+                                 <i className="t-close" />
+                                 <i className="t-min" />
+                                 <button
+                                   className={`t-max${isExpanded ? ' active' : ''}`}
+                                   onClick={() => toggleManualExpand(pane.id)}
+                                   title={isExpanded ? 'Click to restore grid' : 'Expand to full workspace'}
+                                 />
+                               </span>
+                               <span className="ws-pane-title">{(() => {
+                                 const entry = unifiedTerminals[sessionId]
+                                   || Object.values(unifiedTerminals).find((u) => (u as any).session_id === sessionId);
+                                 const agent = entry?.agent || '';
+                                 const model = entry?.model || (entry as any)?.applied_model || '';
+                                 const shortModel = model ? cleanModel(model) : '';
+                                 return (
+                                   <>
+                                     {agent && <span className="ws-pane-agent">{agent}</span>}
+                                     {shortModel && <span className="ws-pane-model">{shortModel}</span>}
+                                     <span className="ws-pane-id">{sessionId}</span>
+                                   </>
+                                 );
+                               })()}</span>
                               {isExpanded && (
                                 <span className={`ws-expand-badge${autoExpandRef.current.has(pane.id) ? ' cli' : ''}`}>
                                   {autoExpandRef.current.has(pane.id) ? '⤢ CLI mode' : '⤢ expanded'}
