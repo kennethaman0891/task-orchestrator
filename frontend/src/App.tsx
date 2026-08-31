@@ -24,7 +24,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { InspectorOverlay } from './components/InspectorOverlay';
 import { InspectorPanel } from './components/InspectorPanel';
 import { TerminalHost, TerminalAnchor } from './components/TerminalHost';
-import { TerminalInput } from './terminal/TerminalInput';
+
 import { tauri, listenEvent, isTauri, type EgoLiteStatus } from './terminal/channels';
 import { Scheduler } from './terminal/TerminalScheduler';
 import { TerminalManager } from './terminal/TerminalManager';
@@ -1744,11 +1744,17 @@ export default function App() {
                                 ✕
                               </button>
                             </div>
-                            {/* The xterm itself lives in TerminalHost's shared
-                                pane pool (always mounted) — this anchor is where
-                                the host parks this pane's slot for this cell. */}
-                            <TerminalAnchor sessionId={sessionId} />
-                            <TerminalInput sessionId={sessionId} />
+                             {/* The xterm itself lives in TerminalHost's shared
+                                 pane pool (always mounted) — this anchor is where
+                                 the host parks this pane's slot for this cell.
+                                 Note: no per-pane TerminalInput here — the input
+                                 bar lives in the workspace view (TerminalWorkspace)
+                                 for the focused terminal only. Per-pane inputs in
+                                 grid view steal ~26px of vertical space from each
+                                 terminal card, making full-screen CLIs (opencode,
+                                 vim, htop) render with too few rows → wrapped /
+                                 compressed banner lines. */}
+                             <TerminalAnchor sessionId={sessionId} />
                             {isSelected && (
                               <div
                                 className="ws-resize-handle"

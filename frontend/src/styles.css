@@ -354,18 +354,48 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
    scrolling — the alternate buffer has no scrollback, and scrolling causes
    the TUI rendering to misalign. */
 .term-pane.tui-active .xterm-viewport { overflow: hidden !important; }
-/* The xterm screen (cell grid + DOM rows) is sized to cols x cellW, so with a
-   fractional leftover it lands up to ~1 cell narrower than the card and leaves
-   a black band the full-screen CLIs (opencode, htop, vim…) show on the right.
-   Pin the rendered screen (and its canvas/rows layers) to the FULL card width —
-   TerminalPane now rounds columns to the nearest column, so the inline cell
-   grid already spans the card; this garantees the screen box itself matches
-   the container exactly. Height is left to xterm: flooring the row count keeps
-   the bottom row (TUI status bars) fully visible. */
-.term-pane .xterm-screen { padding: 0; width: 100% !important; }
-.term-pane .xterm-screen canvas,
-.term-pane .xterm-screen .xterm-rows,
-.term-pane .xterm-screen .xterm-rows > div { width: 100% !important; }
+/* The xterm screen is sized by xterm's internal renderer to cols × cellW.
+   TerminalPane.tsx rounds columns to the nearest cell so the inline grid
+   already spans the container; we do NOT override width on the screen, canvas,
+   or row elements — that stretches the rasterized glyphs and breaks
+   box-drawing character alignment (disconnected rectangular borders). */
+.term-pane .xterm-screen { padding: 0; }
+
+/* ── WebGL renderer double-rendering fix ────────────────────────────────
+   When the WebGL addon is active, it appends a <canvas> to .xterm-screen.
+   The DOM renderer's .xterm-rows is still visible underneath, causing
+   double/triple rendering of all content. Hide .xterm-rows when the WebGL
+   canvas is present (TerminalPane.tsx adds .webgl-active to .term-pane). */
+.term-pane.webgl-active .xterm-rows,
+.term-pane.webgl-active .xterm-viewport > .xterm-rows {
+  opacity: 0;
+  pointer-events: none;
+}
+/* WebGL canvas: let xterm.js size it through its internal cell grid.
+   Do NOT force width/height — stretching the canvas distorts the custom
+   pixel-perfect box-drawing glyphs (same root cause as the original bug).
+   The canvas fills the screen via xterm's own sizing in fitTerm().
+   Horizontal banding is eliminated by hiding .xterm-rows (above), so
+   there's no DOM content bleeding through gaps. */
+.term-pane.webgl-active .xterm-screen > canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+/* ── Content containment: prevent terminal from bleeding into sidebar ──
+   The xterm screen and its canvas MUST be clipped to the term-pane.
+   Without this, the WebGL canvas or DOM rows can overflow and render
+   on top of the adjacent SplitView panel (sidebar, editor, etc.). */
+.term-pane {
+  contain: layout style paint;
+}
+.term-anchor {
+  contain: layout style paint;
+}
+.tw-output {
+  contain: layout style paint;
+}
 
 /* ── Persistent terminal host (TerminalHost.tsx) ─────────────────────────
    Every xterm instance lives in a per-session .th-slot div owned by the

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
+import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
 import { TerminalManager } from './TerminalManager';
 import { isTauri } from './channels';
@@ -214,8 +215,19 @@ export function TerminalPane({
       // uses a separate 'editorFontSize' setting.
       fontSize: readTerminalFontSize(),
       lineHeight: 1.25,
-      scrollback: 50000,
+      // Large scrollback so ALL terminal history persists when scrolling —
+      // matches native terminal behavior. Users expect to scroll back through
+      // entire sessions without content disappearing.
+      scrollback: 100000,
       allowProposedApi: true,
+      // customGlyphs draws pixel-perfect box-drawing characters (╔═╗║╚╝ etc.)
+      // instead of relying on the font. This only works with WebGL/Canvas
+      // renderers — the DOM renderer renders everything via font glyphs.
+      customGlyphs: true,
+      // When a TUI clears the screen (ED2), push erased content to scrollback
+      // instead of destroying it. This preserves OpenCode/vim/htop output
+      // when the user scrolls up — critical for "native terminal" feel.
+      scrollOnEraseInDisplay: true,
       theme: {
         background: '#000000',
         foreground: '#e8e8e8',
@@ -234,6 +246,29 @@ export function TerminalPane({
     term.loadAddon(search);
     term.open(host);
     (host as unknown as { _tto?: unknown })._tto = { term, search };
+
+    // Enable WebGL renderer for pixel-perfect box-drawing characters.
+    // The WebGL renderer draws custom pixel-perfect glyphs for box-drawing
+    // characters (╔═╗║╚╝) instead of relying on font glyphs, which often
+    // render as fragmented blocks at small sizes.
+    // Falls back gracefully: tries WebGL first, then continues with DOM.
+    const activateWebgl = () => {
+      try {
+        const webgl = new WebglAddon();
+        webgl.onContextLoss(() => {
+          webgl.dispose();
+          host.parentElement?.classList.remove('webgl-active');
+        });
+        term.loadAddon(webgl);
+        host.parentElement?.classList.add('webgl-active');
+        console.log('[tto] WebGL renderer active — custom box-drawing glyphs enabled');
+      } catch (e) {
+        console.warn('[tto] WebGL unavailable, using DOM renderer:', e);
+      }
+    };
+    // Delay WebGL activation slightly to ensure the terminal is fully
+    // rendered and the GPU context is available.
+    window.setTimeout(activateWebgl, 50);
 
     let tuiActive = false;
     // Measure the current container and re-size xterm to EXACTLY fit it.
@@ -259,7 +294,25 @@ export function TerminalPane({
         const core = (term as any)._core;
         const css = core?._charSizeService;
         if (css && css.width > 0 && css.height > 0) {
-          return { w: css.width, h: css.height };
+          // _charSizeService.height is the RAW character height (ascent+descent)
+          // WITHOUT the lineHeight multiplier. xterm's RenderService multiplies
+          // this by lineHeight to get the actual DOM row height stored in
+          // dimensions.css.cell.height. We must do the same here so fitTerm()
+          // computes the correct row count instead of over-estimating and
+          // clipping the bottom rows (the "compressed lines" bug).
+          const lineHeight = term.options.lineHeight || 1;
+          return { w: css.width, h: css.height * lineHeight };
+        }
+      } catch { /* noop */ }
+      // Final fallback: measure directly from the rendered DOM. This catches
+      // edge cases where xterm's internal services report stale/zero values
+      // (e.g. immediately after WebGL addon activation or DPR change).
+      try {
+        const rowsEl = host.querySelector('.xterm-rows');
+        const firstRow = rowsEl?.firstElementChild as HTMLElement;
+        const firstCell = firstRow?.firstElementChild as HTMLElement;
+        if (firstCell && firstCell.getBoundingClientRect().width > 0) {
+          return { w: firstCell.getBoundingClientRect().width, h: firstRow?.getBoundingClientRect().height || 0 };
         }
       } catch { /* noop */ }
       return null;
@@ -275,15 +328,16 @@ export function TerminalPane({
       if (!cell) return false; // not rendered yet → watcher retries
       // In TUI the CSS hides the viewport scrollbar, so 100% width is usable.
       const usableW = w; // no phantom scrollbar deduction
-      // Round columns to the NEAREST whole column instead of always flooring:
-      // the renderer draws cells at cols x cell.w, and flooring wastes up to a
-      // full column of the card (582px / 6.62px = 87.9 -> 87 cols = 576px — a
-      // 6px black band on the right edge that full-screen CLIs expose as
-      // "compressed"). Rounding fills the card; the <0.5-cell overhang (<=~3px)
-      // is clipped by .term-pane's overflow:hidden, same as the border radius.
-      // Rows stay FLOORED so the bottom row (TUI status bars) is never clipped.
+      // Round columns AND rows to the NEAREST whole cell instead of flooring:
+      // flooring wastes up to a full cell of height (e.g. 232px / 14px = 16.57
+      // -> 16 rows = 224px — an 8px black band at the bottom that full-screen
+      // CLIs expose as "compressed"). Rounding fills the card; the <=0.5-cell
+      // overhang (<=~7px) is clipped by .term-pane's overflow:hidden, same as
+      // the border-radius edge clipping for columns. TUI status bars remain
+      // fully visible because the overhang clips only the very bottom pixel
+      // fringe of the last row, not an entire logical row.
       const cols = Math.max(2, Math.round(usableW / cell.w));
-      const rows = Math.max(2, Math.floor(h / cell.h));
+      const rows = Math.max(2, Math.round(h / cell.h));
       if (cols === term.cols && rows === term.rows) return true; // already correct
       try { term.resize(cols, rows); } catch { return false; }
       if (term.rows > 0) {
@@ -323,12 +377,6 @@ export function TerminalPane({
       },
       onTuiChange: (active) => onTuiChangeRef.current?.(active, paneIdRef.current),
     });
-
-    window.setTimeout(() => {
-      if (term.cols > 2 && term.rows > 2) {
-        TerminalManager.resize(sessionId, term.cols, term.rows);
-      }
-    }, 200);
 
     // Input → PTY (bypasses React).
     const dataDispose = term.onData((d) => TerminalManager.write(sessionId, d));
@@ -406,6 +454,26 @@ export function TerminalPane({
     ro.observe(host);
     window.addEventListener('resize', refit);
 
+    // Explicit initial-fit delay: the ResizeObserver may fire BEFORE the CSS
+    // grid has finalized pane sizes (especially on first paint or after a
+    // view switch). Wait 150ms then force a fit so the terminal always
+    // converges to the actual card dimensions, preventing the "compressed /
+    // wrapped banner" bug where the PTY stays at the default size while the
+    // visual card is already laid out.
+    const initialFitTimer = window.setTimeout(() => {
+      try {
+        const w = host.clientWidth;
+        const h = host.clientHeight;
+        if (w >= 20 && h >= 20) {
+          lastW = -1;
+          lastH = -1;
+          lastFitW = -1;
+          lastFitH = -1;
+          scheduleFit();
+        }
+      } catch { /* noop */ }
+    }, 150);
+
     let dprQuery: MediaQueryList | undefined;
     const watchDpr = () => {
       dprQuery?.removeEventListener('change', onDprChange);
@@ -457,7 +525,9 @@ export function TerminalPane({
     return () => {
       window.clearInterval(fitWatcher);
       window.clearInterval(pollTui);
+      clearTimeout(initialFitTimer);
       host.classList.remove(TUI_CLASS);
+      host.parentElement?.classList.remove('webgl-active');
       fitRef.current = null;
       pushSizeRef.current = null;
       clearTimeout(resizeTimeout);
