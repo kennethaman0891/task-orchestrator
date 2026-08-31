@@ -757,6 +757,8 @@ export default function App() {
         tauri.sendCommand(meta.id, `cd ${JSON.stringify(ws.projectPath)}`).catch(() => {});
       }
       setFocusedTerminal(meta.id);
+      if (view === 'grid') setSelectedPane(paneId);
+      else setView('workspace');
       showToast('Terminal ready');
     } catch {
       showToast('Failed to open terminal', true);
@@ -767,6 +769,8 @@ export default function App() {
     try {
       assignPane(wsId, paneId, sessionId);
       setFocusedTerminal(sessionId);
+      if (view === 'grid') setSelectedPane(paneId);
+      else setView('workspace');
       showToast(`Attached to ${sessionId}`);
     } catch {
       showToast('Failed to attach', true);
@@ -789,16 +793,20 @@ export default function App() {
         const emptyPane = activeWs.panes.find((p) => !p.tty);
         if (emptyPane) {
           assignPane(activeWs.id, emptyPane.id, meta.id);
+          // Keep the newly-created terminal visible in both layouts:
+          // - Workspace view uses focusedTerminal for visibility.
+          // - Grid view needs selectedPane or expandedPane to not park it offscreen.
+          setFocusedTerminal(meta.id);
+          if (view === 'grid') setSelectedPane(emptyPane.id);
+          else setView('workspace');
         } else {
           showToast('All panes full — close one first or increase template size');
         }
-        if (activeWs.projectPath) {
+        if (activeWs.projectPath && emptyPane) {
           await new Promise((r) => setTimeout(r, 400));
           tauri.sendCommand(meta.id, `cd ${JSON.stringify(activeWs.projectPath)}`).catch(() => {});
         }
-        setFocusedTerminal(meta.id);
-        if (view !== 'workspace') setView('workspace');
-        showToast('Terminal ready');
+        if (emptyPane) showToast('Terminal ready');
       } catch {
         showToast('Failed to create terminal', true);
       }
@@ -831,8 +839,14 @@ export default function App() {
         setFocusedTerminal(null);
       }
     }
+    // Clear selection/expansion if the killed terminal was the active pane
+    const killedPane = workspaces.flatMap((w) => w.panes).find((p) => p.tty === id);
+    if (killedPane) {
+      if (selectedPane === killedPane.id) setSelectedPane(null);
+      if (expandedPane === killedPane.id) setExpandedPane(null);
+    }
     showToast('Terminal killed');
-  }, [showToast, focusedTerminal, workspaces]);
+  }, [showToast, focusedTerminal, workspaces, selectedPane, expandedPane]);
 
   const handleSendToTerminal = useCallback(async (tty: string, filePath: string) => {
     try {
@@ -1258,6 +1272,9 @@ export default function App() {
 
   const closeEmbedPane = async (wsId: string, paneId: string, sessionId: string) => {
     assignPane(wsId, paneId, null);
+    // Clear selection/expansion if this was the active pane
+    if (selectedPane === paneId) setSelectedPane(null);
+    if (expandedPane === paneId) setExpandedPane(null);
     try {
       await tauri.close(sessionId);
     } catch {

@@ -425,8 +425,6 @@ export function TerminalPane({
     pushSizeRef.current = pushSize;
 
     let fitFrame = 0;
-    let lastW = -1;
-    let lastH = -1;
     const scheduleFit = () => {
       if (fitFrame) return;
       fitFrame = window.requestAnimationFrame(() => {
@@ -444,9 +442,8 @@ export function TerminalPane({
       // Only cache when the size is genuinely usable (>=20px); a transient
       // collapse (grid reflow, expand transition) must NOT poison the "done"
       // cache or the fit is skipped forever.
-      if (w !== lastW || h !== lastH) {
-        lastW = w;
-        lastH = h;
+      if (w !== lastSizeRef.current.w || h !== lastSizeRef.current.h) {
+        lastSizeRef.current = { w, h };
         if (w >= 20 && h >= 20) scheduleFit();
       }
     };
@@ -465,8 +462,7 @@ export function TerminalPane({
         const w = host.clientWidth;
         const h = host.clientHeight;
         if (w >= 20 && h >= 20) {
-          lastW = -1;
-          lastH = -1;
+          lastSizeRef.current = { w: -1, h: -1 };
           lastFitW = -1;
           lastFitH = -1;
           scheduleFit();
@@ -506,8 +502,7 @@ export function TerminalPane({
             pushSize();
             lastFitW = -1;
             lastFitH = -1;
-            lastW = -1;
-            lastH = -1;
+            lastSizeRef.current = { w: -1, h: -1 };
             // Keep converging while the buffer is stale (retry a few times).
             let k = 0;
             const settle = window.setInterval(() => {
@@ -559,12 +554,24 @@ export function TerminalPane({
   // them without being in the main effect's closure.
   const fitRef = useRef<((force?: boolean) => void) | null>(null);
   const pushSizeRef = useRef<(() => void) | null>(null);
+  // Tracks the last known host dimensions so the visible-effect refit can
+  // force a re-measure even when the ResizeObserver hasn't fired yet.
+  const lastSizeRef = useRef({ w: -1, h: -1 });
 
   useEffect(() => {
     if (!visible || !isTauri()) return;
     const host = hostRef.current;
     if (!host) return;
-    const timer = window.setTimeout(() => {
+    // Use requestAnimationFrame (instead of a fixed setTimeout) so the
+    // refit runs AFTER the browser has completed layout for the new grid
+    // cell sizes. A fixed 80 ms timeout can fire before the CSS grid has
+    // finalized column/row tracks — especially in auto / compact modes
+    // where the pane width changes substantially (e.g. 331 px → 502 px).
+    // Using rAF guarantees we read the LATEST layout dimensions, and we
+    // clear the cache so the persistent fitWatcher also retries.
+    let rafId = 0;
+    const runFit = () => {
+      rafId = 0;
       // Re-measure char size with xterm's internal service
       const handle = (host as unknown as { _tto?: { term?: Terminal } })._tto?.term;
       if (handle) {
@@ -573,11 +580,17 @@ export function TerminalPane({
           core?._charSizeService?.measure();
         } catch { /* noop */ }
       }
+      // Clear the cache so the watcher retries even if dimensions haven't
+      // changed from our perspective (they may have changed while we waited).
+      lastSizeRef.current = { w: -1, h: -1 };
       // Trigger a forced refit via the stored ref
       fitRef.current?.(true);
       pushSizeRef.current?.();
-    }, 80);
-    return () => window.clearTimeout(timer);
+    };
+    rafId = window.requestAnimationFrame(runFit);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+    };
   }, [visible, sessionId]);
 
   // TUI wheel gesture handling

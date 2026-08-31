@@ -297,23 +297,23 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .main-area { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 
 /* Workspace pane grid */
-.ws-grid { display: grid; gap: 6px; margin-bottom: 0; flex: 1 1 0%; min-height: 0; overflow: auto; padding: 8px; align-content: start; background: #0b0c0b; }
-.ws-pane { background: #090a09; border: 1px solid #2c302c; border-radius: 7px; overflow: hidden; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; container-type: inline-size; box-shadow: 0 10px 24px rgba(0,0,0,.13); }
+.ws-grid { display: grid; gap: 8px; margin-bottom: 0; flex: 1 1 0%; min-height: 0; overflow: hidden; padding: 8px; align-content: stretch; background: #0b0c0b; }
+.ws-pane { background: #090a09; border: 1px solid #2c302c; border-radius: 7px; overflow: hidden; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; box-shadow: 0 10px 24px rgba(0,0,0,.13); }
 @container (max-width: 380px) { .ws-pane-head { padding: 2px 6px; gap: 4px; } .ws-traffic { gap: 4px; } .pane-expand-btn, .pane-restore-btn { padding: 3px 6px; font-size: 9px; } .ws-expand-badge { display: none; } }
 @container (max-width: 300px) { .ws-traffic i, .ws-traffic button.t-max { width: 9px; height: 9px; } .ws-pane-title { font-size: 9px; } .pane-focus-btn { padding: 2px 4px; font-size: 10px; } .ws-input { padding: 3px 6px; } .ws-input-field { font-size: 11px; } }
 @container (max-width: 240px) { .pane-expand-btn, .pane-restore-btn { display: none; } .ws-traffic { gap: 3px; } }
 .ws-pane > .terminal-card { border: none; border-radius: 0; flex: 1; min-height: 0; height: auto; }
 .ws-pane-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; height: 100%; }
 .ws-pane-assign { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; max-width: 200px; }
-.ws-pane-term { display: flex; flex-direction: column; padding: 0; overflow: hidden; border-radius: 7px; background: #050605; border: 1px solid #2a2e2a; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.025); overscroll-behavior: contain; }
-.ws-pane-term > .term-anchor { border-radius: 7px; }
-.ws-pane-term .term-pane { border-radius: 7px; }
+.ws-pane-term { display: flex; flex-direction: column; padding: 0; overflow: hidden; border-radius: 7px; background: #050605; border: 1px solid #2a2e2a; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.025); overscroll-behavior: contain; min-height: 0; min-width: 0; }
+.ws-pane-term > .term-anchor { border-radius: 0; }
+.ws-pane-term .term-pane { border-radius: 0; }
 /* Grid-view terminal panes: ensure xterm.js owns scrolling. */
 .ws-pane-term .term-pane {
   min-height: 0;
   overflow: hidden;
 }
-.ws-pane-head { display: flex; align-items: center; gap: 7px; padding: 5px 9px; flex: none; background: #171917; border-bottom: 1px solid #2c302c; user-select: none; min-height: 30px; }
+.ws-pane-head { display: flex; align-items: center; gap: 7px; padding: 5px 9px; flex: none; background: #171917; border-bottom: 1px solid #2c302c; user-select: none; min-height: 36px; }
 .ws-traffic { display: flex; align-items: center; gap: 6px; flex: none; }
 .ws-traffic i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
 .ws-traffic .t-close { background: #ff5f57; }
@@ -365,9 +365,17 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
    When the WebGL addon is active, it appends a <canvas> to .xterm-screen.
    The DOM renderer's .xterm-rows is still visible underneath, causing
    double/triple rendering of all content. Hide .xterm-rows when the WebGL
-   canvas is present (TerminalPane.tsx adds .webgl-active to .term-pane). */
-.term-pane.webgl-active .xterm-rows,
-.term-pane.webgl-active .xterm-viewport > .xterm-rows {
+   canvas is present (TerminalPane.tsx adds .webgl-active to .term-pane).
+   
+   NOTE: xterm.js v6 restructured its DOM — .xterm-rows lives inside
+   .xterm-screen which is inside .xterm-scrollable-element (not a child of
+   .xterm-viewport). The old selectors missed this nesting and left both
+   canvas AND DOM rows visible simultaneously, producing duplicate/wrapped
+   content in grid/auto/compact modes where panes are narrower and the
+   mismatch is most apparent. */
+.term-pane.webgl-active .xterm-viewport .xterm-rows,
+.term-pane.webgl-active .xterm-scrollable-element .xterm-rows,
+.term-pane.webgl-active .xterm-screen > .xterm-rows {
   opacity: 0;
   pointer-events: none;
 }
@@ -377,7 +385,8 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
    The canvas fills the screen via xterm's own sizing in fitTerm().
    Horizontal banding is eliminated by hiding .xterm-rows (above), so
    there's no DOM content bleeding through gaps. */
-.term-pane.webgl-active .xterm-screen > canvas {
+.term-pane.webgl-active .xterm-screen > canvas,
+.term-pane.webgl-active .xterm-scrollable-element > .xterm-screen > canvas {
   position: absolute;
   top: 0;
   left: 0;
@@ -4186,4 +4195,522 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
   border-radius: 4px;
   margin-left: 8px;
   font-weight: normal;
+}
+
+/* ── Enhanced Settings Modal ─────────────────────────────────────────────── */
+
+/* Search bar */
+.settings-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--border);
+  background: #131513;
+}
+.settings-search-icon {
+  font-size: 14px;
+  color: var(--muted);
+  flex: none;
+}
+.settings-search-input {
+  flex: 1;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  padding: 6px 10px;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.15s;
+}
+.settings-search-input:focus {
+  border-color: var(--accent);
+}
+.settings-search-input::placeholder {
+  color: var(--muted);
+  opacity: 0.6;
+}
+.settings-search-clear {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  flex: none;
+}
+.settings-search-clear:hover {
+  color: var(--text);
+  background: rgba(255,255,255,0.06);
+}
+
+/* Body layout — nav + content */
+.settings-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Category navigation sidebar */
+.settings-nav {
+  width: 170px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 8px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  transition: background 0.12s, color 0.12s;
+}
+.settings-nav-item:hover {
+  background: rgba(255,255,255,0.04);
+  color: var(--text);
+}
+.settings-nav-item.active {
+  background: rgba(74,158,255,0.12);
+  color: var(--accent);
+  font-weight: 600;
+}
+.settings-nav-icon {
+  font-size: 14px;
+  flex: none;
+  width: 18px;
+  text-align: center;
+}
+.settings-no-results {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  opacity: 0.6;
+}
+
+/* Content panel */
+.settings-content-panel {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 24px;
+  min-width: 0;
+}
+.settings-section h3 {
+  margin: 0 0 16px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  text-transform: none;
+  letter-spacing: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.settings-section-icon {
+  font-size: 16px;
+}
+
+/* Setting row extras */
+.setting-hint {
+  font-size: 11px;
+  color: var(--muted);
+  max-width: 160px;
+  text-align: right;
+  flex-shrink: 0;
+  margin-left: 8px;
+}
+.setting-note {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 6px;
+  line-height: 1.5;
+  padding-left: 2px;
+}
+.setting-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 16px 0;
+}
+
+/* Color picker row */
+.color-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.color-input {
+  width: 36px;
+  height: 28px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  cursor: pointer;
+  flex: none;
+}
+.color-input::-webkit-color-swatch-wrapper { padding: 2px; }
+.color-input::-webkit-color-swatch { border: none; border-radius: 3px; }
+.color-hex {
+  font-size: 12px;
+  font-family: var(--mono);
+  color: var(--muted);
+}
+
+/* Range slider */
+.setting-row-slider {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 0;
+}
+.slider-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.setting-range {
+  width: 120px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.slider-value {
+  font-size: 12px;
+  color: var(--muted);
+  font-family: var(--mono);
+  min-width: 36px;
+  text-align: right;
+}
+
+/* API key input */
+.apikey-input {
+  font-family: var(--mono);
+  letter-spacing: 0.05em;
+}
+
+/* ── Theme grid ── */
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.theme-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  background: var(--bg);
+  border: 2px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.theme-btn:hover {
+  border-color: #4a5149;
+}
+.theme-btn.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.theme-swatch {
+  height: 32px;
+  border-radius: 4px;
+  flex: none;
+}
+.theme-info { font-size: 11px; }
+.theme-name { font-weight: 600; color: var(--text); }
+.theme-desc { color: var(--muted); }
+
+/* ── Terminal preview card ── */
+.term-preview-card {
+  margin-top: 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(255,255,255,0.1);
+  overflow: hidden;
+  font-family: var(--mono);
+}
+.term-preview-titlebar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: rgba(0,0,0,0.35);
+  border-bottom: 1px solid rgba(255,255,255,0.06);
+}
+.term-preview-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+}
+.term-preview-dot--red    { background: #ff5f57; }
+.term-preview-dot--yellow { background: #febc2e; }
+.term-preview-dot--green  { background: #28c840; }
+.term-preview-title {
+  font-size: 11px;
+  color: rgba(255,255,255,0.5);
+  margin-left: 6px;
+  font-family: var(--mono);
+}
+.term-preview-content {
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  min-height: 80px;
+}
+
+/* ── Account / Profile card ── */
+.account-profile-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 4px;
+}
+.account-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--accent) 0%, var(--purple) 100%);
+  color: #fff;
+  font-size: 20px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.account-profile-info {
+  flex: 1;
+  min-width: 0;
+}
+.account-profile-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.account-profile-sub {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.btn-github {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s;
+  flex: none;
+}
+.btn-github:hover {
+  border-color: var(--accent);
+  background: rgba(74,158,255,0.08);
+}
+
+/* ── Keyboard shortcuts table ── */
+.shortcuts-table {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--text);
+}
+.shortcut-action {
+  color: var(--muted);
+  font-size: 12px;
+}
+.shortcut-key {
+  font-family: var(--mono);
+  font-size: 11px;
+  background: rgba(255,255,255,0.06);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 7px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+/* ── About section ── */
+.about-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 24px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 16px;
+}
+.about-logo {
+  font-size: 40px;
+  color: var(--accent);
+  line-height: 1;
+}
+.about-title {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.02em;
+}
+.about-tagline {
+  font-size: 12px;
+  color: var(--muted);
+}
+.about-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 16px;
+}
+.about-badge {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: rgba(74,158,255,0.1);
+  border: 1px solid rgba(74,158,255,0.25);
+  color: var(--accent);
+  padding: 2px 8px;
+  border-radius: 4px;
+  display: inline-block;
+  width: fit-content;
+}
+.about-date {
+  font-size: 12px;
+  color: var(--muted);
+  font-family: var(--mono);
+  width: fit-content;
+}
+.about-links {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.about-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.about-link:hover {
+  border-color: var(--accent);
+  background: rgba(74,158,255,0.06);
+  color: var(--accent);
+}
+
+/* ── Save toast ── */
+.settings-save-toast {
+  position: absolute;
+  bottom: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--green);
+  color: #0d1117;
+  padding: 8px 16px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+  animation: settings-toast-in 0.25s ease;
+  z-index: 10;
+  white-space: nowrap;
+}
+@keyframes settings-toast-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(8px); }
+  to   { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+
+/* ── Responsive: tablet and below ── */
+@media (max-width: 768px) {
+  .settings-modal {
+    width: 100%;
+    max-height: 100vh;
+    border-radius: 0;
+  }
+  .settings-body {
+    flex-direction: column;
+  }
+  .settings-nav {
+    width: 100%;
+    flex-direction: row;
+    overflow-x: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding: 8px;
+    gap: 4px;
+  }
+  .settings-nav-item {
+    flex: none;
+    white-space: nowrap;
+  }
+  .settings-content-panel {
+    padding: 16px;
+  }
+  .theme-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .account-profile-card {
+    flex-wrap: wrap;
+  }
+  .btn-github {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 480px) {
+  .settings-header { padding: 12px 14px; }
+  .settings-search-bar { padding: 8px 14px; }
+  .settings-nav { padding: 6px 8px; }
+  .settings-content-panel { padding: 12px; }
+  .theme-grid { grid-template-columns: 1fr 1fr; }
+  .shortcut-row { flex-direction: column; align-items: flex-start; gap: 4px; }
+  .shortcut-key { align-self: flex-end; }
 }
