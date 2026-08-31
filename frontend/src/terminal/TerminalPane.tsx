@@ -257,10 +257,10 @@ export function TerminalPane({
         const webgl = new WebglAddon();
         webgl.onContextLoss(() => {
           webgl.dispose();
-          host.parentElement?.classList.remove('webgl-active');
+          host.classList.remove('webgl-active');
         });
         term.loadAddon(webgl);
-        host.parentElement?.classList.add('webgl-active');
+        host.classList.add('webgl-active');
         console.log('[tto] WebGL renderer active — custom box-drawing glyphs enabled');
       } catch (e) {
         console.warn('[tto] WebGL unavailable, using DOM renderer:', e);
@@ -527,7 +527,7 @@ export function TerminalPane({
       window.clearInterval(pollTui);
       clearTimeout(initialFitTimer);
       host.classList.remove(TUI_CLASS);
-      host.parentElement?.classList.remove('webgl-active');
+      host.classList.remove('webgl-active');
       fitRef.current = null;
       pushSizeRef.current = null;
       clearTimeout(resizeTimeout);
