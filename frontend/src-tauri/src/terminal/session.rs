@@ -33,6 +33,9 @@ pub struct SessionMeta {
     /// Slave tty name (e.g. "ttys004") — links the session to the sidecar's
     /// terminal map so workspace panes and kanban/cards/table stay in sync.
     pub tty: String,
+    /// Current grid layout mode for this session's workspace.
+    /// Helps the scheduler and diagnostics know the presentation context.
+    pub grid_mode: String, // auto | grid | compact | large
 }
 
 /// Diagnostics for one session (spec §49, surfaced via dev diagnostics).
@@ -43,6 +46,7 @@ pub struct SessionDiag {
     pub dropped_bytes: u64,
     pub chunks_sent: u64,
     pub mode: String, // focused | visible | background
+    pub grid_mode: String, // auto | grid | compact | large
 }
 
 pub struct TerminalSession {
@@ -113,12 +117,14 @@ impl TerminalSession {
     }
 
     pub fn diag(&self) -> SessionDiag {
+        let m = self.meta();
         SessionDiag {
-            id: self.meta().id,
+            id: m.id,
             queue_len: self.rx.lock().as_ref().map(|r| r.len()).unwrap_or(0),
             dropped_bytes: self.dropped.load(std::sync::atomic::Ordering::Relaxed),
             chunks_sent: self.chunks_sent.load(std::sync::atomic::Ordering::Relaxed),
             mode: self.mode().to_string(),
+            grid_mode: m.grid_mode,
         }
     }
 }

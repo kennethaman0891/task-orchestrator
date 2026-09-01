@@ -160,6 +160,32 @@ pub async fn terminal_set_visible(
     Ok(())
 }
 
+/// Update the grid layout mode for a session (auto | grid | compact | large).
+/// Stored in metadata so the scheduler and diagnostics know the presentation
+/// context.
+#[tauri::command]
+pub async fn terminal_set_grid_mode(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    mode: String,
+) -> Result<(), String> {
+    state.manager.set_grid_mode(&id, &mode);
+    Ok(())
+}
+
+/// Batch-resize all sessions in a workspace to the given dimensions.
+/// Called when the user switches grid layout modes so every terminal gets a
+/// SIGWINCH at the new card size in one pass.
+#[tauri::command]
+pub async fn terminal_batch_resize(
+    state: State<'_, Arc<AppState>>,
+    workspace_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<usize, String> {
+    Ok(state.manager.batch_resize(&workspace_id, cols, rows))
+}
+
 #[tauri::command]
 pub async fn terminal_drop_files(
     state: State<'_, Arc<AppState>>,

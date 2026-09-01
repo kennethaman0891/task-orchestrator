@@ -3,6 +3,8 @@
 //! Priority model:
 //!   focused    → flush up to 64 chunks per 16 ms tick (instant typing/UX)
 //!   visible    → flush up to 16 chunks per 16 ms tick (normal live output)
+//!   visible+compact → flush up to 24 chunks per 16 ms tick (smaller panes
+//!                     need more frequent updates to stay readable)
 //!   background → flush up to 8 chunks per 250 ms tick (throttled, coalesced)
 //!
 //! Round-robin across sessions prevents one terminal from starving others.
@@ -42,7 +44,12 @@ pub fn spawn_scheduler(manager: Arc<TerminalManager>) {
                     match sessions.get(id) {
                         Some(s) => match s.mode() {
                             "focused" => 64,
-                            "visible" => 16,
+                            "visible" => {
+                                // In compact mode visible terminals are smaller
+                                // and need more frequent flushes to stay readable.
+                                let m = s.meta.lock();
+                                if m.grid_mode == "compact" { 24 } else { 16 }
+                            }
                             _ => {
                                 if tick % BACKGROUND_EVERY == 0 {
                                     8

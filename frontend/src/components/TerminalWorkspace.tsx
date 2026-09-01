@@ -27,6 +27,10 @@ interface Props {
   pendingLines: number;
   /** Callback when user scrolls to bottom (clears pending indicator). */
   onScrollToBottom?: () => void;
+  /** Drop files into the focused terminal (called with session id + paths). */
+  onDrop?: (sessionId: string, paths: string[]) => void;
+  /** Toast notification callback. */
+  onToast?: (msg: string, error?: boolean) => void;
 }
 
 /**
@@ -61,6 +65,8 @@ export function TerminalWorkspace({
   visible,
   pendingLines,
   onScrollToBottom,
+  onDrop,
+  onToast,
 }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -162,8 +168,41 @@ export function TerminalWorkspace({
     new Set([...sessionIds, ...(sessionId ? [sessionId] : [])]),
   );
 
+  // ── Drop zone: catch file drops from the sidebar ────────────────────────
+  // The sidebar's FileBrowser sets text/plain data on dragstart. When the
+  // user drops onto this workspace, we read the path and route it to the
+  // focused terminal via onDrop. Without this, drops from the sidebar miss
+  // the terminal pane's native handlers because xterm's canvas intercepts
+  // the event before it reaches the .term-pane host.
+  const handleDragOver = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  }, []);
+
+  const handleDrop = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!sessionId || !onDrop) return;
+    const dt = e.dataTransfer;
+    // 1) OS file drag
+    const files = Array.from(dt.files);
+    const filePaths = files.map((f: any) => f.path || f.name).filter(Boolean);
+    if (filePaths.length > 0) {
+      onDrop(sessionId, filePaths);
+      onToast?.(`Dropped ${filePaths.length} file(s)`);
+      return;
+    }
+    // 2) Sidebar drag: file path in text data
+    const textPath = dt.getData('text/plain') || dt.getData('application/x-tto-file');
+    if (textPath) {
+      onDrop(sessionId, [textPath]);
+      onToast?.(`Dropped file into terminal`);
+    }
+  }, [sessionId, onDrop, onToast]);
+
   return (
-    <div className="terminal-workspace">
+    <div className="terminal-workspace" onDragOver={handleDragOver} onDrop={handleDrop}>
       {/* ── Fixed header ── */}
       <div className="tw-header">
         <span className={`tw-status-dot ${statusClass}`} />

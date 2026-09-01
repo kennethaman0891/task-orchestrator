@@ -308,11 +308,6 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .ws-pane-term { display: flex; flex-direction: column; padding: 0; overflow: hidden; border-radius: 7px; background: #050605; border: 1px solid #2a2e2a; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.025); overscroll-behavior: contain; min-height: 0; min-width: 0; }
 .ws-pane-term > .term-anchor { border-radius: 0; }
 .ws-pane-term .term-pane { border-radius: 0; }
-/* Grid-view terminal panes: ensure xterm.js owns scrolling. */
-.ws-pane-term .term-pane {
-  min-height: 0;
-  overflow: hidden;
-}
 .ws-pane-head { display: flex; align-items: center; gap: 7px; padding: 5px 9px; flex: none; background: #171917; border-bottom: 1px solid #2c302c; user-select: none; min-height: 36px; }
 .ws-traffic { display: flex; align-items: center; gap: 6px; flex: none; }
 .ws-traffic i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
@@ -323,6 +318,31 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .ws-traffic button.t-max:hover { filter: brightness(1.35); }
 .ws-traffic button.t-max.active { box-shadow: 0 0 0 2px rgba(40,200,64,0.55); }
 .ws-grid.has-expanded .ws-pane:not(.ws-pane-expanded) { display: none; }
+/* ── Grid mode-specific terminal sizing ─────────────────────────────────────
+   Each mode sets different minW/minH on the grid template tracks (via
+   computeResponsiveLayout). These rules ensure the terminal fills the card
+   properly at each size, with appropriate header density. */
+/* Auto mode (default): balanced — 320×220 min pane */
+.ws-grid[data-grid-mode="auto"] .ws-pane-head { min-height: 32px; padding: 4px 8px; gap: 6px; }
+.ws-grid[data-grid-mode="auto"] .ws-pane-title { font-size: 10px; }
+/* Grid mode: template-designed fixed columns — 180×110 min pane */
+.ws-grid[data-grid-mode="grid"] .ws-pane-head { min-height: 26px; padding: 2px 6px; gap: 4px; }
+.ws-grid[data-grid-mode="grid"] .ws-pane-title { font-size: 9px; }
+.ws-grid[data-grid-mode="grid"] .ws-traffic i { width: 8px; height: 8px; }
+.ws-grid[data-grid-mode="grid"] .ws-traffic button.t-max { width: 8px; height: 8px; }
+.ws-grid[data-grid-mode="grid"] .pane-expand-btn, .ws-grid[data-grid-mode="grid"] .pane-restore-btn, .ws-grid[data-grid-mode="grid"] .pane-focus-btn { padding: 1px 4px; font-size: 8px; }
+/* Compact mode: smaller terminals — 260×160 min pane */
+.ws-grid[data-grid-mode="compact"] .ws-pane-head { min-height: 28px; padding: 2px 6px; gap: 4px; }
+.ws-grid[data-grid-mode="compact"] .ws-pane-title { font-size: 9px; }
+.ws-grid[data-grid-mode="compact"] .ws-traffic i { width: 9px; height: 9px; }
+.ws-grid[data-grid-mode="compact"] .ws-traffic button.t-max { width: 9px; height: 9px; }
+.ws-grid[data-grid-mode="compact"] .pane-expand-btn, .ws-grid[data-grid-mode="compact"] .pane-restore-btn { padding: 2px 5px; font-size: 9px; }
+/* Large mode: fewer, bigger terminals — 480×300 min pane */
+.ws-grid[data-grid-mode="large"] .ws-pane-head { min-height: 36px; padding: 6px 12px; gap: 8px; }
+.ws-grid[data-grid-mode="large"] .ws-pane-title { font-size: 11px; }
+.ws-grid[data-grid-mode="large"] .ws-traffic i { width: 12px; height: 12px; }
+.ws-grid[data-grid-mode="large"] .ws-traffic button.t-max { width: 12px; height: 12px; }
+.ws-grid[data-grid-mode="large"] .pane-expand-btn, .ws-grid[data-grid-mode="large"] .pane-restore-btn { padding: 3px 8px; font-size: 11px; }
 .ws-pane-expanded { grid-column: 1 / -1; grid-row: 1 / -1; z-index: 2; }
 .ws-expand-badge { font-size: 10px; color: #28c840; border: 1px solid rgba(40,200,64,0.4); border-radius: 4px; padding: 1px 6px; flex: none; white-space: nowrap; background: rgba(40,200,64,0.08); }
 .ws-expand-badge.cli { color: var(--accent); border-color: rgba(74,158,255,0.5); background: rgba(74,158,255,0.12); }
@@ -393,15 +413,11 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 }
 
 /* ── Content containment: prevent terminal from bleeding into sidebar ──
-   The xterm screen and its canvas MUST be clipped to the term-pane.
-   Without this, the WebGL canvas or DOM rows can overflow and render
-   on top of the adjacent SplitView panel (sidebar, editor, etc.). */
-.term-pane {
-  contain: layout style paint;
-}
-.term-anchor {
-  contain: layout style paint;
-}
+   Only .tw-output gets full containment (it wraps all terminals in the
+   workspace view). The .term-pane and .term-anchor CANNOT use contain:layout
+   because xterm.js reads clientWidth/clientHeight to compute cols/rows for
+   its FitAddon — containment breaks that measurement, causing garbled
+   rendering where TUIs (opencode, vim) display as oversized blocks. */
 .tw-output {
   contain: layout style paint;
 }
@@ -426,7 +442,6 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
   min-height: 0;
   min-width: 0;
   width: 100%;
-  height: 100%;
   display: flex;
   flex-direction: column;
 }

@@ -112,6 +112,7 @@ impl TerminalManager {
             tui_active: false,
             pid,
             tty: pty::tty_for_pid(pid),
+            grid_mode: "auto".to_string(),
         };
 
         let session = Arc::new(TerminalSession::new(meta.clone(), handle, rx));
@@ -296,9 +297,9 @@ impl TerminalManager {
         let sessions = self.sessions.lock();
         let session = sessions.get(id).ok_or_else(|| format!("no session {id}"))?;
 
-        let (cwd, cols, rows) = {
+        let (cwd, cols, rows, grid_mode) = {
             let m = session.meta.lock();
-            (m.cwd.clone(), m.cols, m.rows)
+            (m.cwd.clone(), m.cols, m.rows, m.grid_mode.clone())
         };
 
         {
@@ -323,6 +324,7 @@ impl TerminalManager {
             m.pid = pid;
             m.tty = pty::tty_for_pid(pid);
             m.last_activity = now();
+            m.grid_mode = grid_mode;
         }
         let _ = self.app.emit("terminal-updated", ());
         Ok(())
@@ -353,19 +355,81 @@ impl TerminalManager {
     pub fn set_focus(&self, id: &str, focused: bool) {
         let sessions = self.sessions.lock();
         if let Some(session) = sessions.get(id) {
+            let changed = session.focused.load(std::sync::atomic::Ordering::Relaxed) != focused;
             session
                 .focused
                 .store(focused, std::sync::atomic::Ordering::Relaxed);
+            if changed {
+                drop(sessions);
+                let _ = self.app.emit("terminal-updated", ());
+            }
         }
     }
 
     pub fn set_visible(&self, id: &str, visible: bool) {
         let sessions = self.sessions.lock();
         if let Some(session) = sessions.get(id) {
+            let changed = session.visible.load(std::sync::atomic::Ordering::Relaxed) != visible;
             session
                 .visible
                 .store(visible, std::sync::atomic::Ordering::Relaxed);
+            if changed {
+                drop(sessions);
+                let _ = self.app.emit("terminal-updated", ());
+            }
         }
+    }
+
+    /// Update the grid layout mode for a session (auto | grid | compact | large).
+    /// Stored in metadata so the scheduler and diagnostics know the presentation
+    /// context. Also emits a terminal-updated event so the frontend can react.
+    pub fn set_grid_mode(&self, id: &str, mode: &str) {
+        let valid = matches!(mode, "auto" | "grid" | "compact" | "large");
+        let mode = if valid { mode } else { "auto" };
+        let sessions = self.sessions.lock();
+        if let Some(session) = sessions.get(id) {
+            session.meta.lock().grid_mode = mode.to_string();
+            drop(sessions);
+            let _ = self.app.emit("terminal-updated", ());
+        }
+    }
+
+    /// Batch-resize all sessions belonging to a workspace to the given dimensions.
+    /// Called when the user switches grid layout modes so every terminal in the
+    /// workspace gets a SIGWINCH at the new card size in one pass.
+    pub fn batch_resize(&self, workspace_id: &str, cols: u16, rows: u16) -> usize {
+        use super::resize as rz;
+        let (cols, rows) = rz::clamp(cols, rows);
+        let mut resized = 0usize;
+        let sessions = self.sessions.lock();
+        for session in sessions.values() {
+            {
+                let m = session.meta.lock();
+                if m.workspace_id != workspace_id {
+                    continue;
+                }
+                if !rz::changed(m.cols, m.rows, cols, rows) {
+                    continue;
+                }
+            }
+            {
+                let pty = session.pty.lock();
+                if pty::resize(&*pty.master, cols, rows).is_err() {
+                    continue;
+                }
+            }
+            {
+                let mut m = session.meta.lock();
+                m.cols = cols;
+                m.rows = rows;
+            }
+            resized += 1;
+        }
+        if resized > 0 {
+            drop(sessions);
+            let _ = self.app.emit("terminal-updated", ());
+        }
+        resized
     }
 
     pub fn diagnostics(&self) -> Vec<SessionDiag> {

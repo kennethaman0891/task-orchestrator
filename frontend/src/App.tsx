@@ -897,11 +897,17 @@ export default function App() {
   // ── Image preview state (shown when image files are dropped on terminal) ──
   const [imagePreview, setImagePreview] = useState<string | null>(null);
 
-  // ── Window-level drop fallback ──────────────────────────────────────────
+  // ── Window-level drop fallback + Tauri native drag-drop ────────────────
   // When dragging from the sidebar, the drop event may not reach the terminal
   // pane because xterm.js canvas intercepts it. This window-level listener
   // catches any file drops that weren't handled by a terminal pane and routes
   // them to the focused terminal.
+  //
+  // Tauri v2's native drag-drop handler intercepts OS file drops before the
+  // HTML5 dataTransfer.files API can see them (dt.files is empty). Tauri emits
+  // a `tauri://drag-drop` event with the actual file paths — we listen for that
+  // here and route to the focused terminal. The DOM fallback handles sidebar
+  // drags (text/plain) and non-Tauri web environments.
   useEffect(() => {
     let dropHandled = false;
     const onWinDragOver = (e: DragEvent) => {
@@ -912,6 +918,14 @@ export default function App() {
       if (dropHandled) { dropHandled = false; return; }
       const dt = e.dataTransfer;
       if (!dt) return;
+      // If the drop landed on the command-line input (workspace focus bar),
+      // let TerminalInput's own handler paste the path into the line instead of
+      // auto-executing it into the PTY here.
+      const targetEl = e.target as Element | null;
+      if (targetEl && targetEl.closest && targetEl.closest('.ws-input')) {
+        // Stop here — TerminalInput owns this drop.
+        return;
+      }
       // Get file paths from OS drag
       const files = Array.from(dt.files);
       const filePaths = files.map((f: any) => f.path || f.name).filter(Boolean);
@@ -930,9 +944,38 @@ export default function App() {
     // Capture phase so we fire before any terminal pane handler
     window.addEventListener('dragover', onWinDragOver, { capture: true });
     window.addEventListener('drop', onWinDrop, { capture: true });
+
+    // Tauri native drag-drop: OS file drops are intercepted by Tauri's native
+    // handler before HTML5 dataTransfer.files populates. The tauri://drag-drop
+    // event carries the real paths in its payload.paths array.
+    let unlisten: (() => void) | null = null;
+    if (isTauri()) {
+      listenEvent<{ paths: string[] }>('tauri://drag-drop', (data) => {
+        const paths = data?.paths || [];
+        if (paths.length === 0) return;
+        dropHandled = true;
+        // If the cursor is over the command line (TerminalInput) swap-events
+        // flag this, route the OS drop INTO the focused command line so the
+        // user can review/modify the path before pressing Enter — do NOT
+        // auto-execute it into the PTY.
+        const overInput = typeof window !== 'undefined' && !!window.__tto_dragOverTerminalInput;
+        if (overInput && typeof window !== 'undefined' && window.__tto_insertIntoTerminalInput) {
+          window.__tto_insertIntoTerminalInput(paths);
+          showToast(`Dropped ${paths.length} file(s) into command line`);
+          return;
+        }
+        const target = focusedTerminal;
+        if (target) {
+          handleDrop(target, paths);
+          showToast(`Dropped ${paths.length} file(s) into ${target}`);
+        }
+      }).then((fn) => { unlisten = fn; }).catch(() => {});
+    }
+
     return () => {
       window.removeEventListener('dragover', onWinDragOver, { capture: true });
       window.removeEventListener('drop', onWinDrop, { capture: true });
+      if (unlisten) unlisten();
     };
   }, [focusedTerminal, handleDrop, showToast]);
 
@@ -1065,7 +1108,15 @@ export default function App() {
 
   const EXPAND_FACTOR = 2.5;
 
-  const selectPane = (paneId: string) => setSelectedPane(paneId);
+  const selectPane = (paneId: string) => {
+    setSelectedPane(paneId);
+    // Keep focusedTerminal in sync so the workspace view shows the same
+    // terminal the user clicked in the grid — this is the bridge between
+    // the card-grid layout and the editor+terminal layout.
+    const ws = workspaces.find((w) => w.panes.some((p) => p.id === paneId));
+    const pane = ws?.panes.find((p) => p.id === paneId);
+    if (pane?.tty) setFocusedTerminal(pane.tty);
+  };
 
   const expandPane = (paneId: string) => {
     if (!activeWs) return;
@@ -1397,6 +1448,10 @@ export default function App() {
     setWorkspaces((prev) =>
       prev.map((w) => (w.id === id ? { ...w, layoutMode: mode } : w)),
     );
+    // Switch to grid view when the user picks a grid layout mode, so the
+    // layout change is immediately visible (instead of silently changing a
+    // setting the user can't see).
+    if (view !== 'grid') setView('grid');
   };
 
   const renameWorkspace = (id: string, name: string) => {
@@ -1562,6 +1617,8 @@ export default function App() {
                     visible={view === 'workspace'}
                     pendingLines={pendingLines}
                     onScrollToBottom={handleScrollToBottom}
+                    onDrop={handleDrop}
+                    onToast={showToast}
                   />
                 </div>
               }
@@ -1576,7 +1633,13 @@ export default function App() {
                       focusedTerminal={focusedTerminal}
                       viewMode={viewMode}
                       onSelectTerminal={setFocusedTerminal}
-                      onSetViewMode={setViewMode}
+                      onSetViewMode={(mode) => {
+                        setViewMode(mode);
+                        // Sync the main view: 'grid' viewMode → grid view,
+                        // 'focus'/'split' → workspace view.
+                        if (mode === 'grid') setView('grid');
+                        else setView('workspace');
+                      }}
                       onNewTerminal={handleNewTerminal}
                       onSelectWorkspace={(id) => setActiveId(id)}
                       onRenameTerminal={(sid, name) => {
@@ -1675,6 +1738,7 @@ export default function App() {
                   key={ws.id}
                   ref={isActiveWs ? gridRef : undefined}
                   className={`ws-grid${expandedPane ? ' has-expanded' : ''}${dragAxis === 'col' ? ' dragging-col' : dragAxis === 'row' ? ' dragging-row' : dragAxis === 'corner' ? ' dragging-corner' : ''}`}
+                  data-grid-mode={ws.layoutMode ?? 'auto'}
                   // REFERENCE PATTERN (matches TerminalWorkspace.tsx):
                   // Non-active workspaces are parked OFFSCREEN at full size
                   // rather than display:none. Collapsing xterm hosts to 0×0

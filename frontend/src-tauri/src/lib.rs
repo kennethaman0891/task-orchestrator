@@ -110,6 +110,8 @@ pub fn run() {
             ipc::terminal_set_tui,
             ipc::terminal_set_focus,
             ipc::terminal_set_visible,
+            ipc::terminal_set_grid_mode,
+            ipc::terminal_batch_resize,
             ipc::terminal_diagnostics,
             ipc::workspace_index_set,
             ipc::workspace_index_get,
