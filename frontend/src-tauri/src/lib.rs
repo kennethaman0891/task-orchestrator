@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use tauri::Manager;
+use tauri::{Emitter, Manager, WindowEvent};
 
 /// Resolve the user's home directory across platforms.
 ///
@@ -56,6 +56,22 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        // Native OS file drag-drop. The webview (WKWebView on macOS) does NOT
+        // reliably expose dataTransfer.files[].path to the JS side, so we catch
+        // the drop here in Rust and emit the absolute paths to the frontend,
+        // which already listens for the `tauri://drag-drop` event and routes
+        // them into the focused terminal / command line.
+        .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(dnd) = event {
+                use tauri::DragDropEvent;
+                match dnd {
+                    DragDropEvent::Drop { paths, .. } => {
+                        let _ = window.emit("tauri://drag-drop", serde_json::json!({ "paths": paths }));
+                    }
+                    _ => {}
+                }
+            }
+        })
         .setup(|app| {
             let manager = Arc::new(terminal::manager::TerminalManager::new(app.handle().clone()));
             terminal::scheduler::spawn_scheduler(manager.clone());
