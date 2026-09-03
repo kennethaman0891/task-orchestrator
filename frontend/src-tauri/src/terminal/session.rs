@@ -63,11 +63,26 @@ pub struct TerminalSession {
     /// so the Space view can watch a PTY without owning the primary channel.
     /// Keyed by a frontend-chosen u64 id for idempotent subscribe/unsubscribe.
     pub subscribers: Mutex<Vec<(u64, Channel<Vec<u8>>)>>,
+    /// Full persistent scrollback for the session (spec §30 FIX).
+    ///
+    /// Every chunk of PTY output is appended here regardless of whether a
+    /// renderer is currently attached. This is the authoritative full history —
+    /// like a real terminal's scrollback — so a frontend renderer that is
+    /// recreated (view switch, watchdog recovery) can request and see the
+    /// ENTIRE output, not just the newest bounded chunks.
+    ///
+    /// Bounded only by `SCROLLBACK_CAP` (a large ceiling far beyond any single
+    /// task's output), so the beginning of a long run is never silently lost.
+    pub scrollback: Mutex<Vec<u8>>,
     pub focused: AtomicBool,
     pub visible: AtomicBool,
     pub chunks_sent: AtomicU64,
     pub dropped: AtomicU64,
 }
+
+/// Maximum retained scrollback bytes per session (~64 MB). Far larger than a
+/// single task's output but still bounded so memory cannot grow without limit.
+pub const SCROLLBACK_CAP: usize = 64 * 1024 * 1024;
 
 impl TerminalSession {
     pub fn new(meta: SessionMeta, pty: PtyHandle, rx: tokio::sync::mpsc::Receiver<OutputChunk>) -> Self {
@@ -78,6 +93,7 @@ impl TerminalSession {
             channel: Mutex::new(None),
             exit_channel: Mutex::new(None),
             subscribers: Mutex::new(Vec::new()),
+            scrollback: Mutex::new(Vec::new()),
             focused: AtomicBool::new(false),
             visible: AtomicBool::new(true),
             chunks_sent: AtomicU64::new(0),
@@ -96,6 +112,39 @@ impl TerminalSession {
         pty.writer.write_all(data).map_err(|e| e.to_string())?;
         pty.writer.flush().map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Append a chunk of PTY output to the persistent scrollback (bounded by
+    /// `SCROLLBACK_CAP`). Called for EVERY chunk, renderer-attached or not, so
+    /// the full history is always retained for replay.
+    pub fn append_scrollback(&self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        let mut sb = self.scrollback.lock();
+        let room = SCROLLBACK_CAP.saturating_sub(sb.len());
+        if room == 0 {
+            // Scrollback is at its ceiling — drop the oldest bytes to make room.
+            let drop = data.len().min(sb.len());
+            sb.drain(..drop);
+        }
+        sb.extend_from_slice(data);
+        // Keep the buffer within the cap even if a single chunk is huge.
+        if sb.len() > SCROLLBACK_CAP {
+            let excess = sb.len() - SCROLLBACK_CAP;
+            sb.drain(..excess);
+        }
+    }
+
+    /// Return a copy of the full retained scrollback for replay on a fresh
+    /// renderer attachment (frontend recreation / view switch / recovery).
+    pub fn scrollback_copy(&self) -> Vec<u8> {
+        self.scrollback.lock().clone()
+    }
+
+    /// Clear the persistent scrollback (e.g. the user restarts the session).
+    pub fn reset_scrollback(&self) {
+        self.scrollback.lock().clear();
     }
 
     /// Write a full command line (text + Enter) into the PTY.

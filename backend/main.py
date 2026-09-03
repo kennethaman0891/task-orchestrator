@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+import httpx
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -761,7 +762,7 @@ def terminal_payload(tty: str, t: TerminalState) -> dict:
         "current_task": t.current_task.model_dump() if t.current_task else None,
         "next_task": t.next_task.model_dump() if t.next_task else None,
         "queue": [tk.model_dump() for tk in t.queue],
-        "history": [tk.model_dump() for tk in t.history[-10:]],
+        "history": [tk.model_dump() for tk in t.history],
         "paused": t.paused,
     }
 
@@ -780,7 +781,11 @@ def load_state():
             t.current_task = None
             t.next_task = None
             t.queue = []
-            t.history = []
+            # t.history is PERSISTED and restored — it is a log of COMPLETED
+            # work that must survive restarts (the user expects to see every
+            # completed task, even from days ago). Only live session state
+            # (current_task/next_task/queue) starts clean because those tasks
+            # were bound to sessions that died with the previous run.
             t.session_context = ""
             t.session_summary = ""
             t.suggested_task = ""
@@ -4559,16 +4564,6 @@ assets_dir = frontend_dir / "assets"
 if assets_dir.exists():
     app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
-@app.get("/{path:path}", include_in_schema=False)
-async def root(path: str):
-    candidate = (frontend_dir / path).resolve()
-    if path and candidate.is_file() and candidate.is_relative_to(frontend_dir):
-        return FileResponse(candidate)
-    index = frontend_dir / "index.html"
-    if index.exists():
-        return FileResponse(index)
-    return {"message": "tto-web backend running", "docs": "/docs"}
-
 # ── UI Inspector: send annotation context to agent terminal ──────────────────
 
 class AnnotationTaskRequest(BaseModel):
@@ -4724,3 +4719,333 @@ if __name__ == "__main__":
     port = int(os.environ.get("TTO_PORT", "8765"))
     uvicorn.run(app, host=host, port=port)
 
+
+
+# ── OpenCode Server Proxy ───────────────────────────────────────────────────
+# Proxies requests from the frontend (via sidecar :8765) to the local
+# OpenCode server (:4096). This avoids CORS issues since the browser
+# talks to our sidecar, not directly to the OpenCode server.
+
+_OPENCODE_URL = "http://127.0.0.1:4096"
+_opencode_pw = os.environ.get("OPENCODE_SERVER_PASSWORD", "")
+
+# ── Nara → OmniRoute fallback ──────────────────────────────────────────────
+# When the Nara Router (nararoute/*) is down/slow, automatically shift the
+# whole session to OmniRoute Local AI using the user's chosen fallback model.
+NARA_PROVIDER = "nararoute"
+OMNIROUTE_FALLBACK_MODEL = "omniroute/auto/best-coding-fast"
+
+# session_id -> model key to force (set after a Nara failure; persists until
+# the session is deleted so every later message in that session uses OmniRoute).
+_session_model_override: Dict[str, str] = {}
+
+
+def _is_nara_model(model: str) -> bool:
+    """True if the requested model routes through the Nara Router."""
+    return bool(model) and model.split("/", 1)[0] == NARA_PROVIDER
+
+
+def _effective_model(session_id: str, requested: str) -> str:
+    """Return the model to actually use for a session (override wins)."""
+    if session_id in _session_model_override:
+        return _session_model_override[session_id]
+    return requested
+
+
+def _opencode_auth():
+    """Return basic auth header value if password is set."""
+    if _opencode_pw:
+        import base64
+        credentials = f"opencode:{_opencode_pw}"
+        return {"Authorization": f"Basic {base64.b64encode(credentials.encode()).decode()}"}
+    return {}
+
+
+@app.get("/api/opencode/health")
+async def opencode_health():
+    """Check if the OpenCode server is running."""
+    try:
+        headers = _opencode_auth()
+        async with httpx.AsyncClient(timeout=5) as client:
+            resp = await client.get(f"{_OPENCODE_URL}/global/health", headers=headers)
+            return resp.json()
+    except Exception as e:
+        return {"healthy": False, "error": str(e)}
+
+
+@app.get("/api/opencode/sessions")
+async def opencode_sessions():
+    """List all OpenCode sessions."""
+    try:
+        headers = _opencode_auth()
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.get(f"{_OPENCODE_URL}/session", headers=headers)
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"error": str(e)})
+
+
+@app.post("/api/opencode/session")
+async def opencode_create_session(payload: dict):
+    """Create a new OpenCode session."""
+    try:
+        headers = _opencode_auth()
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(
+                f"{_OPENCODE_URL}/session",
+                headers=headers,
+                json=payload,
+            )
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"error": str(e)})
+
+
+@app.delete("/api/opencode/session/{session_id}")
+async def opencode_delete_session(session_id: str):
+    """Delete an OpenCode session."""
+    _session_model_override.pop(session_id, None)
+    try:
+        headers = _opencode_auth()
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.delete(f"{_OPENCODE_URL}/session/{session_id}", headers=headers)
+            return resp.json()
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"error": str(e)})
+
+
+@app.patch("/api/opencode/session/{session_id}")
+async def opencode_update_session(session_id: str, payload: dict):
+    """Update a session (e.g. rename title)."""
+    try:
+        headers = _opencode_auth()
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.patch(
+                f"{_OPENCODE_URL}/session/{session_id}",
+                headers=headers,
+                json=payload,
+            )
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"error": str(e)})
+
+
+class OpencodeMessagePayload(BaseModel):
+    message: str
+    model: str | None = None
+    agent: str | None = None
+    no_reply: bool = False
+    system: str | None = None
+
+
+@app.post("/api/opencode/session/{session_id}/message")
+async def _post_opencode_message(session_id: str, body: dict, *, timeout: float = 300) -> dict:
+    """POST a message body to the OpenCode server, raising on failure."""
+    headers = _opencode_auth()
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await client.post(
+            f"{_OPENCODE_URL}/session/{session_id}/message",
+            headers=headers,
+            json=body,
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+
+def _build_opencode_body(payload: OpencodeMessagePayload, use_model: str, no_retry: bool) -> dict:
+    """Build the OpenCode message body (OpenCode expects `parts`, not a flat key)."""
+    body: dict = {"parts": [{"type": "text", "text": payload.message}]}
+    if use_model:
+        body["model"] = use_model
+    if payload.agent:
+        body["agent"] = payload.agent
+    if payload.system:
+        body["system"] = payload.system
+    body["no_retry"] = no_retry
+    return body
+
+
+async def _send_with_nara_fallback(session_id: str, payload: OpencodeMessagePayload, *, no_retry: bool, timeout: float = 300) -> dict:
+    """Send a message, automatically shifting to OmniRoute Local AI when the
+    Nara Router is down/slow.
+
+    - If the session already fell back, it keeps using the OmniRoute model.
+    - If a Nara request fails (router down / auth / 5xx / timeout), the whole
+      session is switched to OMNIROUTE_FALLBACK_MODEL (recorded), and the
+      message is retried once with that model. The user chose "switch whole
+      session" so every later message in the session also uses OmniRoute.
+    """
+    requested = payload.model or ""
+    # Respect an active override (session already on OmniRoute).
+    use_model = _effective_model(session_id, requested)
+    body = _build_opencode_body(payload, use_model, no_retry)
+    try:
+        return await _post_opencode_message(session_id, body, timeout=timeout)
+    except Exception:
+        # Only attempt the Nara → OmniRoute shift when not already shifted and
+        # the session is (or defaults to) a Nara model.
+        overridden = session_id in _session_model_override
+        if overridden or not (not requested or _is_nara_model(requested)):
+            raise
+        _session_model_override[session_id] = OMNIROUTE_FALLBACK_MODEL
+        fallback_body = _build_opencode_body(payload, OMNIROUTE_FALLBACK_MODEL, no_retry)
+        return await _post_opencode_message(session_id, fallback_body, timeout=timeout)
+
+
+@app.post("/api/opencode/session/{session_id}/message")
+async def opencode_send_message(session_id: str, payload: OpencodeMessagePayload):
+    """Send a message to an OpenCode session (blocking — waits for response).
+
+    OpenCode's server API expects a `parts` array (e.g. [{"type":"text","text":...}]),
+    NOT a flat `message` key. Build the correct payload here.
+
+    If the Nara Router is unavailable the session automatically shifts to the
+    OmniRoute Local AI fallback model.
+    """
+    try:
+        return await _send_with_nara_fallback(session_id, payload, no_retry=payload.no_reply)
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"error": str(e)})
+
+
+@app.post("/api/opencode/session/{session_id}/message_async")
+async def opencode_send_message_async(session_id: str, payload: OpencodeMessagePayload):
+    """Send a message to an OpenCode session (non-blocking).
+
+    Also applies the Nara → OmniRoute Local AI fallback on failure so the
+    session keeps working even if the Nara Router is down.
+    """
+    try:
+        await _send_with_nara_fallback(session_id, payload, no_retry=True, timeout=10)
+        return {"ok": True}
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"error": str(e)})
+
+
+@app.post("/api/opencode/session/{session_id}/abort")
+async def opencode_abort(session_id: str):
+    """Abort a running OpenCode session."""
+    try:
+        headers = _opencode_auth()
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(f"{_OPENCODE_URL}/session/{session_id}/abort", headers=headers)
+            return resp.json()
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"error": str(e)})
+
+
+@app.get("/api/opencode/agents")
+async def opencode_agents():
+    """List available OpenCode agents."""
+    try:
+        headers = _opencode_auth()
+        async with httpx.AsyncClient(timeout=5) as client:
+            resp = await client.get(f"{_OPENCODE_URL}/agent", headers=headers)
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as e:
+        return []
+
+
+@app.get("/api/opencode/sessions/status")
+async def opencode_session_status():
+    """Get status of all sessions."""
+    try:
+        headers = _opencode_auth()
+        async with httpx.AsyncClient(timeout=5) as client:
+            resp = await client.get(f"{_OPENCODE_URL}/session/status", headers=headers)
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as e:
+        return {}
+
+
+@app.get("/api/opencode/sessions/{session_id}/messages")
+async def opencode_list_messages(session_id: str, limit: int = 50):
+    """List messages in a session."""
+    try:
+        headers = _opencode_auth()
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.get(
+                f"{_OPENCODE_URL}/session/{session_id}/message",
+                headers=headers,
+                params={"limit": limit},
+            )
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"error": str(e)})
+
+
+@app.get("/api/opencode/sessions/{session_id}/todo")
+async def opencode_get_todo(session_id: str):
+    """Get todo list for a session."""
+    try:
+        headers = _opencode_auth()
+        async with httpx.AsyncClient(timeout=5) as client:
+            resp = await client.get(f"{_OPENCODE_URL}/session/{session_id}/todo", headers=headers)
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as e:
+        return []
+
+
+@app.get("/api/opencode/sessions/{session_id}/diff")
+async def opencode_get_diff(session_id: str, message_id: str | None = None):
+    """Get file diffs for a session."""
+    try:
+        headers = _opencode_auth()
+        params = {}
+        if message_id:
+            params["messageID"] = message_id
+        async with httpx.AsyncClient(timeout=5) as client:
+            resp = await client.get(
+                f"{_OPENCODE_URL}/session/{session_id}/diff",
+                headers=headers,
+                params=params,
+            )
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as e:
+        return []
+
+
+@app.get("/api/opencode/events")
+async def opencode_events():
+    """SSE endpoint — proxies the OpenCode event stream."""
+    from fastapi.responses import StreamingResponse
+
+    async def stream():
+        headers = _opencode_auth()
+        try:
+            async with httpx.AsyncClient(timeout=None) as client:
+                async with client.stream(
+                    "GET", f"{_OPENCODE_URL}/event", headers=headers
+                ) as resp:
+                    resp.raise_for_status()
+                    async for line in resp.aiter_lines():
+                        if line.startswith("data:"):
+                            yield line + "\n"
+                        elif line.strip():
+                            yield f"data: {line}\n\n"
+        except Exception:
+            pass
+
+    return StreamingResponse(stream(), media_type="text/event-stream")
+
+# ── UI Inspector
+@app.get("/{path:path}", include_in_schema=False)
+async def root(path: str):
+    # Skip API routes — let them be handled by their specific handlers
+    if path.startswith("api/"):
+        return {"message": "tto-web backend running", "docs": "/docs"}
+    candidate = (frontend_dir / path).resolve()
+    if path and candidate.is_file() and candidate.is_relative_to(frontend_dir):
+        return FileResponse(candidate)
+    index = frontend_dir / "index.html"
+    if index.exists():
+        return FileResponse(index)
+    return {"message": "tto-web backend running", "docs": "/docs"}

@@ -9,12 +9,13 @@ mod relay;
 mod sidecar;
 mod terminal;
 mod workspace;
+mod django;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{Emitter, Manager, WindowEvent, WebviewWindow, webview::PageLoadPayload};
 
 /// Resolve the user's home directory across platforms.
 ///
@@ -62,11 +63,25 @@ pub fn run() {
         // which already listens for the `tauri://drag-drop` event and routes
         // them into the focused terminal / command line.
         .on_window_event(|window, event| {
+            eprintln!("[TTO DRAG] WindowEvent: {:?}", event);
             if let WindowEvent::DragDrop(dnd) = event {
+                eprintln!("[TTO DRAG] DragDropEvent received: {:?}", dnd);
                 use tauri::DragDropEvent;
                 match dnd {
-                    DragDropEvent::Drop { paths, .. } => {
-                        let _ = window.emit("tauri://drag-drop", serde_json::json!({ "paths": paths }));
+                    DragDropEvent::Drop { paths, position: _ } => {
+                        eprintln!("[TTO DRAG] Drop paths: {:?}", paths);
+                        let payload = serde_json::json!({ "paths": paths });
+                        eprintln!("[TTO DRAG] Emitting payload: {}", payload);
+                        let _ = window.emit("tto://drag-drop", payload);
+                    }
+                    DragDropEvent::Enter { paths, position: _ } => {
+                        eprintln!("[TTO DRAG] Enter paths: {:?}", paths);
+                    }
+                    DragDropEvent::Over { position: _ } => {
+                        eprintln!("[TTO DRAG] Over");
+                    }
+                    DragDropEvent::Leave => {
+                        eprintln!("[TTO DRAG] Leave");
                     }
                     _ => {}
                 }
@@ -82,12 +97,16 @@ pub fn run() {
             // Sidecar command relay: lets the Python backend forward task
             // commands for Rust PTY sessions (it cannot inject into them).
             relay::spawn(app.handle().clone(), manager.clone());
-            // Set the window title-bar icon to match the app icon.
+// Set the window title-bar icon to match the app icon.
             if let Some(window) = app.get_webview_window("main") {
                 let icon_bytes = include_bytes!("../icons/icon.png");
                 if let Ok(icon) = tauri::image::Image::from_bytes(icon_bytes) {
                     let _ = window.set_icon(icon);
                 }
+                // Debug: listen for webview-level DragDrop events (separate from window events)
+                let _ = window.on_webview_event(|event| {
+                    eprintln!("[TTO DRAG] WebviewEvent: {:?}", event);
+                });
             }
             app.manage(Arc::new(AppState {
                 manager: manager.clone(),
@@ -113,6 +132,7 @@ pub fn run() {
             ipc::terminal_create,
             ipc::terminal_attach,
             ipc::terminal_detach,
+            ipc::terminal_get_scrollback,
             ipc::terminal_subscribe,
             ipc::terminal_unsubscribe,
             ipc::terminal_write,
@@ -136,6 +156,12 @@ pub fn run() {
             ipc::get_home_dir,
             ipc::get_launch_cwd,
             ipc::ego_lite_status,
+            ipc::django_extract_zip,
+            ipc::django_analyze,
+            ipc::django_fix,
+            ipc::django_run_checks,
+            ipc::django_package,
+            ipc::django_cleanup_old_projects,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tto")

@@ -167,18 +167,34 @@ impl TerminalManager {
 
     pub fn write(&self, id: &str, data: &[u8]) -> Result<(), String> {
         let sessions = self.sessions.lock();
-        let session = sessions.get(id).ok_or_else(|| format!("no session {id}"))?;
-        session.write(data)
+        if let Some(session) = sessions.get(id) {
+            return session.write(data);
+        }
+        for session in sessions.values() {
+            let meta = session.meta.lock();
+            if meta.id == id || meta.tty == id || (!id.is_empty() && meta.tty.contains(id)) {
+                return session.write(data);
+            }
+        }
+        Err(format!("no session {id}"))
     }
 
     pub fn send_command(&self, id: &str, command: &str) -> Result<(), String> {
         let sessions = self.sessions.lock();
-        let session = sessions.get(id).ok_or_else(|| format!("no session {id}"))?;
+        let session = sessions.get(id).cloned().or_else(|| {
+            sessions.values().find(|s| {
+                let meta = s.meta.lock();
+                meta.id == id || meta.tty == id || (!id.is_empty() && meta.tty.contains(id))
+            }).cloned()
+        }).ok_or_else(|| format!("no session {id}"))?;
+        eprintln!("[MANAGER] send_command id={} cmd={:?}", id, command);
         let agent = detect_agent(command);
         if !agent.is_empty() {
             session.meta.lock().agent = agent;
         }
-        session.send_command(command)
+        let r = session.send_command(command);
+        eprintln!("[MANAGER] send_command id={} -> {:?}", id, r.as_ref().err());
+        r
     }
 
     /// Look up a session by its slave tty (e.g. "ttys004") and inject a
@@ -315,6 +331,7 @@ impl TerminalManager {
 
         // Swap PTY + queue; keep id + channels (detach/re-attach handled by UI).
         recovery::detach(session);
+        session.reset_scrollback();
         *session.pty.lock() = handle;
         *session.rx.lock() = Some(rx);
 
@@ -336,6 +353,15 @@ impl TerminalManager {
 
     pub fn get_meta(&self, id: &str) -> Option<SessionMeta> {
         self.sessions.lock().get(id).map(|s| s.meta())
+    }
+
+    /// Return the full persistent scrollback for a session (FIX: full-history
+    /// replay). The frontend calls this after (re)creating a renderer so the
+    /// terminal shows the ENTIRE output history, not just the newest chunks.
+    pub fn get_scrollback(&self, id: &str) -> Result<Vec<u8>, String> {
+        let sessions = self.sessions.lock();
+        let session = sessions.get(id).ok_or_else(|| format!("no session {id}"))?;
+        Ok(session.scrollback_copy())
     }
 
     pub fn set_title(&self, id: &str, title: &str) {
@@ -457,9 +483,10 @@ impl TerminalManager {
         let Some(session) = sessions.get(id) else {
             return (0, false);
         };
-        // No listener at all (no primary renderer, no mirror subscribers) →
-        // do NOT consume the queue; leave chunks for the next attach
-        // (spec §28 reattach semantics).
+        // Original reattach semantics (spec §28): do NOT consume the queue unless
+        // a renderer (primary channel or mirror subscriber) is listening. Output
+        // accumulates in the bounded queue and is transparently replayed to a
+        // renderer when it attaches — no destructive watchdog remount loop.
         let has_primary = session.channel.lock().is_some();
         let has_subscribers = !session.subscribers.lock().is_empty();
         if !has_primary && !has_subscribers {
@@ -478,6 +505,10 @@ impl TerminalManager {
             session
                 .dropped
                 .fetch_add(chunk.dropped, std::sync::atomic::Ordering::Relaxed);
+            // Keep the persistent scrollback updated for the read-only
+            // get_scrollback diagnostic; it does NOT change when the queue is
+            // consumed (reattach replay still works as before).
+            session.append_scrollback(&chunk.data);
             if chunk.eof {
                 exited = true;
                 let _ = session.pty.lock().child.try_wait();

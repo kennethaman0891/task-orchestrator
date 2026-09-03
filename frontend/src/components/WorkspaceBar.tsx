@@ -3,7 +3,7 @@ import type { Workspace, TemplateKey, GridMode } from '../workspace';
 import { TEMPLATES, THEMES, GRID_MODES, templateLabel } from '../workspace';
 import { modifierLabel } from '../lib/format';
 
-export type View = 'workspace' | 'grid' | 'kanban' | 'cards' | 'memory' | 'ceo' | 'planner' | 'wizard' | 'ide';
+export type View = 'workspace' | 'grid' | 'kanban' | 'cards' | 'memory' | 'ceo' | 'planner' | 'wizard' | 'ide' | 'django-reviewer' | 'agent';
 
 interface Props {
   workspaces: Workspace[];
@@ -184,6 +184,12 @@ export function WorkspaceBar({
               <path d="M14 3v14"/>
               <path d="M18 3v14"/>
             </svg>
+          </button>
+          <button className={`ws-btn ${view === 'django-reviewer' ? 'active' : ''}`} onClick={() => onView('django-reviewer')} title="Django Project Reviewer">
+            ✦
+          </button>
+          <button className={`ws-btn ${view === 'agent' ? 'active' : ''}`} onClick={() => onView('agent')} title="Agent Workspace (OpenCode)">
+            🤖
           </button>
         </div>
       </div>

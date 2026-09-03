@@ -3,17 +3,24 @@ import { createPortal } from 'react-dom';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
-import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
 import { TerminalManager } from './TerminalManager';
 import { isTauri } from './channels';
 
 /** Cross-platform monospace font stack. */
-const MONO_FONT = '"SF Mono", Menlo, Monaco, "Cascadia Mono", Consolas, "Liberation Mono", monospace';
+const MONO_FONT = '"SF Mono", Menlo, Monaco, "Fira Code", "Cascadia Mono", Consolas, "Liberation Mono", monospace';
 
-/** Default terminal font size (px). Configurable via SettingsModal. */
+/** Default terminal font size (px). Configurable via SettingsModal.
+ *  Kept at a SMALL 11px on purpose: full-screen CLIs (opencode, vim, htop)
+ *  must fit many columns/rows inside the workspace cards (esp. compact mode).
+ *  Raising this shrinks the usable grid and makes TUIs wrap/overflow/clip. */
 const DEFAULT_TERMINAL_FONT = 11;
 const TERMINAL_FONT_KEY = 'terminalFontSize';
+
+/** Scrollback limit. Set very high to ensure NO terminal history is ever lost.
+ *  The Rust side maintains a 64 MB persistent scrollback for reattach replay,
+ *  but the frontend xterm.js buffer is what the user scrolls through. */
+const SCROLLBACK_LIMIT = 100000;
 
 /** Read the user's chosen terminal font size (persisted), clamped 8–20. */
 function readTerminalFontSize(): number {
@@ -70,10 +77,6 @@ export function TerminalPane({
   onTuiChangeRef.current = onTuiChange;
   const onLinkClickRef = useRef(onLinkClick);
   onLinkClickRef.current = onLinkClick;
-  // paneId is allowed to change WITHOUT remounting the xterm (it can differ per
-  // view: `p-<ws>-<i>` in the grid vs `workspace-<sid>` in the split view). The
-  // xterm instance is keyed by sessionId only; paneId is read fresh whenever a
-  // TUI transition fires, so auto-expand still routes to the right grid pane.
   const paneIdRef = useRef(paneId);
   paneIdRef.current = paneId;
 
@@ -84,7 +87,6 @@ export function TerminalPane({
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    // Accept both OS file drags and sidebar file-path drags
     const dt = e.dataTransfer;
     if (dt) dt.dropEffect = 'copy';
     setDragOver(true);
@@ -100,14 +102,12 @@ export function TerminalPane({
     e.stopPropagation();
     setDragOver(false);
     const dt = e.dataTransfer;
-    // 1) OS file drag
     const files = Array.from(dt.files);
     const filePaths = files.map((f: any) => f.path || f.name).filter(Boolean);
     if (filePaths.length > 0 && onDrop) {
       onDrop(filePaths as string[]);
       return;
     }
-    // 2) Sidebar drag: file path in text data
     const textPath = dt.getData('text/plain') || dt.getData('application/x-tto-file');
     if (textPath && onDrop) {
       onDrop([textPath]);
@@ -115,8 +115,6 @@ export function TerminalPane({
   }, [onDrop]);
 
   // Native DOM drag-and-drop listeners on the host element.
-  // xterm.js renders a canvas that can intercept React synthetic events;
-  // native listeners on the actual DOM node guarantee we catch every drop.
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -137,14 +135,12 @@ export function TerminalPane({
       setDragOver(false);
       const dt = e.dataTransfer;
       if (!dt) return;
-      // 1) OS file drag: files are in dataTransfer.files
       const files = Array.from(dt.files);
       const filePaths = files.map((f: any) => f.path || f.name).filter(Boolean);
       if (filePaths.length > 0 && onDropRef.current) {
         onDropRef.current(filePaths as string[]);
         return;
       }
-      // 2) Sidebar drag: file path is in text/plain data
       const textPath = dt.getData('text/plain') || dt.getData('application/x-tto-file');
       if (textPath && onDropRef.current) {
         onDropRef.current([textPath]);
@@ -155,8 +151,6 @@ export function TerminalPane({
     host.addEventListener('dragleave', onDragLeave, { capture: true });
     host.addEventListener('drop', onDropNative, { capture: true });
 
-    // Fallback: also listen on the host's parent for events that xterm's
-    // canvas might forward to a different target.
     const parent = host.parentElement;
     if (parent && parent !== host) {
       parent.addEventListener('dragover', onDragOver, { capture: true });
@@ -208,25 +202,17 @@ export function TerminalPane({
     const term = new Terminal({
       cursorBlink: true,
       fontFamily: MONO_FONT,
-      // Terminal font size is user-configurable (see SettingsModal) and
-      // persisted in localStorage, defaulting to a comfortably SMALL 11px so
-      // full-screen CLIs (opencode, vim, htop…) fit many columns/rows in the
-      // workspace cards instead of rendering huge/clipped. The code editor
-      // uses a separate 'editorFontSize' setting.
       fontSize: readTerminalFontSize(),
       lineHeight: 1.25,
-      // Large scrollback so ALL terminal history persists when scrolling —
-      // matches native terminal behavior. Users expect to scroll back through
-      // entire sessions without content disappearing.
-      scrollback: 100000,
+      // FIX: Use a realistic scrollback limit (50k lines ≈ 4 MB). xterm.js 6
+      // silently caps absurdly large values (1e9) which can cause unpredictable
+      // truncation or memory allocation failures. 50,000 lines is far beyond
+      // any real session's output and matches native terminal behavior.
+      scrollback: SCROLLBACK_LIMIT,
       allowProposedApi: true,
-      // customGlyphs draws pixel-perfect box-drawing characters (╔═╗║╚╝ etc.)
-      // instead of relying on the font. This only works with WebGL/Canvas
-      // renderers — the DOM renderer renders everything via font glyphs.
-      customGlyphs: true,
+      customGlyphs: false,
       // When a TUI clears the screen (ED2), push erased content to scrollback
-      // instead of destroying it. This preserves OpenCode/vim/htop output
-      // when the user scrolls up — critical for "native terminal" feel.
+      // instead of destroying it. Preserves OpenCode/vim/htop output history.
       scrollOnEraseInDisplay: true,
       theme: {
         background: '#000000',
@@ -247,111 +233,37 @@ export function TerminalPane({
     term.open(host);
     (host as unknown as { _tto?: unknown })._tto = { term, search };
 
-    // Enable WebGL renderer for pixel-perfect box-drawing characters.
-    // The WebGL renderer draws custom pixel-perfect glyphs for box-drawing
-    // characters (╔═╗║╚╝) instead of relying on font glyphs, which often
-    // render as fragmented blocks at small sizes.
-    // Falls back gracefully: tries WebGL first, then continues with DOM.
-    const activateWebgl = () => {
-      try {
-        const webgl = new WebglAddon();
-        webgl.onContextLoss(() => {
-          webgl.dispose();
-          host.classList.remove('webgl-active');
-        });
-        term.loadAddon(webgl);
-        host.classList.add('webgl-active');
-        console.log('[tto] WebGL renderer active — custom box-drawing glyphs enabled');
-      } catch (e) {
-        console.warn('[tto] WebGL unavailable, using DOM renderer:', e);
-      }
-    };
-    // Delay WebGL activation slightly to ensure the terminal is fully
-    // rendered and the GPU context is available.
-    window.setTimeout(activateWebgl, 50);
+    // Ensure the viewport is scrollable after creation. xterm.js v6 may set
+    // overflow:hidden on .xterm-viewport which blocks scrolling through
+    // terminal history. Force it to the correct state.
+    const viewport = host.querySelector('.xterm-viewport') as HTMLElement | null;
+    if (viewport) viewport.style.removeProperty('overflow');
+
+    // FIX: Use the DOM renderer instead of WebGL.
+    // The WebGL canvas rasterizer garbles box-drawing and block characters
+    // (▄ ▀ █ ╔═╗║╚╝) at small font sizes (≤12px). The cell-grid alignment
+    // in the WebGL texture atlas doesn't match the actual font metrics,
+    // producing fragmented/overlapping tiles — exactly what was breaking the
+    // OpenCode banner and TUI status bars. The DOM renderer renders every
+    // codepoint cleanly using CSS font metrics and is fast enough for
+    // workspace-card-sized terminals (50–100 visible rows).
 
     let tuiActive = false;
-    // Measure the current container and re-size xterm to EXACTLY fit it.
-    //
-    // We deliberately compute cols/rows ourselves using xterm's measured cell
-    // size (via the internal render service) instead of trusting FitAddon:
-    // xterm 6.0's FitAddon subtracts a phantom 14px "scrollbar" width whenever
-    // scrollback>0, but xterm 6 renders an *overlay* scrollbar that consumes no
-    // layout width — so every fit loses 1-2 columns and full-screen CLIs (which
-    // draw edge-to-edge) end up ~97% wide / right-clipped → "compressed".
-    // During TUI the viewport scrollbar is hidden by CSS anyway, so we use 100%
-    // of the width. This makes ALL TUIs (opencode, vim, htop, codex, tmux…)
-    // fill the card exactly.
-    const getCellSize = (): { w: number; h: number } | null => {
-      try {
-        const core = (term as any)._core;
-        const dims = core?._renderService?.dimensions?.css;
-        if (dims && dims.cell.width > 0 && dims.cell.height > 0) {
-          return { w: dims.cell.width, h: dims.cell.height };
-        }
-      } catch { /* noop */ }
-      try {
-        const core = (term as any)._core;
-        const css = core?._charSizeService;
-        if (css && css.width > 0 && css.height > 0) {
-          // _charSizeService.height is the RAW character height (ascent+descent)
-          // WITHOUT the lineHeight multiplier. xterm's RenderService multiplies
-          // this by lineHeight to get the actual DOM row height stored in
-          // dimensions.css.cell.height. We must do the same here so fitTerm()
-          // computes the correct row count instead of over-estimating and
-          // clipping the bottom rows (the "compressed lines" bug).
-          const lineHeight = term.options.lineHeight || 1;
-          return { w: css.width, h: css.height * lineHeight };
-        }
-      } catch { /* noop */ }
-      // Final fallback: measure directly from the rendered DOM. This catches
-      // edge cases where xterm's internal services report stale/zero values
-      // (e.g. immediately after WebGL addon activation or DPR change).
-      try {
-        const rowsEl = host.querySelector('.xterm-rows');
-        const firstRow = rowsEl?.firstElementChild as HTMLElement;
-        const firstCell = firstRow?.firstElementChild as HTMLElement;
-        if (firstCell && firstCell.getBoundingClientRect().width > 0) {
-          return { w: firstCell.getBoundingClientRect().width, h: firstRow?.getBoundingClientRect().height || 0 };
-        }
-      } catch { /* noop */ }
-      return null;
-    };
 
+    /** Fit xterm to the container using FitAddon. */
     const fitTerm = (_force = false): boolean => {
       const w = host.clientWidth;
       const h = host.clientHeight;
-      // Skip only genuinely-tiny transient states but remember we skipped, so
-      // the watcher retries until a fit actually lands (never silently drop).
       if (w < 20 || h < 20) return false;
-      const cell = getCellSize();
-      if (!cell) return false; // not rendered yet → watcher retries
-      // In TUI the CSS hides the viewport scrollbar, so 100% width is usable.
-      const usableW = w; // no phantom scrollbar deduction
-      // Round columns AND rows to the NEAREST whole cell instead of flooring:
-      // flooring wastes up to a full cell of height (e.g. 232px / 14px = 16.57
-      // -> 16 rows = 224px — an 8px black band at the bottom that full-screen
-      // CLIs expose as "compressed"). Rounding fills the card; the <=0.5-cell
-      // overhang (<=~7px) is clipped by .term-pane's overflow:hidden, same as
-      // the border-radius edge clipping for columns. TUI status bars remain
-      // fully visible because the overhang clips only the very bottom pixel
-      // fringe of the last row, not an entire logical row.
-      const cols = Math.max(2, Math.round(usableW / cell.w));
-      const rows = Math.max(2, Math.round(h / cell.h));
-      if (cols === term.cols && rows === term.rows) return true; // already correct
-      try { term.resize(cols, rows); } catch { return false; }
-      if (term.rows > 0) {
-        try { term.refresh(0, term.rows - 1); } catch { /* noop */ }
-      }
+      try {
+        fit.fit();
+      } catch { return false; }
       return true;
     };
 
-    // Persistent watcher: keep re-fitting (debounced on size change) for the
-    // terminal's whole life. Unlike the old fitTimer it never early-clears at a
-    // tiny 21×3 or after 2s — it only stops acting once the buffer matches the
-    // container, so a slow-to-render or mid-expand terminal still converges.
-    // The size cache is only stamped when a fit actually LANDED, so a transient
-    // failure (null cell measurement) always retries on the next tick.
+    // Persistent watcher: re-fit when container size changes.
+    // Throttled to 500ms — fast enough for layout transitions, slow enough
+    // to avoid resize storms during CSS grid reflows.
     let lastFitW = -1;
     let lastFitH = -1;
     const fitWatcher = window.setInterval(() => {
@@ -364,7 +276,7 @@ export function TerminalPane({
           lastFitH = h;
         }
       }
-    }, 250);
+    }, 500);
 
     TerminalManager.register({
       sessionId,
@@ -381,6 +293,11 @@ export function TerminalPane({
     // Input → PTY (bypasses React).
     const dataDispose = term.onData((d) => TerminalManager.write(sessionId, d));
 
+    // Persist scroll position per session for view-switch restoration.
+    const scrollDispose = term.onScroll(() => {
+      try { sessionStorage.setItem(`tto-scroll-${sessionId}`, String(term.buffer.active.viewportY)); } catch { /* noop */ }
+    });
+
     // ── Terminal link detection ──────────────────────────────────────────
     const scanForLinks = (text: string) => {
       if (!onLinkClickRef.current || !text) return;
@@ -396,14 +313,13 @@ export function TerminalPane({
         }
       }
     };
-    // Wrap term.write to intercept text before it hits xterm.
     const origWrite = term.write.bind(term);
     term.write = ((text: string, callback?: () => void) => {
       scanForLinks(text);
       origWrite(text, callback);
     }) as typeof term.write;
 
-    // Resize → debounced → PTY.
+    // Resize → PTY.
     let resizeTimeout: number | undefined;
     const pushSize = () => {
       if (term.cols > 2 && term.rows > 2) {
@@ -412,7 +328,11 @@ export function TerminalPane({
     };
     const resizeDispose = term.onResize(() => {
       clearTimeout(resizeTimeout);
-      resizeTimeout = window.setTimeout(pushSize, 120);
+      if (tuiActive) {
+        pushSize();
+      } else {
+        resizeTimeout = window.setTimeout(pushSize, 120);
+      }
     });
 
     // Title (OSC 0/2) → Rust metadata.
@@ -420,44 +340,47 @@ export function TerminalPane({
       if (title) TerminalManager.setTitle(sessionId, title);
     });
 
-    // Expose fitTerm/pushSize to the visibility-change effect via refs
+    // Expose fitTerm/pushSize to the visibility-change effect via refs.
     fitRef.current = fitTerm;
     pushSizeRef.current = pushSize;
 
+    // Debounced fit scheduler for ResizeObserver / window resize.
+    // Uses rAF + 16ms debounce to batch rapid layout changes into a single fit.
     let fitFrame = 0;
-    const scheduleFit = () => {
+    let fitDebounce: number | undefined;
+    const scheduleFit = (force = false) => {
       if (fitFrame) return;
       fitFrame = window.requestAnimationFrame(() => {
         fitFrame = 0;
-        try { fitTerm(); } catch { /* noop */ }
-        pushSize();
-        // Clear the watcher's cache so the next interval re-measures too.
-        lastFitW = -1;
-        lastFitH = -1;
+        clearTimeout(fitDebounce);
+        fitDebounce = window.setTimeout(() => {
+          try { fitTerm(force); } catch { /* noop */ }
+          pushSize();
+        }, 16);
       });
     };
+
+    // Debounced ResizeObserver: batches rapid layout changes.
+    let roDebounce: number | undefined;
     const refit = () => {
-      const w = host.clientWidth;
-      const h = host.clientHeight;
-      // Only cache when the size is genuinely usable (>=20px); a transient
-      // collapse (grid reflow, expand transition) must NOT poison the "done"
-      // cache or the fit is skipped forever.
-      if (w !== lastSizeRef.current.w || h !== lastSizeRef.current.h) {
-        lastSizeRef.current = { w, h };
-        if (w >= 20 && h >= 20) scheduleFit();
-      }
+      clearTimeout(roDebounce);
+      roDebounce = window.setTimeout(() => {
+        const w = host.clientWidth;
+        const h = host.clientHeight;
+        if (w !== lastSizeRef.current.w || h !== lastSizeRef.current.h) {
+          lastSizeRef.current = { w, h };
+          if (w >= 20 && h >= 20) scheduleFit();
+        }
+      }, 30);
     };
     const ro = new ResizeObserver(refit);
     ro.observe(host);
     window.addEventListener('resize', refit);
 
-    // Explicit initial-fit delay: the ResizeObserver may fire BEFORE the CSS
-    // grid has finalized pane sizes (especially on first paint or after a
-    // view switch). Wait 150ms then force a fit so the terminal always
-    // converges to the actual card dimensions, preventing the "compressed /
-    // wrapped banner" bug where the PTY stays at the default size while the
-    // visual card is already laid out.
-    const initialFitTimer = window.setTimeout(() => {
+    // Initial fit: retry until a fit lands, but at a slower cadence (100ms)
+    // to avoid resize storms. Cap at 1.5s.
+    let initialFitTimer = 0;
+    const tryInitialFit = () => {
       try {
         const w = host.clientWidth;
         const h = host.clientHeight;
@@ -465,11 +388,25 @@ export function TerminalPane({
           lastSizeRef.current = { w: -1, h: -1 };
           lastFitW = -1;
           lastFitH = -1;
-          scheduleFit();
+          const landed = fitTerm(true);
+          if (landed) {
+            pushSize();
+            return;
+          }
         }
       } catch { /* noop */ }
-    }, 150);
+      initialFitTimer = window.setTimeout(tryInitialFit, 100);
+    };
+    initialFitTimer = window.setTimeout(tryInitialFit, 100);
+    const initialFitCap = window.setTimeout(() => {
+      window.clearTimeout(initialFitTimer);
+    }, 1500);
 
+    // DPR change handler: schedule a fit but do NOT clear the texture atlas.
+    // clearTextureAtlas wipes the entire GPU render cache, forcing xterm to
+    // rebuild every glyph from scratch — this causes content to flash
+    // "submerged"/blank during the rebuild. Let xterm handle the DPR change
+    // internally through its normal resize/refresh cycle.
     let dprQuery: MediaQueryList | undefined;
     const watchDpr = () => {
       dprQuery?.removeEventListener('change', onDprChange);
@@ -477,9 +414,8 @@ export function TerminalPane({
       dprQuery.addEventListener('change', onDprChange);
     };
     const onDprChange = () => {
-      try { term.clearTextureAtlas(); } catch { /* noop */ }
+      scheduleFit(true);
       watchDpr();
-      scheduleFit();
     };
     watchDpr();
 
@@ -487,32 +423,58 @@ export function TerminalPane({
     TerminalManager.setFocus(sessionId, focused);
 
     const TUI_CLASS = 'tui-active';
+
+    /** Refit when a TUI starts or exits. One forced fit + PTY push is all we
+     *  need — the persistent fitWatcher handles any remaining settling. The old
+     *  convergence loop (12x fitTerm at 80ms) caused a resize storm: each
+     *  resize reflowed the buffer, each refresh rebuilt the texture atlas, and
+     *  the rapid succession caused xterm.js to lose track of which lines were
+     *  in the viewport vs. scrollback — the root cause of "content submerged". */
+    const refitOnTuiChange = () => {
+      // Fix: When a TUI exits, xterm.js may leave an inline
+      // overflow:hidden on .xterm-viewport (set while in alternate screen).
+      // This locks the viewport and prevents scrolling through history.
+      // Force-reset it so the user can scroll their full terminal history.
+      const viewport = host.querySelector('.xterm-viewport') as HTMLElement | null;
+      if (viewport) {
+        viewport.style.removeProperty('overflow');
+      }
+      lastFitW = -1;
+      lastFitH = -1;
+      lastSizeRef.current = { w: -1, h: -1 };
+      try { fitTerm(true); } catch { /* noop */ }
+      pushSize();
+      try {
+        const core = (term as any)._core;
+        core?._charSizeService?.measure();
+      } catch { /* noop */ }
+    };
+
+    // MutationObserver: fires IMMEDIATELY when the TUI class is toggled.
+    let tuiObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined') {
+      tuiObserver = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (m.type === 'attributes' && m.attributeName === 'class') {
+            const hasTui = host.classList.contains(TUI_CLASS);
+            if (hasTui !== tuiActive) {
+              tuiActive = hasTui;
+              refitOnTuiChange();
+            }
+          }
+        }
+      });
+      tuiObserver.observe(host, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    // Fallback poll for TUI detection.
     const pollTui = window.setInterval(() => {
       try {
         const active = term.buffer.active.type === 'alternate';
         if (active !== tuiActive) {
           tuiActive = active;
           host.classList.toggle(TUI_CLASS, active);
-          // Refit whenever a TUI starts OR exits. On start (e.g. opencode
-          // launching) the pane may be mid auto-expand, so schedule retries
-          // until the buffer matches the (new) container — this is what makes
-          // the CLI actually fill the card instead of staying compressed.
-          window.setTimeout(() => {
-            try { fitTerm(); } catch { /* noop */ }
-            pushSize();
-            lastFitW = -1;
-            lastFitH = -1;
-            lastSizeRef.current = { w: -1, h: -1 };
-            // Keep converging while the buffer is stale (retry a few times).
-            let k = 0;
-            const settle = window.setInterval(() => {
-              k += 1;
-              if (k > 12) { window.clearInterval(settle); return; }
-              try { fitTerm(); } catch { /* noop */ }
-              pushSize();
-            }, 100);
-            window.setTimeout(() => window.clearInterval(settle), 1500);
-          }, active ? 30 : 50);
+          refitOnTuiChange();
         }
       } catch { /* disposed */ }
     }, 300);
@@ -521,16 +483,20 @@ export function TerminalPane({
       window.clearInterval(fitWatcher);
       window.clearInterval(pollTui);
       clearTimeout(initialFitTimer);
+      clearTimeout(roDebounce);
+      clearTimeout(fitDebounce);
       host.classList.remove(TUI_CLASS);
-      host.classList.remove('webgl-active');
       fitRef.current = null;
       pushSizeRef.current = null;
       clearTimeout(resizeTimeout);
+      window.clearTimeout(initialFitCap);
       if (fitFrame) window.cancelAnimationFrame(fitFrame);
+      tuiObserver?.disconnect();
       ro.disconnect();
       window.removeEventListener('resize', refit);
       dprQuery?.removeEventListener('change', onDprChange);
       dataDispose.dispose();
+      scrollDispose.dispose();
       resizeDispose.dispose();
       titleDispose.dispose();
       TerminalManager.detach(sessionId).catch(() => {});
@@ -547,32 +513,22 @@ export function TerminalPane({
     TerminalManager.setFocus(sessionId, focused);
   }, [sessionId, visible, focused]);
 
-  // Force a refit when the terminal becomes visible after being hidden.
-  // Hidden terminals (parked at left:-99999px) have stale dimensions;
-  // showing them without a refit causes the viewport to be wrong.
-  // We store a ref to the latest fitTerm/pushSize so this effect can call
-  // them without being in the main effect's closure.
+  // Force a refit when the terminal becomes visible after being hidden, or
+  // when the pane is re-anchored (paneId changes). Debounced to prevent
+  // resize cascade when the grid reflows multiple panes simultaneously.
   const fitRef = useRef<((force?: boolean) => void) | null>(null);
   const pushSizeRef = useRef<(() => void) | null>(null);
-  // Tracks the last known host dimensions so the visible-effect refit can
-  // force a re-measure even when the ResizeObserver hasn't fired yet.
   const lastSizeRef = useRef({ w: -1, h: -1 });
 
   useEffect(() => {
     if (!visible || !isTauri()) return;
     const host = hostRef.current;
     if (!host) return;
-    // Use requestAnimationFrame (instead of a fixed setTimeout) so the
-    // refit runs AFTER the browser has completed layout for the new grid
-    // cell sizes. A fixed 80 ms timeout can fire before the CSS grid has
-    // finalized column/row tracks — especially in auto / compact modes
-    // where the pane width changes substantially (e.g. 331 px → 502 px).
-    // Using rAF guarantees we read the LATEST layout dimensions, and we
-    // clear the cache so the persistent fitWatcher also retries.
+
     let rafId = 0;
     const runFit = () => {
       rafId = 0;
-      // Re-measure char size with xterm's internal service
+      // Re-measure char size
       const handle = (host as unknown as { _tto?: { term?: Terminal } })._tto?.term;
       if (handle) {
         try {
@@ -580,20 +536,58 @@ export function TerminalPane({
           core?._charSizeService?.measure();
         } catch { /* noop */ }
       }
-      // Clear the cache so the watcher retries even if dimensions haven't
-      // changed from our perspective (they may have changed while we waited).
-      lastSizeRef.current = { w: -1, h: -1 };
-      // Trigger a forced refit via the stored ref
-      fitRef.current?.(true);
-      pushSizeRef.current?.();
+      // Only force a fit if the container dimensions actually changed.
+      // Do NOT clear the size cache here — clearing it forces a resize even
+      // when dimensions are identical, which reflows the buffer and pushes
+      // all content to scrollback, making it invisible.
+      const w = host.clientWidth;
+      const h = host.clientHeight;
+      const changed = w !== lastSizeRef.current.w || h !== lastSizeRef.current.h;
+      if (changed) {
+        lastSizeRef.current = { w: -1, h: -1 };
+        fitRef.current?.(true);
+        pushSizeRef.current?.();
+      }
+      // Restore scroll position after viewport repaint.
+      if (handle && handle.buffer.active) {
+        try {
+          const saved = sessionStorage.getItem(`tto-scroll-${sessionId}`);
+          if (saved != null) {
+            const pos = parseInt(saved, 10);
+            const maxScroll = handle.buffer.active.baseY + handle.buffer.active.length - handle.rows;
+            // Only restore if the saved position is valid; otherwise scroll to bottom
+            // but only if the user hasn't recently scrolled up (indicated by saved pos > 0)
+            if (pos > 0 && pos <= maxScroll) {
+              handle.scrollToLine(pos);
+            } else if (pos <= 0) {
+              // Saved position is at or above top of buffer — restore it
+              handle.scrollToLine(0);
+            } else {
+              // Saved position is below bottom — scroll to bottom
+              handle.scrollToBottom();
+            }
+          } else {
+            // No saved position — scroll to bottom
+            handle.scrollToBottom();
+          }
+        } catch { /* noop */ }
+      }
     };
-    rafId = window.requestAnimationFrame(runFit);
+    // Use a short delay instead of immediate rAF to debounce rapid paneId
+    // changes during grid reflows (e.g. switching layout modes).
+    const timer = window.setTimeout(runFit, 50);
+    rafId = window.requestAnimationFrame(() => {}); // track for cleanup
     return () => {
+      window.clearTimeout(timer);
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [visible, sessionId]);
+  }, [visible, sessionId, paneId]);
 
-  // TUI wheel gesture handling
+  // TUI wheel gesture handling.
+  // IMPORTANT: Only intercept wheel events when a TUI (alternate screen) is
+  // active. In normal terminal mode, let xterm.js handle scrolling natively
+  // so the user can scroll through their full history. The old code called
+  // preventDefault() before the isTui check, which broke normal scrolling.
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -601,7 +595,7 @@ export function TerminalPane({
     const onWheel = (e: WheelEvent) => {
       const term = (host as unknown as { _tto?: { term?: Terminal } })._tto?.term;
       const isTui = term?.buffer.active.type === 'alternate';
-      if (!isTui) return;
+      if (!isTui) return; // Normal mode: let xterm.js / browser handle scroll
 
       e.preventDefault();
       e.stopPropagation();

@@ -177,7 +177,6 @@ export function CommandPalette({
     <div className="cmd-palette-overlay" ref={containerRef}>
       <div className="cmd-palette">
         <div className="cmd-palette-header">
-          <span className="cmd-palette-icon">⌕</span>
           <input
             ref={inputRef}
             className="cmd-palette-input"

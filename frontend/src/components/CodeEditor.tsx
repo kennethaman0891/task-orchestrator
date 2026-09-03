@@ -37,7 +37,7 @@ export function fileIcon(name: string): string {
   const ext = name.split('.').pop()?.toLowerCase() || '';
   const map: Record<string, string> = {
     ts: '💻', tsx: '💻', js: '💻', jsx: '💻', mjs: '💻', cjs: '💻',
-    py: '🐍', pyi: '🐍',
+    py: '✦', pyi: '✦',
     html: '📄', htm: '📄', vue: '📄', svelte: '📄',
     css: '🎨', scss: '🎨', less: '🎨',
     json: '📋', jsonc: '📋',

@@ -88,7 +88,9 @@ export function FileBrowser({ onOpenFile, onToast = () => {}, initialPath }: Pro
   }, [initialPath]);
 
   // No path configured → show placeholder instead of listing home directory
-  if (!initialPath || !initialPath.trim()) {
+  // Check `path` state (synced via useEffect) rather than `initialPath` prop,
+  // so the placeholder only appears when there's genuinely no path to work with.
+  if (!path || !path.trim()) {
     return (
       <div className="fb-no-path">
         <p>No project folder set</p>
@@ -291,10 +293,35 @@ function FileTree({
     setDragOver(true);
   }, []);
 
+  // Debounced drag leave timer ref — tracks the pending timeout so only the
+  // latest drag-leave call's timer is active (old timeouts are cleared).
+  const dragLeaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Debounced drag leave: only clear the global drag-into-terminal-input flag
+  // after the cursor has been outside for a short delay. This prevents the flag
+  // from being cleared mid-drag when the mouse briefly moves outside (e.g. over
+  // sidebar edges), which would cause files to route to the terminal PTY instead
+  // of the command line for user review.
   const handleDragLeave = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    setDragOver(false);
+    // Clear any pending timer from a previous drag-leave
+    if (dragLeaveTimer.current) {
+      clearTimeout(dragLeaveTimer.current);
+      dragLeaveTimer.current = null;
+    }
+    // Set a new debounced timeout to clear the global flag
+    dragLeaveTimer.current = setTimeout(() => setDragOver(false), 150);
+  }, []);
+
+  // Clean up the debounced timer on component unmount
+  useEffect(() => {
+    return () => {
+      if (dragLeaveTimer.current) {
+        clearTimeout(dragLeaveTimer.current);
+        dragLeaveTimer.current = null;
+      }
+    };
   }, []);
 
   const handleDrop = useCallback(async (e: React.DragEvent) => {
@@ -355,6 +382,18 @@ function FileTree({
             <div
             key={full}
             className="fb-item fb-dir"
+            draggable="true"
+            onDragStart={(e) => {
+              e.dataTransfer.setData('text/plain', full);
+              e.dataTransfer.setData('application/x-tto-file', full);
+              e.dataTransfer.effectAllowed = 'copy';
+              const ghost = document.createElement('div');
+              ghost.textContent = `📁 ${d.name}`;
+              ghost.style.cssText = 'position:fixed;top:-1000px;left:-1000px;padding:4px 10px;background:#1a1d1a;border:1px solid #4a9eff;border-radius:6px;color:#e8e8e8;font:12px monospace;white-space:nowrap;z-index:9999;pointer-events:none;';
+              document.body.appendChild(ghost);
+              e.dataTransfer.setDragImage(ghost, 0, 0);
+              setTimeout(() => ghost.remove(), 0);
+            }}
             onContextMenu={(e) => handleContextMenu(e, d)}
           >
             <span

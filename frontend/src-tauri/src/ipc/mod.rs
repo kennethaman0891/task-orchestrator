@@ -53,6 +53,17 @@ pub async fn terminal_detach(state: State<'_, Arc<AppState>>, id: String) -> Res
     state.manager.detach(&id)
 }
 
+/// Return the full persistent scrollback for a session (FIX: full-history
+/// replay). The frontend calls this after (re)creating a renderer so the
+/// terminal shows the ENTIRE output history instead of only the newest chunks.
+#[tauri::command]
+pub async fn terminal_get_scrollback(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<Vec<u8>, String> {
+    state.manager.get_scrollback(&id)
+}
+
 /// Space view: secondary read-only mirror channel (primary renderer untouched).
 #[tauri::command]
 pub async fn terminal_subscribe(
@@ -204,7 +215,7 @@ pub async fn terminal_drop_files(
         let escaped = path.replace('\'', "'\\''");
         joined.push_str(&format!("'{}'", escaped));
     }
-    joined.push('\n');
+    // Insert shell-quoted paths without trailing newline so the user can edit/append args before pressing Enter.
     state.manager.write(&id, joined.as_bytes())
 }
 
@@ -353,4 +364,65 @@ pub async fn get_launch_cwd() -> Option<String> {
         return None;
     }
     Some(cwd)
+}
+
+// ── Django Project Reviewer ────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn django_extract_zip(zip_path: String) -> Result<crate::django::ProjectInfo, String> {
+    crate::django::extractor::extract_zip(&zip_path)
+}
+
+#[tauri::command]
+pub async fn django_analyze(project_path: String) -> Result<crate::django::AnalysisReport, String> {
+    let root = std::path::Path::new(&project_path);
+    // If it's a zip file, extract first; if it's a directory, analyze directly.
+    let info = if project_path.ends_with(".zip") {
+        crate::django::extractor::extract_zip(&project_path)?
+    } else {
+        crate::django::ProjectInfo {
+            name: root.file_name().and_then(|n| n.to_str()).unwrap_or("project").to_string(),
+            path: project_path.clone(),
+            file_tree: crate::django::extractor::build_file_tree(root, root).unwrap_or_default(),
+            has_manage_py: root.join("manage.py").exists(),
+            has_settings_py: crate::django::extractor::find_settings_py(root).is_some(),
+            python_files: crate::django::extractor::find_python_files(root),
+            total_files: crate::django::extractor::count_files(root),
+        }
+    };
+    crate::django::analyzer::analyze_project(&info)
+}
+
+#[tauri::command]
+pub async fn django_fix(project_path: String) -> Result<crate::django::FixReport, String> {    let info = crate::django::ProjectInfo {
+            name: "fix-target".to_string(),
+            path: project_path.clone(),
+            file_tree: vec![],
+            has_manage_py: std::path::Path::new(&project_path).join("manage.py").exists(),
+            has_settings_py: true,
+            python_files: crate::django::extractor::find_python_files(
+                std::path::Path::new(&project_path)
+            ),
+            total_files: 0,
+        };
+    let report = crate::django::analyzer::analyze_project(&info)?;
+    crate::django::fixer::fix_project(&report)
+}
+
+#[tauri::command]
+pub async fn django_run_checks(project_path: String) -> Result<crate::django::CheckResults, String> {
+    crate::django::executor::run_checks(&project_path)
+}
+
+#[tauri::command]
+pub async fn django_package(project_path: String) -> Result<String, String> {
+    crate::django::packager::package_project(&project_path, None)
+}
+
+/// Clean up old extracted Django project directories from temp.
+/// Removes any tto-django-* directories older than the specified age (in minutes).
+/// Default is 60 minutes (1 hour).
+#[tauri::command]
+pub async fn django_cleanup_old_projects(max_age_minutes: u64) -> Result<usize, String> {
+    crate::django::extractor::cleanup_old_projects(max_age_minutes)
 }

@@ -131,6 +131,20 @@ class TerminalManagerImpl {
     tauri.write(sessionId, enc.encode(data)).catch(() => {});
   }
 
+  /**
+   * Fetch the full persistent output history for a session (FIX: full-history
+   * replay). Called after (re)creating a renderer so the terminal shows the
+   * ENTIRE output instead of only the newest buffered chunks.
+   */
+  async getScrollback(sessionId: string): Promise<Uint8Array | null> {
+    try {
+      const raw = await tauri.getScrollback(sessionId);
+      return Uint8Array.from(raw);
+    } catch {
+      return null;
+    }
+  }
+
   sendCommand(sessionId: string, command: string): void {
     tauri.sendCommand(sessionId, command).catch(() => {});
   }

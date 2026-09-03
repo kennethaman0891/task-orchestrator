@@ -18,7 +18,7 @@ const MAX_TERMINALS = 16;
 const GRID_COLS = 4;
 const DEFAULT_TEMPLATE = 4;
 
-const CLI_SUGGESTIONS = ['opencode', 'claude', 'codex', 'gemini', 'aider', 'cursor'];
+const CLI_SUGGESTIONS = ['opencode', 'claude', 'codex', 'gemini', 'aider', 'cursor', 'kilo'];
 
 /* ── Inline line icons (stroke = currentColor) ────────────────────────────
    Small coherent 24px line-icon set matching the app's existing style. */

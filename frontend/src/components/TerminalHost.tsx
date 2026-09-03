@@ -186,7 +186,7 @@ function TerminalPanePortal({
  * reading the slot registry and moving the slot are safe and happen before
  * paint, so view switches never show an empty cell.
  */
-export function TerminalAnchor({ sessionId }: { sessionId: string }) {
+export const TerminalAnchor = memo(function TerminalAnchor({ sessionId }: { sessionId: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const prevSid = useRef(sessionId);
   const latestSid = useRef(sessionId);
@@ -233,4 +233,6 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
   );
 
   return <div className="term-anchor" ref={attachRef} />;
-}
+});
+
+TerminalAnchor.displayName = 'TerminalAnchor';

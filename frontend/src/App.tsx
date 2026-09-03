@@ -24,6 +24,8 @@ import { SettingsModal } from './components/SettingsModal';
 import { InspectorOverlay } from './components/InspectorOverlay';
 import { InspectorPanel } from './components/InspectorPanel';
 import { TerminalHost, TerminalAnchor } from './components/TerminalHost';
+import { DjangoReviewer } from './components/DjangoReviewer';
+import { AgentWorkspace } from './features/agent-workspace/pages/AgentWorkspace';
 
 import { tauri, listenEvent, isTauri, type EgoLiteStatus } from './terminal/channels';
 import { Scheduler } from './terminal/TerminalScheduler';
@@ -37,7 +39,7 @@ import {
   type Workspace, type TemplateKey, type GridMode, newWorkspace,
   loadWorkspaces, saveWorkspaces, loadActiveWs, saveActiveWs,
   loadTheme, saveTheme, applyTheme, computeResponsiveLayout,
-  templateCols, GRID_GAP,
+  templateCols, GRID_GAP, gridMins,
 } from './workspace';
 import type { SessionMeta } from './terminal/types';
 import type { UnifiedTerminal, Annotation } from './types';
@@ -123,6 +125,12 @@ export default function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('focus');
   // Pending lines indicator for auto-scroll
   const [pendingLines, setPendingLines] = useState(0);
+
+  // ── Quick-launch inline form (empty pane → project path + command) ──
+  const [quickLaunchPane, setQuickLaunchPane] = useState<string | null>(null);
+  const [quickLaunchPath, setQuickLaunchPath] = useState('');
+  const [quickLaunchCmd, setQuickLaunchCmd] = useState('opencode');
+  const [quickLaunchCount, setQuickLaunchCount] = useState(4);
 
   // ── Grid view state (for the card-grid layout tab) ─────────────────────
   const [expandedPane, setExpandedPane] = useState<string | null>(null);
@@ -630,11 +638,69 @@ export default function App() {
         // (includes a `ps` subprocess per session).
         await new Promise((r) => setTimeout(r, Math.min(1500, 500 + created.length * 120)));
         if (config.command) {
+          // ── Pre-resize PTY to match the expected card dimensions ──────
+          // CLIs (opencode, kilo…) read TIOCGWINSZ at launch and draw their
+          // layout at that size. If the PTY is still at the generous initial
+          // size (120×40) when the CLI starts, it draws a 120-col TUI that
+          // gets garbled when the fit watcher resizes the card to its actual
+          // smaller dimensions. We compute the expected card size from the
+          // same grid math the CSS grid uses and resize the PTY BEFORE
+          // launching the CLI, so it starts with the correct dimensions.
+          const mode = ws.layoutMode ?? 'auto';
+          const { minW, minH } = gridMins(mode);
+          // Container width: the .container element is inside .main-area
+          // (which already excludes the sidebar), so containerSize.w is the
+          // correct width. When the container hasn't mounted yet (first render),
+          // fall back to window.innerWidth minus sidebar and padding.
+          const SIDEBAR_W = 220;
+          const PADDING_PX = 16;
+          const rawW = containerSize.w > 0 ? containerSize.w : window.innerWidth - (sidebarOpen ? SIDEBAR_W : 0);
+          const contW = Math.max(400, rawW - PADDING_PX);
+          // Container height: subtract header (36px), workspace bar (40px),
+          // status bar (28px), stats bar (24px), padding (8px×2).
+          // Pane header height varies by mode (see styles.css data-grid-mode).
+          const HEADER_H = 36;
+          const WSBAR_H = 40;
+          const STATUS_H = 28;
+          const STATS_H = 24;
+          const PANE_HEAD_H = mode === 'grid' ? 26 : mode === 'compact' ? 28 : mode === 'large' ? 36 : 32;
+          const contH = Math.max(200, (containerSize.h > 0 ? containerSize.h : window.innerHeight) - HEADER_H - WSBAR_H - STATUS_H - STATS_H - PADDING_PX);
+          const layout = computeResponsiveLayout({
+            count: ws.panes.length,
+            width: contW,
+            mode,
+            gap: GRID_GAP,
+            maxColumns: ws.maxColumns,
+            templateCols: templateCols(ws.template),
+          });
+          // Compute per-pane pixel dimensions (same formula the CSS grid uses
+          // with minmax(minW, 1fr) × minmax(minH, 1fr)).
+          const paneW = Math.max(minW, Math.floor(
+            (contW - (layout.cols - 1) * GRID_GAP) / layout.cols,
+          ));
+          const paneH = Math.max(minH, Math.floor(
+            (contH - (layout.rows - 1) * GRID_GAP) / layout.rows,
+          ));
+          // Reserve pane header height (varies by mode).
+          const termH = Math.max(60, paneH - PANE_HEAD_H);
+          // Terminal font: 11px default, 1.25 line height.
+          const TERM_FONT = 11;
+          const LINE_H = 1.25;
+          const cellW = TERM_FONT * 0.6;   // ~6.6px per char
+          const cellH = TERM_FONT * LINE_H; // ~13.75px per row
+          const termCols = Math.max(40, Math.round(paneW / cellW));
+          const termRows = Math.max(10, Math.round(termH / cellH));
+          console.log(`[tto] pre-resize: mode=${mode} pane=${paneW}×${paneH} term=${termCols}×${termRows} (from ${contW}×${contH} container, ${layout.cols}×${layout.rows} grid)`);
           // Stagger launches to avoid N CLIs (e.g. opencode) contending on shared
-          // per-project state and exiting at boot.
+          // per-project state and exiting at boot. Before each launch, resize
+          // the PTY so the CLI reads the correct size from TIOCGWINSZ.
           let i = 0;
           for (const sid of created) {
             try {
+              // Resize the PTY to the expected card dimensions.
+              await tauri.resize(sid, termCols, termRows);
+              // Brief settle: let xterm.js refit to the new PTY size.
+              await new Promise((r) => setTimeout(r, 120));
               await tauri.sendCommand(sid, config.command);
               recentSessionsRef.current.set(sid, Date.now());
             } catch (e) {
@@ -770,12 +836,88 @@ export default function App() {
       assignPane(wsId, paneId, sessionId);
       setFocusedTerminal(sessionId);
       if (view === 'grid') setSelectedPane(paneId);
-      else setView('workspace');
-      showToast(`Attached to ${sessionId}`);
+      else setView('workspace');      showToast(`Attached to ${sessionId}`);
     } catch {
       showToast('Failed to attach', true);
     }
   };
+
+  /** Quick-launch: create terminals ONLY in EMPTY panes of the ACTIVE workspace.
+   *  Never touches existing terminals. Shows error if not enough empty panes. */
+  const handleQuickLaunch = useCallback(async (clickedPaneId: string) => {
+    if (!activeWs) { showToast('No active workspace', true); return; }
+    const path = quickLaunchPath.trim();
+    const cmd = quickLaunchCmd.trim();
+    const count = Math.max(1, Math.min(16, quickLaunchCount));
+    if (!path) { showToast('Enter a project path', true); return; }
+
+    // Find ALL empty panes (tty === null) — never touch occupied ones.
+    const emptyPanes = activeWs.panes.filter((p) => !p.tty);
+    if (emptyPanes.length === 0) {
+      showToast('All panes are occupied — close some terminals first or increase template size', true);
+      setQuickLaunchPane(null);
+      return;
+    }
+    if (count > emptyPanes.length) {
+      showToast(
+        `Only ${emptyPanes.length} empty pane(s) available — cannot launch ${count} terminals. Close some terminals or reduce the count.`,
+        true,
+      );
+      setQuickLaunchPane(null);
+      return;
+    }
+
+    // Build target list: clicked pane first, then remaining empty panes.
+    const clickedPane = emptyPanes.find((p) => p.id === clickedPaneId);
+    const otherEmpty = emptyPanes.filter((p) => p.id !== clickedPaneId);
+    const targetPanes = clickedPane ? [clickedPane, ...otherEmpty.slice(0, count - 1)] : emptyPanes.slice(0, count);
+
+    showToast(`Creating ${count} terminal${count > 1 ? 's' : ''}…`);
+
+    let createdCount = 0;
+    if (isTauri()) {
+      const created: string[] = [];
+      for (const tp of targetPanes) {
+        try {
+          const meta = await tauri.create(path, activeWs.id, INITIAL_TERMINAL_COLS, INITIAL_TERMINAL_ROWS);
+          assignPane(activeWs.id, tp.id, meta.id);
+          created.push(meta.id);
+        } catch (e) {
+          console.warn(`[tto] quick-launch create failed:`, e);
+        }
+      }
+      if (created.length > 0) {
+        createdCount = created.length;
+        tauri.indexSet(activeWs.id, created).catch(() => {});
+        await new Promise((r) => setTimeout(r, Math.min(1500, 500 + created.length * 120)));
+        if (cmd) {
+          let i = 0;
+          for (const sid of created) {
+            try {
+              await tauri.sendCommand(sid, cmd);
+              recentSessionsRef.current.set(sid, Date.now());
+            } catch (e) {
+              console.warn(`[tto] quick-launch command failed:`, e);
+            }
+            if (++i < created.length) await new Promise((r) => setTimeout(r, 200));
+          }
+        }
+        setFocusedTerminal(created[0]);
+      }
+    }
+
+    setQuickLaunchPane(null);
+    setQuickLaunchPath('');
+    const wsName = activeWs.name;
+    showToast(
+      createdCount > 0
+        ? `Workspace "${wsName}" — ${createdCount} terminal${createdCount > 1 ? 's' : ''} ready` + (cmd ? ` · ${cmd}` : '')
+        : `Failed to create terminals`,
+      createdCount === 0,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeWs, quickLaunchPath, quickLaunchCmd, quickLaunchCount, assignPane, showToast]);
+
 
   const handleNewTerminal = useCallback(async () => {
     if (view === 'wizard') {
@@ -881,7 +1023,9 @@ export default function App() {
   /** Handle files dragged into a terminal pane — shell-escapes paths and injects them into the PTY. */
   const handleDrop = useCallback((sessionId: string, paths: string[]) => {
     if (!isTauri() || paths.length === 0) return;
-    tauri.dropFiles(sessionId, paths).catch((e: unknown) => {
+    const entry = unifiedTerminals[sessionId];
+    const targetId = entry?.session_id || sessionId;
+    tauri.dropFiles(targetId, paths).catch((e: unknown) => {
       console.error('[drop] failed:', e);
     });
     // Check if any dropped file is an image → show preview
@@ -892,7 +1036,7 @@ export default function App() {
         break;
       }
     }
-  }, []);
+  }, [unifiedTerminals]);
 
   // ── Image preview state (shown when image files are dropped on terminal) ──
   const [imagePreview, setImagePreview] = useState<string | null>(null);
@@ -921,9 +1065,11 @@ export default function App() {
       // If the drop landed on the command-line input (workspace focus bar),
       // let TerminalInput's own handler paste the path into the line instead of
       // auto-executing it into the PTY here.
+      // If the drop landed on a terminal input, terminal pane, or workspace container,
+      // let their own specific element handlers route the drop to the exact targeted pane
+      // instead of using window-level fallback routing.
       const targetEl = e.target as Element | null;
-      if (targetEl && targetEl.closest && targetEl.closest('.ws-input')) {
-        // Stop here — TerminalInput owns this drop.
+      if (targetEl && targetEl.closest && (targetEl.closest('.ws-input') || targetEl.closest('.term-pane') || targetEl.closest('.terminal-workspace'))) {
         return;
       }
       // Get file paths from OS drag
@@ -941,16 +1087,17 @@ export default function App() {
         showToast(`Dropped ${paths.length} file(s) into ${target}`);
       }
     };
-    // Capture phase so we fire before any terminal pane handler
+    // Capture phase so we fire before default browser behavior
     window.addEventListener('dragover', onWinDragOver, { capture: true });
     window.addEventListener('drop', onWinDrop, { capture: true });
 
     // Tauri native drag-drop: OS file drops are intercepted by Tauri's native
-    // handler before HTML5 dataTransfer.files populates. The tauri://drag-drop
+    // handler before HTML5 dataTransfer.files populates. The tto://drag-drop
     // event carries the real paths in its payload.paths array.
     let unlisten: (() => void) | null = null;
     if (isTauri()) {
-      listenEvent<{ paths: string[] }>('tauri://drag-drop', (data) => {
+      listenEvent<{ paths: string[] }>('tto://drag-drop', (data) => {
+        console.log('[TTO DRAG JS] tto://drag-drop event received:', data);
         const paths = data?.paths || [];
         if (paths.length === 0) return;
         dropHandled = true;
@@ -959,6 +1106,7 @@ export default function App() {
         // user can review/modify the path before pressing Enter — do NOT
         // auto-execute it into the PTY.
         const overInput = typeof window !== 'undefined' && !!window.__tto_dragOverTerminalInput;
+        console.log('[TTO DRAG JS] overInput flag:', overInput, '__tto_insertIntoTerminalInput:', typeof window.__tto_insertIntoTerminalInput);
         if (overInput && typeof window !== 'undefined' && window.__tto_insertIntoTerminalInput) {
           window.__tto_insertIntoTerminalInput(paths);
           showToast(`Dropped ${paths.length} file(s) into command line`);
@@ -1878,32 +2026,89 @@ export default function App() {
 
                       return (
                         <div className={paneClass} key={pane.id} {...paneDragProps}>
-                          <select
-                            className="ws-pane-assign"
-                            value=""
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (val.startsWith('attach:')) {
-                                attachInGridPane(ws.id, pane.id, val.slice(7));
-                              } else {
-                                assignPane(ws.id, pane.id, val);
-                              }
-                            }}
-                          >
-                            <option value="">Open / attach terminal…</option>
-                            {isTauri()
-                              ? nativeSessions.map((s) => (
-                                  <option key={`att-${s.id}`} value={`attach:${s.id}`}>
-                                    🔗 {s.id}{s.title ? ` · ${s.title}` : ''}
-                                  </option>
-                                ))
-                              : list.map((tty) => (
-                                  <option key={`att-${tty}`} value={`attach:${tty}`}>🔗 {tty}{unifiedTerminals[tty].agent ? ` · ${unifiedTerminals[tty].agent}` : ''}</option>
-                                ))}
-                          </select>
-                          <button className="btn small" onClick={() => openInPane(ws.id, pane.id)}>
-                            + Open new terminal
-                          </button>
+                          {quickLaunchPane === pane.id ? (
+                            /* ── Quick-launch inline form ─────────────────── */
+                            <div className="ql-form">
+                              <div className="ql-title">⚡ Quick Launch</div>
+                              <input
+                                className="ql-input"
+                                placeholder="/path/to/project"
+                                value={quickLaunchPath}
+                                onChange={(e) => setQuickLaunchPath(e.target.value)}
+                                autoFocus
+                              />
+                              <input
+                                className="ql-input"
+                                placeholder="Command (e.g. opencode, claude)"
+                                value={quickLaunchCmd}
+                                onChange={(e) => setQuickLaunchCmd(e.target.value)}
+                              />
+                              <div className="ql-row">
+                                <label className="ql-label">Terminals:</label>
+                                <input
+                                  className="ql-num"
+                                  type="number"
+                                  min={1}
+                                  max={16}
+                                  value={quickLaunchCount}
+                                  onChange={(e) => setQuickLaunchCount(parseInt(e.target.value) || 4)}
+                                />
+                              </div>
+                              <div className="ql-actions">
+                                <button
+                                  className="btn small primary"
+                                  onClick={() => handleQuickLaunch(pane.id)}
+                                >
+                                  ⚡ Launch
+                                </button>
+                                <button
+                                  className="btn small"
+                                  onClick={() => setQuickLaunchPane(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            /* ── Default empty-pane options ──────────────── */
+                            <>
+                              <select
+                                className="ws-pane-assign"
+                                value=""
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  if (val.startsWith('attach:')) {
+                                    attachInGridPane(ws.id, pane.id, val.slice(7));
+                                  } else {
+                                    assignPane(ws.id, pane.id, val);
+                                  }
+                                }}
+                              >
+                                <option value="">Open / attach terminal…</option>
+                                {isTauri()
+                                  ? nativeSessions.map((s) => (
+                                      <option key={`att-${s.id}`} value={`attach:${s.id}`}>
+                                        🔗 {s.id}{s.title ? ` · ${s.title}` : ''}
+                                      </option>
+                                    ))
+                                  : list.map((tty) => (
+                                      <option key={`att-${tty}`} value={`attach:${tty}`}>🔗 {tty}{unifiedTerminals[tty].agent ? ` · ${unifiedTerminals[tty].agent}` : ''}</option>
+                                    ))}
+                              </select>
+                              <button className="btn small" onClick={() => openInPane(ws.id, pane.id)}>
+                                + Open new terminal
+                              </button>
+                              <button
+                                className="btn small ql-trigger"
+                                onClick={() => {
+                                  setQuickLaunchPane(pane.id);
+                                  setQuickLaunchPath(activeWs?.projectPath || '');
+                                }}
+                              >
+                                ⚡ Quick Launch
+                              </button>
+                            </>
+                          )}
                         </div>
                       );
                     })}
@@ -1921,6 +2126,12 @@ export default function App() {
                 </div>
               </div>
             </div>
+          ) : view === 'agent' ? (
+            /* ── AGENT WORKSPACE ── */
+            <AgentWorkspace />
+          ) : view === 'django-reviewer' ? (
+            /* ── DJANGO REVIEWER ── */
+            <DjangoReviewer />
           ) : (
             /* ── OTHER VIEWS ── */
             <div className="container">

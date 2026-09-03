@@ -20,6 +20,10 @@ export const tauri = {
   detach(id: string): Promise<void> {
     return invoke<void>('terminal_detach', { id });
   },
+  /** Return the full persistent scrollback so a recreated renderer can replay it. */
+  getScrollback(id: string): Promise<number[]> {
+    return invoke<number[]>('terminal_get_scrollback', { id });
+  },
   list(): Promise<SessionMeta[]> {
     return invoke<SessionMeta[]>('terminal_list');
   },

@@ -28,6 +28,10 @@ futures-util = "0.3"
 uuid = { version = "1", features = ["v4", "serde"] }
 parking_lot = "0.12"
 log = "0.4"
+zip = "0.6"
+walkdir = "2"
+regex = "1"
+tempfile = "3"
 
 [profile.release]
 opt-level = 2
