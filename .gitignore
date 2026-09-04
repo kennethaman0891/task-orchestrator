@@ -46,3 +46,4 @@ graphify-out/
 # --- OS cruft ---
 .DS_Store
 Thumbs.db
+*.dmg
