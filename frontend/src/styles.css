@@ -300,7 +300,7 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .main-area { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 
 /* Workspace pane grid */
-.ws-grid { display: grid; gap: 8px; margin-bottom: 0; flex: 1 1 0%; min-height: 0; overflow: hidden; padding: 8px; align-content: stretch; background: #0b0c0b; }
+.ws-grid { display: grid; gap: 8px; margin-bottom: 0; flex: 1 1 0%; min-height: 0; overflow-y: auto; padding: 8px; align-content: stretch; background: #0b0c0b; }
 .ws-pane { background: #090a09; border: 1px solid #2c302c; border-radius: 8px; overflow: hidden; min-height: 0; min-width: 0; display: flex; flex-direction: column; position: relative; box-shadow: 0 24px 48px rgba(0,0,0,.45), 0 6px 16px rgba(0,0,0,.35); }
 @container (max-width: 380px) { .ws-pane-head { padding: 2px 6px; gap: 4px; } .ws-traffic { gap: 4px; } .pane-expand-btn, .pane-restore-btn { padding: 3px 6px; font-size: 9px; } .ws-expand-badge { display: none; } }
 @container (max-width: 300px) { .ws-traffic i, .ws-traffic button.t-max { width: 9px; height: 9px; } .ws-pane-title { font-size: 9px; } .pane-focus-btn { padding: 2px 4px; font-size: 10px; } .ws-input { padding: 3px 6px; } .ws-input-field { font-size: 11px; } }
@@ -386,10 +386,12 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .term-pane .xterm-viewport {
   background: #000;
   overscroll-behavior: contain;
-  /* xterm.js 6.0 uses SmoothScrollableElement with transform:translateY()
-     for viewport scrolling. Do NOT override transform or overflow — xterm
-     manages these properties internally. The parent .term-pane uses
-     overflow:hidden to create a fixed-size bounding box. */
+  /* Force native scrollbar visible: xterm.js 6.0 uses SmoothScrollableElement
+     with transform:translateY() for viewport scrolling, but also renders a
+     custom scrollbar. Setting overflow-y:auto ensures a native scrollbar is
+     always visible so users can drag-scroll instead of using the scroll wheel
+     (which triggers CLI-specific behaviors like "resume session" in Claude Code). */
+  overflow-y: auto;
 }
 
 /* When a TUI (alternate screen) is active, lock the viewport to prevent
@@ -420,13 +422,17 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
    .term-pane.webgl-active .xterm-rows { opacity: 0; pointer-events: none; } */
 
 /* ── Content containment: prevent terminal from bleeding into sidebar ──
-   Only .tw-output gets full containment (it wraps all terminals in the
+   Only .tw-output gets style+paint containment (it wraps all terminals in the
    workspace view). The .term-pane and .term-anchor CANNOT use contain:layout
    because xterm.js reads clientWidth/clientHeight to compute cols/rows for
    its FitAddon — containment breaks that measurement, causing garbled
-   rendering where TUIs (opencode, vim) display as oversized blocks. */
+   rendering where TUIs (opencode, vim) display as oversized blocks.
+   NOTE: layout containment was REMOVED from .tw-output because it prevents
+   the xterm.js custom scrollbar from rendering — the scrollbar is absolutely
+   positioned inside .term-pane and layout containment clips it. */
 .tw-output {
-  contain: layout style paint;
+  contain: style paint;
+  overflow-y: auto;
 }
 
 /* ── Persistent terminal host (TerminalHost.tsx) ─────────────────────────
@@ -2618,10 +2624,12 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 .tw-output .term-pane {
   min-height: 0;
   /* xterm.js 6.0 manages scrolling internally via SmoothScrollableElement.
-     overflow:hidden creates a fixed-size bounding box that xterm fills.
+     overflow-y:auto creates a fixed-size bounding box that xterm fills,
+     while allowing the xterm custom scrollbar to render inside the pane.
      This prevents the xterm viewport from extending beyond the container
-     and getting clipped by parent overflow:hidden constraints. */
-  overflow: hidden;
+     and getting clipped by parent overflow:hidden constraints, while also
+     ensuring a visible scrollbar for drag-scrolling. */
+  overflow-y: auto;
 }
 
 /* Command input bar — fixed at bottom */
@@ -5858,4 +5866,248 @@ h1 { font-size: 13px; display: flex; align-items: center; gap: 9px; letter-spaci
 }
 .aw-container ::-webkit-scrollbar-thumb:hover {
   background: var(--agent-text-dim);
+}
+
+/* ── Permanent Scrollbar Styling ──────────────────────────────────────────
+   Ensures scrollbars are ALWAYS visible in terminal panels, terminal cards,
+   the grid view, the right panel, and the code editor. Users can drag-scroll
+   instead of using the scroll wheel, which prevents unintended CLI behaviors
+   (e.g. Claude Code's "resume session" on scroll-up). */
+
+/* Xterm.js custom scrollbar — always visible */
+.xterm .xterm-scrollable-element > .scrollbar {
+  cursor: default;
+  opacity: 1 !important;
+  background: rgba(80, 80, 80, 0.25);
+  transition: opacity 0.15s ease;
+  z-index: 11;
+}
+.xterm .xterm-scrollable-element > .scrollbar:hover {
+  background: rgba(80, 80, 80, 0.45);
+}
+.xterm .xterm-scrollable-element > .scrollbar > .scra {
+  cursor: pointer;
+  font-size: 11px !important;
+}
+/* Override xterm.js invisible state — scrollbar must ALWAYS be visible */
+.xterm .xterm-scrollable-element > .invisible {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+/* Xterm viewport native scrollbar — always visible */
+.term-pane .xterm-viewport::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.term-pane .xterm-viewport::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 5px;
+}
+.term-pane .xterm-viewport::-webkit-scrollbar-thumb {
+  background: #4a4a4e;
+  border: 2px solid transparent;
+  border-radius: 5px;
+  background-clip: padding-box;
+}
+.term-pane .xterm-viewport::-webkit-scrollbar-thumb:hover {
+  background: #6a6a6e;
+  border-color: transparent;
+  background-clip: padding-box;
+}
+.term-pane .xterm-viewport::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.term-pane .xterm-viewport {
+  scrollbar-width: thin;
+  scrollbar-color: #4a4a4e rgba(0, 0, 0, 0.15);
+}
+
+/* Terminal workspace scrollbar (left panel) */
+.terminal-workspace .tw-output::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.terminal-workspace .tw-output::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 5px;
+}
+.terminal-workspace .tw-output::-webkit-scrollbar-thumb {
+  background: #4a4a4e;
+  border: 2px solid transparent;
+  border-radius: 5px;
+  background-clip: padding-box;
+}
+.terminal-workspace .tw-output::-webkit-scrollbar-thumb:hover {
+  background: #6a6a6e;
+  border-color: transparent;
+  background-clip: padding-box;
+}
+.terminal-workspace .tw-output::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.terminal-workspace .tw-output {
+  scrollbar-width: thin;
+  scrollbar-color: #4a4a4e rgba(0, 0, 0, 0.15);
+}
+
+/* Grid view scrollbar (card grid) */
+.ws-grid::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.ws-grid::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 5px;
+}
+.ws-grid::-webkit-scrollbar-thumb {
+  background: #4a4a4e;
+  border: 2px solid transparent;
+  border-radius: 5px;
+  background-clip: padding-box;
+}
+.ws-grid::-webkit-scrollbar-thumb:hover {
+  background: #6a6a6e;
+  border-color: transparent;
+  background-clip: padding-box;
+}
+.ws-grid::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.ws-grid {
+  scrollbar-width: thin;
+  scrollbar-color: #4a4a4e rgba(0, 0, 0, 0.15);
+}
+
+/* Right panel terminal list scrollbar */
+.wcp-terminal-list::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.wcp-terminal-list::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 4px;
+}
+.wcp-terminal-list::-webkit-scrollbar-thumb {
+  background: #4a4a4e;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background-clip: padding-box;
+}
+.wcp-terminal-list::-webkit-scrollbar-thumb:hover {
+  background: #6a6a6e;
+  border-color: transparent;
+  background-clip: padding-box;
+}
+.wcp-terminal-list::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.wcp-terminal-list {
+  scrollbar-width: thin;
+  scrollbar-color: #4a4a4e rgba(0, 0, 0, 0.15);
+}
+
+/* Code editor scrollbar */
+.editor-section .cm-editor::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.editor-section .cm-editor::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 5px;
+}
+.editor-section .cm-editor::-webkit-scrollbar-thumb {
+  background: #4a4a4e;
+  border: 2px solid transparent;
+  border-radius: 5px;
+  background-clip: padding-box;
+}
+.editor-section .cm-editor::-webkit-scrollbar-thumb:hover {
+  background: #6a6a6e;
+  border-color: transparent;
+  background-clip: padding-box;
+}
+.editor-section .cm-editor::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.editor-section {
+  scrollbar-width: thin;
+  scrollbar-color: #4a4a4e rgba(0, 0, 0, 0.15);
+}
+
+/* Orchestrator thread scrollbar */
+.orch-thread::-webkit-scrollbar {
+  width: 10px;
+}
+.orch-thread::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 5px;
+}
+.orch-thread::-webkit-scrollbar-thumb {
+  background: #4a4a4e;
+  border: 2px solid transparent;
+  border-radius: 5px;
+  background-clip: padding-box;
+}
+.orch-thread::-webkit-scrollbar-thumb:hover {
+  background: #6a6a6e;
+  border-color: transparent;
+  background-clip: padding-box;
+}
+.orch-thread::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.orch-thread {
+  scrollbar-width: thin;
+  scrollbar-color: #4a4a4e rgba(0, 0, 0, 0.15);
+}
+
+/* Right panel workspace area scrollbar */
+.right-panel::-webkit-scrollbar {
+  width: 10px;
+}
+.right-panel::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 5px;
+}
+.right-panel::-webkit-scrollbar-thumb {
+  background: #4a4a4e;
+  border: 2px solid transparent;
+  border-radius: 5px;
+  background-clip: padding-box;
+}
+.right-panel::-webkit-scrollbar-thumb:hover {
+  background: #6a6a6e;
+  border-color: transparent;
+  background-clip: padding-box;
+}
+.right-panel::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Sidebar scrollbar */
+.sidebar::-webkit-scrollbar {
+  width: 8px;
+}
+.sidebar::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 4px;
+}
+.sidebar::-webkit-scrollbar-thumb {
+  background: #4a4a4e;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background-clip: padding-box;
+}
+.sidebar::-webkit-scrollbar-thumb:hover {
+  background: #6a6a6e;
+  border-color: transparent;
+  background-clip: padding-box;
+}
+.sidebar::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.sidebar {
+  scrollbar-width: thin;
+  scrollbar-color: #4a4a4e rgba(0, 0, 0, 0.15);
 }

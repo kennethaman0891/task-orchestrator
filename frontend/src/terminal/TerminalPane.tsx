@@ -235,9 +235,11 @@ export function TerminalPane({
 
     // Ensure the viewport is scrollable after creation. xterm.js v6 may set
     // overflow:hidden on .xterm-viewport which blocks scrolling through
-    // terminal history. Force it to the correct state.
+    // terminal history. Force overflow-y:auto so the native scrollbar is
+    // always visible, allowing users to drag-scroll instead of using the
+    // scroll wheel (which triggers CLI-specific behaviors like "resume").
     const viewport = host.querySelector('.xterm-viewport') as HTMLElement | null;
-    if (viewport) viewport.style.removeProperty('overflow');
+    if (viewport) viewport.style.overflowY = 'auto';
 
     // FIX: Use the DOM renderer instead of WebGL.
     // The WebGL canvas rasterizer garbles box-drawing and block characters
@@ -297,6 +299,36 @@ export function TerminalPane({
     const scrollDispose = term.onScroll(() => {
       try { sessionStorage.setItem(`tto-scroll-${sessionId}`, String(term.buffer.active.viewportY)); } catch { /* noop */ }
     });
+
+    // ── Keyboard scroll shortcuts ────────────────────────────────────────
+    // Cmd+Up/Down: scroll terminal up/down by one page.
+    // Cmd+Shift+Up/Down: scroll to top/bottom of terminal history.
+    // These work when the terminal host has focus. Prevents the default
+    // browser behavior and avoids triggering CLI-specific scroll-up actions
+    // (e.g. Claude Code's "resume session").
+    const onScrollKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const active = document.activeElement;
+      if (!active || (!host.contains(active) && active !== host)) return;
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey) term.scrollToTop();
+        else term.scrollLines(-term.rows);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey) term.scrollToBottom();
+        else term.scrollLines(term.rows);
+      } else if (e.key === 'Home' || (e.key === 'ArrowUp' && e.altKey)) {
+        e.preventDefault();
+        term.scrollToTop();
+      } else if (e.key === 'End' || (e.key === 'ArrowDown' && e.altKey)) {
+        e.preventDefault();
+        term.scrollToBottom();
+      }
+    };
+    window.addEventListener('keydown', onScrollKey, { capture: true });
 
     // ── Terminal link detection ──────────────────────────────────────────
     const scanForLinks = (text: string) => {
@@ -434,10 +466,10 @@ export function TerminalPane({
       // Fix: When a TUI exits, xterm.js may leave an inline
       // overflow:hidden on .xterm-viewport (set while in alternate screen).
       // This locks the viewport and prevents scrolling through history.
-      // Force-reset it so the user can scroll their full terminal history.
+      // Force overflow-y:auto so the scrollbar is always visible.
       const viewport = host.querySelector('.xterm-viewport') as HTMLElement | null;
       if (viewport) {
-        viewport.style.removeProperty('overflow');
+        viewport.style.overflowY = 'auto';
       }
       lastFitW = -1;
       lastFitH = -1;
@@ -495,6 +527,7 @@ export function TerminalPane({
       ro.disconnect();
       window.removeEventListener('resize', refit);
       dprQuery?.removeEventListener('change', onDprChange);
+      window.removeEventListener('keydown', onScrollKey, { capture: true });
       dataDispose.dispose();
       scrollDispose.dispose();
       resizeDispose.dispose();
