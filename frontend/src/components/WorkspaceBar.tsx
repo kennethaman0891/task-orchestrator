@@ -3,7 +3,18 @@ import type { Workspace, TemplateKey, GridMode } from '../workspace';
 import { TEMPLATES, THEMES, GRID_MODES, templateLabel } from '../workspace';
 import { modifierLabel } from '../lib/format';
 
-export type View = 'workspace' | 'grid' | 'kanban' | 'cards' | 'memory' | 'ceo' | 'planner' | 'wizard' | 'ide' | 'django-reviewer' | 'agent';
+export type View =
+  | 'workspace'
+  | 'grid'
+  | 'kanban'
+  | 'cards'
+  | 'memory'
+  | 'ceo'
+  | 'planner'
+  | 'wizard'
+  | 'ide'
+  | 'django-reviewer'
+  | 'agent';
 
 interface Props {
   workspaces: Workspace[];
@@ -24,9 +35,21 @@ interface Props {
 }
 
 export function WorkspaceBar({
-  workspaces, activeId, theme, sidebarOpen, view,
-  onSelect, onNew, onClose, onTemplate, onTheme, onToggleAutoExpand, onSetLayoutMode, onAddTerminal, onToggleSidebar, onView,
-  
+  workspaces,
+  activeId,
+  theme,
+  sidebarOpen,
+  view,
+  onSelect,
+  onNew,
+  onClose,
+  onTemplate,
+  onTheme,
+  onToggleAutoExpand,
+  onSetLayoutMode,
+  onAddTerminal,
+  onToggleSidebar,
+  onView,
 }: Props) {
   const active = workspaces.find((w) => w.id === activeId) || workspaces[0];
   const [moreOpen, setMoreOpen] = useState(false);
@@ -67,7 +90,9 @@ export function WorkspaceBar({
       title="Workspace template — how many terminal panes"
     >
       {(Object.keys(TEMPLATES) as unknown as TemplateKey[]).map((k) => (
-        <option key={k} value={k}>{TEMPLATES[k].label} ({k})</option>
+        <option key={k} value={k}>
+          {TEMPLATES[k].label} ({k})
+        </option>
       ))}
     </select>
   );
@@ -80,7 +105,9 @@ export function WorkspaceBar({
       title="Theme"
     >
       {THEMES.map((t) => (
-        <option key={t.name} value={t.name}>{t.name}</option>
+        <option key={t.name} value={t.name}>
+          {t.name}
+        </option>
       ))}
     </select>
   );
@@ -106,7 +133,10 @@ export function WorkspaceBar({
             <span className="ws-name">{w.name}</span>
             <button
               className="ws-close"
-              onClick={(e) => { e.stopPropagation(); onClose(w.id); }}
+              onClick={(e) => {
+                e.stopPropagation();
+                onClose(w.id);
+              }}
               title="Close workspace"
             >
               ×
@@ -118,11 +148,7 @@ export function WorkspaceBar({
         </button>
       </div>
       <div className="ws-controls">
-        <button
-          className="ws-add"
-          onClick={onAddTerminal}
-          title="Create terminal"
-        >
+        <button className="ws-add" onClick={onAddTerminal} title="Create terminal">
           +
         </button>
         {active && (
@@ -133,7 +159,9 @@ export function WorkspaceBar({
             title="Grid layout mode — Auto adapts columns to the window, Grid uses the template design, Compact fits more terminals, Large shows fewer bigger ones"
           >
             {GRID_MODES.map((m) => (
-              <option key={m.key} value={m.key} title={m.hint}>▦ {m.label}</option>
+              <option key={m.key} value={m.key} title={m.hint}>
+                ▦ {m.label}
+              </option>
             ))}
           </select>
         )}
@@ -159,26 +187,75 @@ export function WorkspaceBar({
           )}
         </div>
         <div className="ws-view">
-          <button className={`ws-btn ${view === 'workspace' ? 'active' : ''}`} onClick={() => onView('workspace')} title="Editor + Terminal (Cmd+P for command palette)">⊞</button>
-          <button className={`ws-btn ${view === 'grid' ? 'active' : ''}`} onClick={() => onView('grid')} title="Card grid layout">▦</button>
-          <button className={`ws-btn ${view === 'kanban' ? 'active' : ''}`} onClick={() => onView('kanban')} title="Orchestrator board">◫</button>
-          <button className={`ws-btn ${view === 'cards' ? 'active' : ''}`} onClick={() => onView('cards')} title="Task center">▤</button>
-          <button className={`ws-btn ${view === 'planner' || view === 'memory' || view === 'ceo' ? 'active' : ''}`} onClick={() => onView('planner')} title="Planner (CEO Scheduler + Memory)">
+          <button
+            className={`ws-btn ${view === 'workspace' ? 'active' : ''}`}
+            onClick={() => onView('workspace')}
+            title="Editor + Terminal (Cmd+P for command palette)"
+          >
+            ⊞
+          </button>
+          <button
+            className={`ws-btn ${view === 'grid' ? 'active' : ''}`}
+            onClick={() => onView('grid')}
+            title="Card grid layout"
+          >
+            ▦
+          </button>
+          <button
+            className={`ws-btn ${view === 'kanban' ? 'active' : ''}`}
+            onClick={() => onView('kanban')}
+            title="Orchestrator board"
+          >
+            ◫
+          </button>
+          <button
+            className={`ws-btn ${view === 'cards' ? 'active' : ''}`}
+            onClick={() => onView('cards')}
+            title="Task center"
+          >
+            ▤
+          </button>
+          <button
+            className={`ws-btn ${view === 'planner' || view === 'memory' || view === 'ceo' ? 'active' : ''}`}
+            onClick={() => onView('planner')}
+            title="Planner (CEO Scheduler + Memory)"
+          >
             📋
           </button>
-          <button className={`ws-btn ${view === 'ide' ? 'active' : ''}`} onClick={() => onView('ide')} title="IDE (VS Code layout)">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
-              <path d="M6 3v14"/>
-              <path d="M10 3v14"/>
-              <path d="M14 3v14"/>
-              <path d="M18 3v14"/>
+          <button
+            className={`ws-btn ${view === 'ide' ? 'active' : ''}`}
+            onClick={() => onView('ide')}
+            title="IDE (VS Code layout)"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+              <path d="M6 3v14" />
+              <path d="M10 3v14" />
+              <path d="M14 3v14" />
+              <path d="M18 3v14" />
             </svg>
           </button>
-          <button className={`ws-btn ${view === 'django-reviewer' ? 'active' : ''}`} onClick={() => onView('django-reviewer')} title="Django Project Reviewer">
+          <button
+            className={`ws-btn ${view === 'django-reviewer' ? 'active' : ''}`}
+            onClick={() => onView('django-reviewer')}
+            title="Django Project Reviewer"
+          >
             ✦
           </button>
-          <button className={`ws-btn ${view === 'agent' ? 'active' : ''}`} onClick={() => onView('agent')} title="Agent Workspace (OpenCode)">
+          <button
+            className={`ws-btn ${view === 'agent' ? 'active' : ''}`}
+            onClick={() => onView('agent')}
+            title="Agent Workspace (OpenCode)"
+          >
             🤖
           </button>
         </div>

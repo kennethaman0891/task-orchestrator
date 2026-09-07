@@ -33,17 +33,20 @@ export function useAgentSession(sessionId: string | null) {
     };
   }, [sessionId, refresh]);
 
-  const sendMessage = useCallback(async (content: string, sid?: string) => {
-    const targetId = sid ?? sessionId;
-    if (!targetId) return;
-    setIsStreaming(true);
-    try {
-      await OpenCodeAdapter.sendMessage(targetId, content);
-    } finally {
-      setIsStreaming(false);
-      refresh();
-    }
-  }, [sessionId, refresh]);
+  const sendMessage = useCallback(
+    async (content: string, sid?: string) => {
+      const targetId = sid ?? sessionId;
+      if (!targetId) return;
+      setIsStreaming(true);
+      try {
+        await OpenCodeAdapter.sendMessage(targetId, content);
+      } finally {
+        setIsStreaming(false);
+        refresh();
+      }
+    },
+    [sessionId, refresh],
+  );
 
   const stopStreaming = useCallback(() => {
     setIsStreaming(false);
@@ -68,16 +71,22 @@ export function useAgentSessions() {
     return () => unsub();
   }, [refresh]);
 
-  const createSession = useCallback(async (opts: { agentId: string; cwd?: string }) => {
-    const s = await OpenCodeAdapter.createSession(opts);
-    refresh();
-    return s;
-  }, [refresh]);
+  const createSession = useCallback(
+    async (opts: { agentId: string; cwd?: string }) => {
+      const s = await OpenCodeAdapter.createSession(opts);
+      refresh();
+      return s;
+    },
+    [refresh],
+  );
 
-  const deleteSession = useCallback((sessionId: string) => {
-    OpenCodeAdapter.deleteSession(sessionId);
-    refresh();
-  }, [refresh]);
+  const deleteSession = useCallback(
+    (sessionId: string) => {
+      OpenCodeAdapter.deleteSession(sessionId);
+      refresh();
+    },
+    [refresh],
+  );
 
   return { sessions, createSession, deleteSession, refresh };
 }

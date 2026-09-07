@@ -6,5 +6,9 @@ import TerminalView from './TerminalView';
  * providing a clean, responsive interface for managing multiple CLI sessions.
  */
 export default function DedicatedTerminalPage() {
-  return <div style={{ padding: '0 20px', height: '100vh', width: '100%' }}><TerminalView /></div>;
+  return (
+    <div style={{ padding: '0 20px', height: '100vh', width: '100%' }}>
+      <TerminalView />
+    </div>
+  );
 }

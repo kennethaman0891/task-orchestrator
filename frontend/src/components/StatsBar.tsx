@@ -14,7 +14,7 @@ export function StatsBar({ stats, leading }: { stats: Stats; leading?: React.Rea
     { num: stats.closed, label: 'Closed' },
     { num: stats.active, label: 'Active' },
     { num: stats.done, label: 'Done' },
-    { num: stats.agents, label: 'Agents' }
+    { num: stats.agents, label: 'Agents' },
   ];
   return (
     <div className="stats">
@@ -34,11 +34,17 @@ export function StatsBar({ stats, leading }: { stats: Stats; leading?: React.Rea
 export function StatsBarCompact({ stats }: { stats: Stats }) {
   return (
     <div className="stats-compact" role="status">
-      <span className="stats-compact-item"><b>{stats.live}</b> LIVE</span>
+      <span className="stats-compact-item">
+        <b>{stats.live}</b> LIVE
+      </span>
       <span className="stats-compact-sep">·</span>
-      <span className="stats-compact-item"><b>{stats.active}</b> ACTIVE</span>
+      <span className="stats-compact-item">
+        <b>{stats.active}</b> ACTIVE
+      </span>
       <span className="stats-compact-sep">·</span>
-      <span className="stats-compact-item"><b>{stats.agents}</b> AGENTS</span>
+      <span className="stats-compact-item">
+        <b>{stats.agents}</b> AGENTS
+      </span>
     </div>
   );
 }

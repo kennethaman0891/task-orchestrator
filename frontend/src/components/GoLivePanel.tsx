@@ -22,7 +22,13 @@ interface Props {
  * Uses the backend's /api/serve/start endpoint which spawns
  * `python3 -m http.server` in the project directory.
  */
-export function GoLivePanel({ projectPath, activeFile, onOpenPreview, onPreviewReady, onBrowserNavigate }: Props) {
+export function GoLivePanel({
+  projectPath,
+  activeFile,
+  onOpenPreview,
+  onPreviewReady,
+  onBrowserNavigate,
+}: Props) {
   const [running, setRunning] = useState(false);
   const [port, setPort] = useState(18920);
   const [url, setUrl] = useState('');
@@ -104,7 +110,9 @@ export function GoLivePanel({ projectPath, activeFile, onOpenPreview, onPreviewR
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ port: portRef.current }),
         });
-      } catch { /* best effort */ }
+      } catch {
+        /* best effort */
+      }
     }
     setRunning(false);
     setUrl('');
@@ -123,7 +131,8 @@ export function GoLivePanel({ projectPath, activeFile, onOpenPreview, onPreviewR
       try {
         const parsed = new URL(baseUrl);
         const hostname = parsed.hostname;
-        const isLocalhost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+        const isLocalhost =
+          hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
         if (!isLocalhost) {
           // Try HTTPS first for remote sites
           baseUrl = baseUrl.replace('http://', 'https://');
@@ -138,9 +147,8 @@ export function GoLivePanel({ projectPath, activeFile, onOpenPreview, onPreviewR
       const ext = name.split('.').pop()?.toLowerCase() || '';
       if (ext === 'html' || ext === 'htm' || ext === 'svg') {
         const projectIdx = activeFile.indexOf(projectPath || '');
-        const relPath = projectIdx >= 0
-          ? activeFile.slice(projectIdx + (projectPath?.length || 0) + 1)
-          : name;
+        const relPath =
+          projectIdx >= 0 ? activeFile.slice(projectIdx + (projectPath?.length || 0) + 1) : name;
         return `${baseUrl}/${relPath}`;
       }
     }
@@ -173,7 +181,9 @@ export function GoLivePanel({ projectPath, activeFile, onOpenPreview, onPreviewR
           </button>
         )}
         {running ? (
-          <button className="go-live-btn stop" onClick={stopServer}>⏹ Stop</button>
+          <button className="go-live-btn stop" onClick={stopServer}>
+            ⏹ Stop
+          </button>
         ) : (
           <button
             className="go-live-btn start"
@@ -199,8 +209,13 @@ export function GoLivePanel({ projectPath, activeFile, onOpenPreview, onPreviewR
           {iframeError && (
             <div className="go-live-iframe-error">
               <div>⚠️ Failed to load preview</div>
-              <div style={{ fontSize: 12, opacity: 0.8, marginTop: 8, lineHeight: 1.4 }}>The site may block iframe embedding (X-Frame-Options / CSP headers) or the connection was refused.</div>
-              <div style={{ fontSize: 11, opacity: 0.6, marginTop: 8 }}>Try opening in the embedded Browser tab instead.</div>
+              <div style={{ fontSize: 12, opacity: 0.8, marginTop: 8, lineHeight: 1.4 }}>
+                The site may block iframe embedding (X-Frame-Options / CSP headers) or the
+                connection was refused.
+              </div>
+              <div style={{ fontSize: 11, opacity: 0.6, marginTop: 8 }}>
+                Try opening in the embedded Browser tab instead.
+              </div>
               <button
                 className="go-live-btn open-preview"
                 onClick={() => onBrowserNavigate?.(iframeUrl)}
@@ -240,20 +255,13 @@ export function GoLivePanel({ projectPath, activeFile, onOpenPreview, onPreviewR
           <div style={{ fontSize: 32, opacity: 0.2 }}>🌐</div>
           <div>Click ▶ Start to preview your project</div>
           <div style={{ fontSize: 11, opacity: 0.5, marginTop: 4 }}>
-            {projectPath
-              ? `Serves: ${projectPath}`
-              : 'Set a project path in the sidebar first'}
+            {projectPath ? `Serves: ${projectPath}` : 'Set a project path in the sidebar first'}
           </div>
         </div>
       )}
       {running && (
         <div className="go-live-controls">
-          <input
-            className="go-live-input"
-            value={iframeUrl}
-            readOnly
-            title="Preview URL"
-          />
+          <input className="go-live-input" value={iframeUrl} readOnly title="Preview URL" />
           <button
             className="go-live-refresh"
             onClick={() => setRefreshKey((k) => k + 1)}

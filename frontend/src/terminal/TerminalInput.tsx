@@ -52,7 +52,9 @@ export function TerminalInput({ sessionId }: { sessionId: string }) {
       if (!/^[a-z]+:\/\//i.test(text.trim())) return [text.trim()];
     }
     // OS file drags (browser/webview fallback where dataTransfer.files is set).
-    const files = Array.from(dt.files || []).map((f: any) => f.path || f.name).filter(Boolean);
+    const files = Array.from(dt.files || [])
+      .map((f: any) => f.path || f.name)
+      .filter(Boolean);
     return files;
   }, []);
 
@@ -104,7 +106,10 @@ export function TerminalInput({ sessionId }: { sessionId: string }) {
   return (
     <form
       className="ws-input"
-      onSubmit={(e) => { e.preventDefault(); send(); }}
+      onSubmit={(e) => {
+        e.preventDefault();
+        send();
+      }}
       onDrop={handleDrop}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}

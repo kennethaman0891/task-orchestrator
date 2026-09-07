@@ -20,28 +20,28 @@ interface SettingsState {
 }
 
 const DEFAULT_SHORTCUTS: Record<string, string> = {
-  'Open Settings':        'Ctrl+,',
-  'Command Palette':      'Ctrl+Shift+P',
-  'Toggle Terminal':      'Ctrl+`',
-  'Split Terminal':       'Ctrl+\\',
-  'New Terminal':         'Ctrl+Shift+C',
-  'Close Terminal':       'Ctrl+W',
-  'Find in Files':        'Ctrl+Shift+F',
-  'Go to File':           'Ctrl+P',
-  'Save File':            'Ctrl+S',
-  'Toggle Word Wrap':     'Alt+Z',
-  'Minimap Toggle':       'Ctrl+M',
-  'Zoom In / Out':        'Ctrl++ / Ctrl+-',
+  'Open Settings': 'Ctrl+,',
+  'Command Palette': 'Ctrl+Shift+P',
+  'Toggle Terminal': 'Ctrl+`',
+  'Split Terminal': 'Ctrl+\\',
+  'New Terminal': 'Ctrl+Shift+C',
+  'Close Terminal': 'Ctrl+W',
+  'Find in Files': 'Ctrl+Shift+F',
+  'Go to File': 'Ctrl+P',
+  'Save File': 'Ctrl+S',
+  'Toggle Word Wrap': 'Alt+Z',
+  'Minimap Toggle': 'Ctrl+M',
+  'Zoom In / Out': 'Ctrl++ / Ctrl+-',
 };
 
 const THEMES = [
-  { id: 'void',      name: 'Void',      desc: 'Pure dark' },
-  { id: 'neon',      name: 'Neon Tokyo',desc: 'Cyberpunk neon' },
+  { id: 'void', name: 'Void', desc: 'Pure dark' },
+  { id: 'neon', name: 'Neon Tokyo', desc: 'Cyberpunk neon' },
   { id: 'synthwave', name: 'Synthwave', desc: 'Retro purple/pink' },
-  { id: 'dracula',   name: 'Dracula',   desc: 'Classic Dracula' },
-  { id: 'carbon',    name: 'Carbon',    desc: 'IBM Carbon dark' },
-  { id: 'obsidian',  name: 'Obsidian',  desc: 'Deep blue-black' },
-  { id: 'paper',     name: 'Paper',     desc: 'Light theme' },
+  { id: 'dracula', name: 'Dracula', desc: 'Classic Dracula' },
+  { id: 'carbon', name: 'Carbon', desc: 'IBM Carbon dark' },
+  { id: 'obsidian', name: 'Obsidian', desc: 'Deep blue-black' },
+  { id: 'paper', name: 'Paper', desc: 'Light theme' },
 ];
 
 const LANGUAGES = [
@@ -58,11 +58,20 @@ const LANGUAGES = [
 ];
 
 const FONT_FAMILIES = [
-  'SF Mono', 'Menlo', 'Monaco', 'Cascadia Mono', 'Consolas',
-  'Liberation Mono', 'JetBrains Mono', 'Fira Code', 'Hack', 'Source Code Pro',
+  'SF Mono',
+  'Menlo',
+  'Monaco',
+  'Cascadia Mono',
+  'Consolas',
+  'Liberation Mono',
+  'JetBrains Mono',
+  'Fira Code',
+  'Hack',
+  'Source Code Pro',
 ];
 
-type CategoryId = 'editor' | 'terminal' | 'appearance' | 'language' | 'account' | 'shortcuts' | 'about';
+type CategoryId =
+  'editor' | 'terminal' | 'appearance' | 'language' | 'account' | 'shortcuts' | 'about';
 
 interface Category {
   id: CategoryId;
@@ -72,13 +81,48 @@ interface Category {
 }
 
 const CATEGORIES: Category[] = [
-  { id: 'editor', label: 'Editor',       icon: '⌨', searchTags: ['font','size','tab','wrap','minimap','indent'] },
-  { id: 'terminal', label: 'Terminal',   icon: '▸', searchTags: ['term','tty','console','shell','command','font'] },
-  { id: 'appearance', label: 'Appearance', icon: '◐', searchTags: ['theme','color','dark','light','ui'] },
-  { id: 'language', label: 'Language',   icon: '🌐', searchTags: ['lang','locale','translation','hindi','english'] },
-  { id: 'account', label: 'Account',    icon: '👤', searchTags: ['user','profile','github','login','apikey','auth'] },
-  { id: 'shortcuts', label: 'Keyboard', icon: '⏎', searchTags: ['shortcut','keybind','hotkey','command','key'] },
-  { id: 'about', label: 'About',        icon: 'ℹ', searchTags: ['version','info','build','docs','help'] },
+  {
+    id: 'editor',
+    label: 'Editor',
+    icon: '⌨',
+    searchTags: ['font', 'size', 'tab', 'wrap', 'minimap', 'indent'],
+  },
+  {
+    id: 'terminal',
+    label: 'Terminal',
+    icon: '▸',
+    searchTags: ['term', 'tty', 'console', 'shell', 'command', 'font'],
+  },
+  {
+    id: 'appearance',
+    label: 'Appearance',
+    icon: '◐',
+    searchTags: ['theme', 'color', 'dark', 'light', 'ui'],
+  },
+  {
+    id: 'language',
+    label: 'Language',
+    icon: '🌐',
+    searchTags: ['lang', 'locale', 'translation', 'hindi', 'english'],
+  },
+  {
+    id: 'account',
+    label: 'Account',
+    icon: '👤',
+    searchTags: ['user', 'profile', 'github', 'login', 'apikey', 'auth'],
+  },
+  {
+    id: 'shortcuts',
+    label: 'Keyboard',
+    icon: '⏎',
+    searchTags: ['shortcut', 'keybind', 'hotkey', 'command', 'key'],
+  },
+  {
+    id: 'about',
+    label: 'About',
+    icon: 'ℹ',
+    searchTags: ['version', 'info', 'build', 'docs', 'help'],
+  },
 ];
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -94,7 +138,9 @@ function loadSetting<T>(key: string, fallback: T): T {
 }
 
 function saveSetting(key: string, value: unknown): void {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {}
 }
 
 function getBuildInfo(): string {
@@ -110,20 +156,20 @@ function getBuildInfo(): string {
 
 function loadAllSettings(): SettingsState {
   return {
-    editorFontSize:     loadSetting('editorFontSize', 14),
-    editorTabSize:      loadSetting('editorTabSize', 2),
-    editorWordWrap:     loadSetting('editorWordWrap', true) as boolean,
-    minimapEnabled:     loadSetting('minimapEnabled', true) as boolean,
-    theme:              loadSetting('tto-theme', 'void'),
-    terminalFontSize:   loadSetting('terminalFontSize', 11),
+    editorFontSize: loadSetting('editorFontSize', 14),
+    editorTabSize: loadSetting('editorTabSize', 2),
+    editorWordWrap: loadSetting('editorWordWrap', true) as boolean,
+    minimapEnabled: loadSetting('minimapEnabled', true) as boolean,
+    theme: loadSetting('tto-theme', 'void'),
+    terminalFontSize: loadSetting('terminalFontSize', 11),
     terminalFontFamily: loadSetting('terminalFontFamily', 'SF Mono'),
-    terminalBgColor:    loadSetting('terminalBgColor', '#000000'),
-    terminalOpacity:    loadSetting('terminalOpacity', 1),
-    language:           loadSetting('tto-language', 'en'),
-    githubUsername:     loadSetting('github-username', ''),
-    apikey:             loadSetting('api-key', ''),
-    shortcuts:          loadSetting('keybindings', DEFAULT_SHORTCUTS),
-    buildInfo:          getBuildInfo(),
+    terminalBgColor: loadSetting('terminalBgColor', '#000000'),
+    terminalOpacity: loadSetting('terminalOpacity', 1),
+    language: loadSetting('tto-language', 'en'),
+    githubUsername: loadSetting('github-username', ''),
+    apikey: loadSetting('api-key', ''),
+    shortcuts: loadSetting('keybindings', DEFAULT_SHORTCUTS),
+    buildInfo: getBuildInfo(),
   };
 }
 
@@ -133,7 +179,10 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const [settings, setSettings] = useState<SettingsState>(loadAllSettings);
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState<CategoryId>('editor');
-  const [saveToast, setSaveToast] = useState<{ show: boolean; msg: string }>({ show: false, msg: '' });
+  const [saveToast, setSaveToast] = useState<{ show: boolean; msg: string }>({
+    show: false,
+    msg: '',
+  });
   const searchRef = useRef<HTMLInputElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
 
@@ -151,11 +200,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   }, [onClose]);
 
   const filteredCategories = useMemo(() => {
-    if (!search.trim()) return CATEGORIES.map(c => c.id);
+    if (!search.trim()) return CATEGORIES.map((c) => c.id);
     const q = search.toLowerCase();
-    return CATEGORIES.filter(cat =>
-      cat.searchTags.some(t => t.includes(q)) || cat.label.toLowerCase().includes(q)
-    ).map(c => c.id);
+    return CATEGORIES.filter(
+      (cat) => cat.searchTags.some((t) => t.includes(q)) || cat.label.toLowerCase().includes(q),
+    ).map((c) => c.id);
   }, [search]);
 
   const handleSave = useCallback(() => {
@@ -181,7 +230,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   }, [settings, onClose]);
 
   const update = <K extends keyof SettingsState>(key: K, value: SettingsState[K]) => {
-    setSettings(prev => ({ ...prev, [key]: value }));
+    setSettings((prev) => ({ ...prev, [key]: value }));
   };
 
   const themeSwatchStyle = (id: string): React.CSSProperties => {
@@ -205,9 +254,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         <label htmlFor="editor-font-size">Font Size</label>
         <input
           id="editor-font-size"
-          type="number" min={10} max={24}
+          type="number"
+          min={10}
+          max={24}
           value={settings.editorFontSize}
-          onChange={e => update('editorFontSize', parseInt(e.target.value) || 14)}
+          onChange={(e) => update('editorFontSize', parseInt(e.target.value) || 14)}
           className="setting-input"
         />
       </div>
@@ -216,7 +267,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         <select
           id="editor-tab-size"
           value={settings.editorTabSize}
-          onChange={e => update('editorTabSize', parseInt(e.target.value))}
+          onChange={(e) => update('editorTabSize', parseInt(e.target.value))}
           className="setting-select"
         >
           <option value={2}>2 spaces</option>
@@ -228,8 +279,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         <label htmlFor="editor-wordwrap">Word Wrap</label>
         <input
           id="editor-wordwrap"
-          type="checkbox" checked={settings.editorWordWrap}
-          onChange={e => update('editorWordWrap', e.target.checked)}
+          type="checkbox"
+          checked={settings.editorWordWrap}
+          onChange={(e) => update('editorWordWrap', e.target.checked)}
           className="setting-checkbox"
         />
       </div>
@@ -237,8 +289,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         <label htmlFor="minimap-toggle">Minimap</label>
         <input
           id="minimap-toggle"
-          type="checkbox" checked={settings.minimapEnabled}
-          onChange={e => update('minimapEnabled', e.target.checked)}
+          type="checkbox"
+          checked={settings.minimapEnabled}
+          onChange={(e) => update('minimapEnabled', e.target.checked)}
           className="setting-checkbox"
         />
       </div>
@@ -251,9 +304,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         <label htmlFor="term-font-size">Font Size</label>
         <input
           id="term-font-size"
-          type="number" min={8} max={20}
+          type="number"
+          min={8}
+          max={20}
           value={settings.terminalFontSize}
-          onChange={e => update('terminalFontSize', parseInt(e.target.value) || 11)}
+          onChange={(e) => update('terminalFontSize', parseInt(e.target.value) || 11)}
           className="setting-input"
         />
         <span className="setting-hint">Refresh terminals to apply</span>
@@ -263,12 +318,14 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         <select
           id="term-font-family"
           value={settings.terminalFontFamily}
-          onChange={e => update('terminalFontFamily', e.target.value)}
+          onChange={(e) => update('terminalFontFamily', e.target.value)}
           className="setting-select"
           style={{ fontFamily: `${settings.terminalFontFamily}, monospace` }}
         >
-          {FONT_FAMILIES.map(f => (
-            <option key={f} value={f}>{f}</option>
+          {FONT_FAMILIES.map((f) => (
+            <option key={f} value={f}>
+              {f}
+            </option>
           ))}
         </select>
       </div>
@@ -279,7 +336,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             id="term-bg-color"
             type="color"
             value={settings.terminalBgColor}
-            onChange={e => update('terminalBgColor', e.target.value)}
+            onChange={(e) => update('terminalBgColor', e.target.value)}
             className="color-input"
           />
           <span className="color-hex">{settings.terminalBgColor}</span>
@@ -290,16 +347,22 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         <div className="slider-group">
           <input
             id="term-opacity"
-            type="range" min={0.3} max={1} step={0.05}
+            type="range"
+            min={0.3}
+            max={1}
+            step={0.05}
             value={settings.terminalOpacity}
-            onChange={e => update('terminalOpacity', parseFloat(e.target.value))}
+            onChange={(e) => update('terminalOpacity', parseFloat(e.target.value))}
             className="setting-range"
           />
           <span className="slider-value">{Math.round(settings.terminalOpacity * 100)}%</span>
         </div>
       </div>
       {/* Live preview */}
-      <div className="term-preview-card" style={{ backgroundColor: settings.terminalBgColor, opacity: settings.terminalOpacity }}>
+      <div
+        className="term-preview-card"
+        style={{ backgroundColor: settings.terminalBgColor, opacity: settings.terminalOpacity }}
+      >
         <div className="term-preview-titlebar">
           <span className="term-preview-dot term-preview-dot--red" aria-hidden="true" />
           <span className="term-preview-dot term-preview-dot--yellow" aria-hidden="true" />
@@ -308,9 +371,13 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         </div>
         <pre
           className="term-preview-content"
-          style={{ fontFamily: settings.terminalFontFamily, fontSize: settings.terminalFontSize, color: '#4ade80' }}
+          style={{
+            fontFamily: settings.terminalFontFamily,
+            fontSize: settings.terminalFontSize,
+            color: '#4ade80',
+          }}
         >
-{`$ echo "hello from tto"\nhello from tto\n\n$ `}
+          {`$ echo "hello from tto"\nhello from tto\n\n$ `}
         </pre>
       </div>
     </>
@@ -318,7 +385,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
   const renderAppearance = () => (
     <div className="theme-grid">
-      {THEMES.map(t => (
+      {THEMES.map((t) => (
         <button
           key={t.id}
           className={`theme-btn ${settings.theme === t.id ? 'active' : ''}`}
@@ -342,15 +409,19 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         <select
           id="lang-select"
           value={settings.language}
-          onChange={e => update('language', e.target.value)}
+          onChange={(e) => update('language', e.target.value)}
           className="setting-select"
         >
-          {LANGUAGES.map(l => (
-            <option key={l.code} value={l.code}>{l.label}</option>
+          {LANGUAGES.map((l) => (
+            <option key={l.code} value={l.code}>
+              {l.label}
+            </option>
           ))}
         </select>
       </div>
-      <p className="setting-note">Localization is applied after restart. English (en) is the default.</p>
+      <p className="setting-note">
+        Localization is applied after restart. English (en) is the default.
+      </p>
     </>
   );
 
@@ -361,9 +432,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           {settings.githubUsername ? settings.githubUsername.charAt(0).toUpperCase() : '?'}
         </div>
         <div className="account-profile-info">
-          <div className="account-profile-name">
-            {settings.githubUsername || 'Not signed in'}
-          </div>
+          <div className="account-profile-name">{settings.githubUsername || 'Not signed in'}</div>
           <div className="account-profile-sub">
             {settings.githubUsername ? `@${settings.githubUsername}` : 'Sign in to sync settings'}
           </div>
@@ -376,7 +445,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           }}
         >
           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-8.2 0 0 .56-.21 2.2.82.32.11.63.16.94.16z"/>
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-8.2 0 0 .56-.21 2.2.82.32.11.63.16.94.16z" />
           </svg>
           {settings.githubUsername ? 'Change Account' : 'Sign in with GitHub'}
         </button>
@@ -391,11 +460,14 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           type="password"
           placeholder="sk-… (stored locally only)"
           value={settings.apikey}
-          onChange={e => update('apikey', e.target.value)}
+          onChange={(e) => update('apikey', e.target.value)}
           className="setting-input apikey-input"
         />
       </div>
-      <p className="setting-note">API keys are stored in localStorage on your device. They are never transmitted to third parties.</p>
+      <p className="setting-note">
+        API keys are stored in localStorage on your device. They are never transmitted to third
+        parties.
+      </p>
     </>
   );
 
@@ -427,27 +499,38 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         </div>
         <div className="setting-row">
           <label>Build Date</label>
-          <span className="about-date">{new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</span>
+          <span className="about-date">
+            {new Date().toLocaleDateString('en-US', {
+              year: 'numeric',
+              month: 'long',
+              day: 'numeric',
+            })}
+          </span>
         </div>
       </div>
       <div className="about-links">
         <a
           href="https://github.com/kennethaman/tto"
           className="about-link"
-          onClick={(e) => { e.preventDefault(); (window as any).__tto_external_navigate?.('https://github.com/kennethaman/tto'); }}
+          onClick={(e) => {
+            e.preventDefault();
+            (window as any).__tto_external_navigate?.('https://github.com/kennethaman/tto');
+          }}
         >
           <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-8.2 0 0 .56-.21 2.2.82.32.11.63.16.94.16z"/>
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-8.2 0 0 .56-.21 2.2.82.32.11.63.16.94.16z" />
           </svg>
           GitHub Repository
         </a>
         <a
           href="#docs"
           className="about-link"
-          onClick={e => { e.preventDefault(); }}
+          onClick={(e) => {
+            e.preventDefault();
+          }}
         >
           <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <path d="M2 2a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H2zm0 1h12a1 1 0 0 1 1 1v1H1V4a1 1 0 0 1 1-1zM1 13V6h12v7H1z"/>
+            <path d="M2 2a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H2zm0 1h12a1 1 0 0 1 1 1v1H1V4a1 1 0 0 1 1-1zM1 13V6h12v7H1z" />
           </svg>
           Documentation
         </a>
@@ -460,30 +543,39 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
   const renderContent = () => {
     switch (activeCategory) {
-      case 'editor':      return renderEditor();
-      case 'terminal':    return renderTerminal();
-      case 'appearance':  return renderAppearance();
-      case 'language':    return renderLanguage();
-      case 'account':     return renderAccount();
-      case 'shortcuts':   return renderShortcuts();
-      case 'about':       return renderAbout();
-      default:            return null;
+      case 'editor':
+        return renderEditor();
+      case 'terminal':
+        return renderTerminal();
+      case 'appearance':
+        return renderAppearance();
+      case 'language':
+        return renderLanguage();
+      case 'account':
+        return renderAccount();
+      case 'shortcuts':
+        return renderShortcuts();
+      case 'about':
+        return renderAbout();
+      default:
+        return null;
     }
   };
 
-  const categoryIcon = (id: CategoryId) => CATEGORIES.find(c => c.id === id)!.icon;
+  const categoryIcon = (id: CategoryId) => CATEGORIES.find((c) => c.id === id)!.icon;
 
   return (
     <div
       className="settings-overlay"
       ref={overlayRef}
-      onClick={e => { if (e.target === overlayRef.current) onClose(); }}
+      onClick={(e) => {
+        if (e.target === overlayRef.current) onClose();
+      }}
       role="dialog"
       aria-modal="true"
       aria-label="Settings"
     >
       <div className="settings-modal">
-
         {/* Header */}
         <div className="settings-header">
           <h2>Settings</h2>
@@ -494,13 +586,15 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
         {/* Search bar */}
         <div className="settings-search-bar">
-          <span className="settings-search-icon" aria-hidden="true">🔍</span>
+          <span className="settings-search-icon" aria-hidden="true">
+            🔍
+          </span>
           <input
             ref={searchRef}
             type="text"
             placeholder="Search settings…"
             value={search}
-            onChange={e => setSearch(e.target.value)}
+            onChange={(e) => setSearch(e.target.value)}
             className="settings-search-input"
             aria-label="Search settings"
           />
@@ -518,14 +612,19 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         <div className="settings-body">
           {/* Category navigation */}
           <nav className="settings-nav" aria-label="Settings sections">
-            {CATEGORIES.filter(cat => filteredCategories.includes(cat.id)).map(cat => (
+            {CATEGORIES.filter((cat) => filteredCategories.includes(cat.id)).map((cat) => (
               <button
                 key={cat.id}
                 className={`settings-nav-item ${activeCategory === cat.id ? 'active' : ''}`}
-                onClick={() => { setActiveCategory(cat.id); setSearch(''); }}
+                onClick={() => {
+                  setActiveCategory(cat.id);
+                  setSearch('');
+                }}
                 aria-current={activeCategory === cat.id ? 'page' : undefined}
               >
-                <span className="settings-nav-icon" aria-hidden="true">{cat.icon}</span>
+                <span className="settings-nav-icon" aria-hidden="true">
+                  {cat.icon}
+                </span>
                 <span>{cat.label}</span>
               </button>
             ))}
@@ -538,8 +637,10 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           <div className="settings-content-panel">
             <div className="settings-section">
               <h3>
-                <span className="settings-section-icon" aria-hidden="true">{categoryIcon(activeCategory)}</span>
-                {CATEGORIES.find(c => c.id === activeCategory)?.label}
+                <span className="settings-section-icon" aria-hidden="true">
+                  {categoryIcon(activeCategory)}
+                </span>
+                {CATEGORIES.find((c) => c.id === activeCategory)?.label}
               </h3>
               {renderContent()}
             </div>

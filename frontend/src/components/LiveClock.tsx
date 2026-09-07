@@ -11,7 +11,10 @@ export function LiveClock() {
   return (
     <div className="live-clock">
       <span className="pulse"></span>
-      <span>{now.toLocaleTimeString()} · {now.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}</span>
+      <span>
+        {now.toLocaleTimeString()} ·{' '}
+        {now.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' })}
+      </span>
     </div>
   );
 }

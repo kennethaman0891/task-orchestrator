@@ -14,7 +14,6 @@ import type { FileEntry } from '../api/client';
 import type { TerminalEntry } from '../types';
 import type { Workspace } from '../workspace';
 import { extractDropPaths } from '../terminal/dropPaths';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 
 type SidebarTab = 'explorer' | 'search' | 'git' | 'settings' | 'golive' | 'runner' | 'browser';
 
@@ -33,7 +32,9 @@ interface Props {
   openFiles: { path: string; name: string; dirty?: boolean }[];
   activeFile: string | null;
   setActiveFile: (path: string) => void;
-  setOpenFiles: React.Dispatch<React.SetStateAction<{ path: string; name: string; dirty?: boolean }[]>>;
+  setOpenFiles: React.Dispatch<
+    React.SetStateAction<{ path: string; name: string; dirty?: boolean }[]>
+  >;
   handleOpenFile: (path: string, name: string, lineNumber?: number) => void;
   onToast: (msg: string, error?: boolean) => void;
   /** Workspace project path — file tree loads from this directory */
@@ -434,7 +435,11 @@ export function IDEView({
         { label: 'shell', cmd: 'shell', desc: 'Open a Python shell with Django environment' },
         { label: 'check', cmd: 'check', desc: 'Check for common problems in the project' },
         { label: 'test', cmd: 'test', desc: 'Run tests for all installed apps' },
-        { label: 'diffsettings', cmd: 'diffsettings', desc: 'Display differences between settings and defaults' },
+        {
+          label: 'diffsettings',
+          cmd: 'diffsettings',
+          desc: 'Display differences between settings and defaults',
+        },
       ],
     },
     {
@@ -442,11 +447,23 @@ export function IDEView({
       commands: [
         { label: 'migrate', cmd: 'migrate', desc: 'Apply migrations' },
         { label: 'makemigrations', cmd: 'makemigrations', desc: 'Create new migrations' },
-        { label: 'showmigrations', cmd: 'showmigrations', desc: 'Show all migrations and their status' },
+        {
+          label: 'showmigrations',
+          cmd: 'showmigrations',
+          desc: 'Show all migrations and their status',
+        },
         { label: 'sqlmigrate', cmd: 'sqlmigrate', desc: 'Print SQL for a migration' },
         { label: 'sqlflush', cmd: 'sqlflush', desc: 'Print SQL to flush the database' },
-        { label: 'sqlsequencereset', cmd: 'sqlsequencereset', desc: 'Print SQL to reset sequences' },
-        { label: 'squashmigrations', cmd: 'squashmigrations', desc: 'Squash multiple migrations into one' },
+        {
+          label: 'sqlsequencereset',
+          cmd: 'sqlsequencereset',
+          desc: 'Print SQL to reset sequences',
+        },
+        {
+          label: 'squashmigrations',
+          cmd: 'squashmigrations',
+          desc: 'Squash multiple migrations into one',
+        },
         { label: 'dbshell', cmd: 'dbshell', desc: 'Open database shell' },
         { label: 'inspectdb', cmd: 'inspectdb', desc: 'Introspect database and create models' },
         { label: 'flush', cmd: 'flush', desc: 'Flush the database (delete all data)' },
@@ -459,7 +476,11 @@ export function IDEView({
     {
       group: 'Static / Files',
       commands: [
-        { label: 'collectstatic', cmd: 'collectstatic', desc: 'Collect static files into STATIC_ROOT' },
+        {
+          label: 'collectstatic',
+          cmd: 'collectstatic',
+          desc: 'Collect static files into STATIC_ROOT',
+        },
         { label: 'findstatic', cmd: 'findstatic', desc: 'Find static files' },
         { label: 'startapp', cmd: 'startapp', desc: 'Create a new Django app' },
         { label: 'startproject', cmd: 'startproject', desc: 'Create a new Django project' },
@@ -468,8 +489,16 @@ export function IDEView({
     {
       group: 'I18n',
       commands: [
-        { label: 'makemessages', cmd: 'makemessages', desc: 'Create message files for translation' },
-        { label: 'compilemessages', cmd: 'compilemessages', desc: 'Compile message files to .mo format' },
+        {
+          label: 'makemessages',
+          cmd: 'makemessages',
+          desc: 'Create message files for translation',
+        },
+        {
+          label: 'compilemessages',
+          cmd: 'compilemessages',
+          desc: 'Compile message files to .mo format',
+        },
       ],
     },
     {
@@ -514,22 +543,35 @@ export function IDEView({
     }
   };
 
-  const runQuickCommand = async (cmd: string) => {
+  /** Shared runner for the pill buttons + the More ▾ dropdown.  Auto-opens the
+   *  dedicated IDE terminal when none is attached, expands the collapsed bottom
+   *  panel so the user SEES the command run, and never fails silently — a click
+   *  either lands in the terminal (or an error toast explains why not). */
+  const runCommandInTerminal = async (cmd: string) => {
     let targetTty: string | null = terminalSessionId ?? null;
     if (!targetTty && onEnsureTerminal) {
-      targetTty = await onEnsureTerminal();
+      try {
+        targetTty = await onEnsureTerminal();
+      } catch {
+        targetTty = null;
+      }
     }
-    if (!targetTty || !onSendCommand) return;
-    onSendCommand(targetTty, cmd);
+    if (!targetTty || !onSendCommand) {
+      onToast?.('No terminal available — open or start a workspace terminal first', true);
+      return;
+    }
+    setTermCollapsed(false); // reveal the bottom terminal so output is visible
+    try {
+      await onSendCommand(targetTty, cmd);
+    } catch {
+      onToast?.(`Failed to run ${cmd}`, true);
+    }
   };
 
-  const runDropdownCommand = async (cmd: string) => {
-    let targetTty: string | null = terminalSessionId ?? null;
-    if (!targetTty && onEnsureTerminal) {
-      targetTty = await onEnsureTerminal();
-    }
-    if (!targetTty || !onSendCommand) return;
-    onSendCommand(targetTty, `python3 manage.py ${cmd}`);
+  const runQuickCommand = (cmd: string) => runCommandInTerminal(cmd);
+
+  const runDropdownCommand = (cmd: string) => {
+    runCommandInTerminal(`python3 manage.py ${cmd}`);
     setShowCommandDropdown(false);
   };
 
@@ -544,9 +586,8 @@ export function IDEView({
       const ext = name.split('.').pop()?.toLowerCase() || '';
       if (ext === 'html' || ext === 'htm' || ext === 'svg') {
         const projectIdx = activeFile.indexOf(projectPath || '');
-        const relPath = projectIdx >= 0
-          ? activeFile.slice(projectIdx + (projectPath?.length || 0) + 1)
-          : name;
+        const relPath =
+          projectIdx >= 0 ? activeFile.slice(projectIdx + (projectPath?.length || 0) + 1) : name;
         return `${livePreviewUrl}/${relPath}`;
       }
     }
@@ -596,44 +637,131 @@ export function IDEView({
 
   return (
     <div className="ide-container">
-      {/* Title Bar */}
+      {/* Title Bar — hamburger + logo on the left, brand title centred.
+          The redundant yellow/green/red window-control buttons were removed:
+          they duplicated the OS window chrome and silently no-op'd without
+          window permissions. */}
       <div className="ide-titlebar">
         <div className="ide-titlebar-left">
-          <button className="ide-menu-btn" onClick={() => setSidebarHidden((v) => !v)} title={sidebarHidden ? 'Show Sidebar' : 'Hide Sidebar'}>☰</button>
-          <img src="/desktop-icon.png" alt="tto Terminal Task Orchestrator logo" className="ide-logo" />
-          <span className="ide-app-name">tto — Terminal Task Orchestrator</span>
+          <button
+            className="ide-menu-btn"
+            onClick={() => setSidebarHidden((v) => !v)}
+            title={sidebarHidden ? 'Show Sidebar' : 'Hide Sidebar'}
+          >
+            ☰
+          </button>
+          <img src="/desktop-icon.png" alt="TTO IDE logo" className="ide-logo" />
         </div>
         <div className="ide-titlebar-center">
+          <span className="ide-brand">TTO IDE</span>
           {activeFile && <span className="ide-titlebar-file">{activeFile}</span>}
-        </div>
-        <div className="ide-titlebar-right">
-          <button className="ide-titlebar-btn" title="Minimize" onClick={() => { try { getCurrentWindow().minimize(); } catch { /* plain-browser dev: no-op */ } }}>−</button>
-          <button className="ide-titlebar-btn" title="Maximize" onClick={() => { try { getCurrentWindow().toggleMaximize(); } catch { /* plain-browser dev: no-op */ } }}>□</button>
-          <button className="ide-titlebar-btn ide-close" title="Close" onClick={() => { try { getCurrentWindow().close(); } catch { /* plain-browser dev: no-op */ } }}>✕</button>
         </div>
       </div>
 
       <div className="ide-body">
-      {/* Activity Bar */}
-      <div className="ide-activity-bar">
-        <button className={`ide-activity-btn ${sidebarTab === 'explorer' ? 'active' : ''}`} onClick={() => { setSidebarHidden(false); setSidebarTab('explorer'); }} title="Explorer (Cmd+Shift+E)">📁</button>
-        <button className={`ide-activity-btn ${sidebarTab === 'search' ? 'active' : ''}`} onClick={() => { setSidebarHidden(false); setSidebarTab('search'); }} title="Search (Cmd+Shift+F)">🔍</button>
-        <button className={`ide-activity-btn ${sidebarTab === 'git' ? 'active' : ''}`} onClick={() => { setSidebarHidden(false); setSidebarTab('git'); }} title="Source Control (Cmd+Shift+G)">⎇</button>
-        <button className={`ide-activity-btn ${sidebarTab === 'runner' ? 'active' : ''}`} onClick={() => { setSidebarHidden(false); setSidebarTab('runner'); }} title="Run / Compile (Cmd+Shift+R)">▶</button>
-        <button className={`ide-activity-btn ${sidebarTab === 'golive' ? 'active' : ''}`} onClick={() => { setSidebarHidden(false); setSidebarTab('golive'); }} title="Go Live">🌐</button>
-        <button className={`ide-activity-btn ide-activity-google ${sidebarTab === 'browser' ? 'active' : ''}`} onClick={() => { setSidebarTab('browser'); setBrowserOpen(true); }} title="Browser (Ctrl+Shift+B)" aria-label="Google browser">
-          <svg width="20" height="20" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-            <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-            <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-            <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
-            <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
-          </svg>
-        </button>
-        <button className={`ide-activity-btn ${sidebarTab === 'settings' ? 'active' : ''}`} onClick={() => { setSidebarHidden(false); setSettingsOpen((o) => !o); }} title="Settings">⚙</button>
-      </div>
+        {/* Activity Bar */}
+        <div className="ide-activity-bar">
+          <button
+            className={`ide-activity-btn ${sidebarTab === 'explorer' ? 'active' : ''}`}
+            onClick={() => {
+              setSidebarHidden(false);
+              setSidebarTab('explorer');
+            }}
+            title="Explorer (Cmd+Shift+E)"
+          >
+            📁
+          </button>
+          <button
+            className={`ide-activity-btn ${sidebarTab === 'search' ? 'active' : ''}`}
+            onClick={() => {
+              setSidebarHidden(false);
+              setSidebarTab('search');
+            }}
+            title="Search (Cmd+Shift+F)"
+          >
+            🔍
+          </button>
+          <button
+            className={`ide-activity-btn ${sidebarTab === 'git' ? 'active' : ''}`}
+            onClick={() => {
+              setSidebarHidden(false);
+              setSidebarTab('git');
+            }}
+            title="Source Control (Cmd+Shift+G)"
+          >
+            ⎇
+          </button>
+          <button
+            className={`ide-activity-btn ${sidebarTab === 'runner' ? 'active' : ''}`}
+            onClick={() => {
+              setSidebarHidden(false);
+              setSidebarTab('runner');
+            }}
+            title="Run / Compile (Cmd+Shift+R)"
+          >
+            ▶
+          </button>
+          <button
+            className={`ide-activity-btn ${sidebarTab === 'golive' ? 'active' : ''}`}
+            onClick={() => {
+              setSidebarHidden(false);
+              setSidebarTab('golive');
+            }}
+            title="Go Live"
+          >
+            🌐
+          </button>
+          <button
+            className={`ide-activity-btn ide-activity-google ${sidebarTab === 'browser' ? 'active' : ''}`}
+            onClick={() => {
+              setSidebarTab('browser');
+              setBrowserOpen(true);
+            }}
+            title="Browser (Ctrl+Shift+B)"
+            aria-label="Google browser"
+          >
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+            >
+              <path
+                fill="#4285F4"
+                d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+              />
+              <path
+                fill="#34A853"
+                d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+              />
+            </svg>
+          </button>
+          <button
+            className={`ide-activity-btn ${sidebarTab === 'settings' ? 'active' : ''}`}
+            onClick={() => {
+              setSidebarHidden(false);
+              setSettingsOpen((o) => !o);
+            }}
+            title="Settings"
+          >
+            ⚙
+          </button>
+        </div>
 
         {/* Sidebar */}
-        <div className={`ide-sidebar${sidebarHidden ? ' hidden' : ''}`} style={{ width: sidebarWidth }}>
+        <div
+          className={`ide-sidebar${sidebarHidden ? ' hidden' : ''}`}
+          style={{ width: sidebarWidth }}
+        >
           <div className="ide-sidebar-header">
             <span className="ide-sidebar-title">
               {sidebarTab === 'explorer' && 'Explorer'}
@@ -644,13 +772,18 @@ export function IDEView({
               {sidebarTab === 'browser' && 'Browser'}
               {sidebarTab === 'settings' && 'Settings'}
             </span>
-            <button className="ide-sidebar-close" onClick={() => setSidebarHidden(true)}>×</button>
+            <button className="ide-sidebar-close" onClick={() => setSidebarHidden(true)}>
+              ×
+            </button>
           </div>
 
           {/* Workspace selector — shown at top of sidebar when workspaces prop is provided */}
           {workspaces && workspaces.length > 1 && sidebarTab === 'explorer' && (
             <div className="ide-workspace-selector">
-              <div className="ide-terminal-badge" title={hasActiveTerminal ? 'Terminal active in this workspace' : undefined}>
+              <div
+                className="ide-terminal-badge"
+                title={hasActiveTerminal ? 'Terminal active in this workspace' : undefined}
+              >
                 {hasActiveTerminal ? '● Terminal' : '○ No terminal'}
               </div>
               <select
@@ -659,7 +792,9 @@ export function IDEView({
                 onChange={handleWorkspaceChange}
               >
                 {workspaces.map((ws) => (
-                  <option key={ws.id} value={ws.id}>{ws.name}</option>
+                  <option key={ws.id} value={ws.id}>
+                    {ws.name}
+                  </option>
                 ))}
               </select>
             </div>
@@ -667,47 +802,59 @@ export function IDEView({
 
           <div className="ide-sidebar-content">
             {sidebarTab === 'explorer' && !treeLoading && (
-              <FileTree nodes={fileTree} onFileClick={handleFileClick} activeFile={activeFile} expandedDirs={expandedDirs} loadingDirs={loadingDirs} />
+              <FileTree
+                nodes={fileTree}
+                onFileClick={handleFileClick}
+                activeFile={activeFile}
+                expandedDirs={expandedDirs}
+                loadingDirs={loadingDirs}
+              />
             )}
             {sidebarTab === 'explorer' && treeLoading && (
               <div className="ide-loading">Loading files...</div>
             )}
             {sidebarTab === 'search' && (
-              <SearchPanel searchPath={projectPath} onClose={() => setSidebarTab('explorer')} onOpenFile={handleOpenFile} />
+              <SearchPanel
+                searchPath={projectPath}
+                onClose={() => setSidebarTab('explorer')}
+                onOpenFile={handleOpenFile}
+              />
             )}
             {sidebarTab === 'git' && (
-              <GitSourceControl onToast={onToast} onOpenFile={handleOpenFile} workspacePath={projectPath} />
-            )}              {sidebarTab === 'settings' && (
-                <SettingsContent onToast={onToast} />
-              )}
-              {sidebarTab === 'golive' && (
-                <GoLivePanel
-                  projectPath={projectPath}
-                  activeFile={activeFile}
-                  onOpenPreview={() => setLivePreview(true)}
-                  onPreviewReady={handlePreviewReady}
-                  onBrowserNavigate={onBrowserNavigate}
-                />
-              )}
-              {sidebarTab === 'browser' && (
-                <EmbeddedBrowser
-                  url={browserUrl}
-                  onUrlChange={setBrowserUrl}
-                  onNavigate={onBrowserNavigate}
-                  initialHistory={browserHistory}
-                  initialHistoryIndex={browserHistoryIndex}
-                />
-              )}
-              {sidebarTab === 'runner' && (
-                <CodeRunner
-                  activeFile={activeFile}
-                  activeFileName={activeFile?.split('/').pop()}
-                  terminals={terminals}
-                  onSendCommand={onSendCommand}
-                  preferredTty={availableTerminals[0]?.tty}
-                />
-              )}
-
+              <GitSourceControl
+                onToast={onToast}
+                onOpenFile={handleOpenFile}
+                workspacePath={projectPath}
+              />
+            )}{' '}
+            {sidebarTab === 'settings' && <SettingsContent onToast={onToast} />}
+            {sidebarTab === 'golive' && (
+              <GoLivePanel
+                projectPath={projectPath}
+                activeFile={activeFile}
+                onOpenPreview={() => setLivePreview(true)}
+                onPreviewReady={handlePreviewReady}
+                onBrowserNavigate={onBrowserNavigate}
+              />
+            )}
+            {sidebarTab === 'browser' && (
+              <EmbeddedBrowser
+                url={browserUrl}
+                onUrlChange={setBrowserUrl}
+                onNavigate={onBrowserNavigate}
+                initialHistory={browserHistory}
+                initialHistoryIndex={browserHistoryIndex}
+              />
+            )}
+            {sidebarTab === 'runner' && (
+              <CodeRunner
+                activeFile={activeFile}
+                activeFileName={activeFile?.split('/').pop()}
+                terminals={terminals}
+                onSendCommand={onSendCommand}
+                preferredTty={availableTerminals[0]?.tty}
+              />
+            )}
             {/* Terminal Command Section — shown when terminals are available */}
             {sidebarTab === 'explorer' && availableTerminals.length > 0 && (
               <div className="ide-terminal-section">
@@ -722,7 +869,8 @@ export function IDEView({
                     {availableTerminals.length === 0 && <option value="">No terminals</option>}
                     {availableTerminals.map((t) => (
                       <option key={t.tty} value={t.tty}>
-                        {t.tty}{t.agent ? ` · ${t.agent}` : ''}
+                        {t.tty}
+                        {t.agent ? ` · ${t.agent}` : ''}
                       </option>
                     ))}
                   </select>
@@ -753,61 +901,82 @@ export function IDEView({
           </div>
 
           {/* Send-to-Terminal panel — only when explorer tab, workspaces provided, and active workspace has terminals */}
-          {sidebarTab === 'explorer' && !!workspaces && availableTerminals.length > 0 && onSendToTerminal && (
-            <div className="ide-send-panel">
-              <div className="ide-send-panel-title">Send to Terminal</div>
-              <div className="ide-send-row">
-                <select
-                  className="ide-send-select"
-                  value={selectedTty}
-                  onChange={(e) => setSelectedTty(e.target.value)}
-                >
-                  {availableTerminals.length === 0 && <option value="">No terminals</option>}
-                  {availableTerminals.map((t) => (
-                    <option key={t.tty} value={t.tty}>
-                      {t.tty}{t.agent ? ` · ${t.agent}` : ''}
-                    </option>
-                  ))}
-                </select>
+          {sidebarTab === 'explorer' &&
+            !!workspaces &&
+            availableTerminals.length > 0 &&
+            onSendToTerminal && (
+              <div className="ide-send-panel">
+                <div className="ide-send-panel-title">Send to Terminal</div>
+                <div className="ide-send-row">
+                  <select
+                    className="ide-send-select"
+                    value={selectedTty}
+                    onChange={(e) => setSelectedTty(e.target.value)}
+                  >
+                    {availableTerminals.length === 0 && <option value="">No terminals</option>}
+                    {availableTerminals.map((t) => (
+                      <option key={t.tty} value={t.tty}>
+                        {t.tty}
+                        {t.agent ? ` · ${t.agent}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="ide-send-row">
+                  <select
+                    className="ide-send-select"
+                    value={selectedFilePath}
+                    onChange={(e) => setSelectedFilePath(e.target.value)}
+                  >
+                    <option value="">Select a file…</option>
+                    {availableFiles.map((f) => (
+                      <option key={f.path} value={f.path}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="ide-send-row">
+                  <button
+                    className="ide-send-btn"
+                    disabled={!selectedTty || !selectedFilePath || sending}
+                    onClick={handleSendToTerminal}
+                  >
+                    {sending ? 'Sending…' : 'Send'}
+                  </button>
+                </div>
               </div>
-              <div className="ide-send-row">
-                <select
-                  className="ide-send-select"
-                  value={selectedFilePath}
-                  onChange={(e) => setSelectedFilePath(e.target.value)}
-                >
-                  <option value="">Select a file…</option>
-                  {availableFiles.map((f) => (
-                    <option key={f.path} value={f.path}>{f.name}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="ide-send-row">
-                <button
-                  className="ide-send-btn"
-                  disabled={!selectedTty || !selectedFilePath || sending}
-                  onClick={handleSendToTerminal}
-                >
-                  {sending ? 'Sending…' : 'Send'}
-                </button>
-              </div>
-            </div>
-          )}
+            )}
         </div>
 
         {/* Resize Handle */}
-        <div className={`ide-resize-h${sidebarHidden ? ' hidden' : ''}`} onMouseDown={handleResizeH} />
+        <div
+          className={`ide-resize-h${sidebarHidden ? ' hidden' : ''}`}
+          onMouseDown={handleResizeH}
+        />
 
         {/* Editor Area */}
         <div className="ide-editor-area">
           {/* Tabs */}
           <div className="ide-editor-tabs">
             {openFiles.map((f) => (
-              <button key={f.path} className={`ide-tab ${f.path === activeFile ? 'active' : ''}${f.dirty ? ' dirty' : ''}`} onClick={() => setActiveFile(f.path)}>
+              <button
+                key={f.path}
+                className={`ide-tab ${f.path === activeFile ? 'active' : ''}${f.dirty ? ' dirty' : ''}`}
+                onClick={() => setActiveFile(f.path)}
+              >
                 <span className="ide-tab-icon">{fileIcon(f.name)}</span>
                 <span className="ide-tab-name">{f.name}</span>
                 {f.dirty && <span className="dirty-dot-mini">●</span>}
-                <span className="ide-tab-close" onClick={(e) => { e.stopPropagation(); closeFile(f.path); }}>×</span>
+                <span
+                  className="ide-tab-close"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeFile(f.path);
+                  }}
+                >
+                  ×
+                </span>
               </button>
             ))}
           </div>
@@ -846,53 +1015,69 @@ export function IDEView({
               <div className="ide-welcome">
                 <img src="/desktop-icon.png" alt="tto" className="ide-welcome-logo" />
                 <h1>Welcome to tto IDE</h1>
-                <p className="ide-welcome-sub">Terminal Task Orchestrator — Code, Command, Conquer</p>
+                <p className="ide-welcome-sub">
+                  Terminal Task Orchestrator — Code, Command, Conquer
+                </p>
                 <p>Select a file from Explorer to start editing</p>
                 <div className="ide-shortcuts">
-                  <span className="ide-shortcut"><kbd>⌘P</kbd> Command Palette</span>
-                  <span className="ide-shortcut"><kbd>⌘⇧F</kbd> Search Files</span>
-                  <span className="ide-shortcut"><kbd>⌘⇧G</kbd> Source Control</span>
+                  <span className="ide-shortcut">
+                    <kbd>⌘P</kbd> Command Palette
+                  </span>
+                  <span className="ide-shortcut">
+                    <kbd>⌘⇧F</kbd> Search Files
+                  </span>
+                  <span className="ide-shortcut">
+                    <kbd>⌘⇧G</kbd> Source Control
+                  </span>
                 </div>
               </div>
             )}
 
-          {/* Breadcrumbs */}
-          {activeFile && (
-            <div className="ide-breadcrumbs">
-              {(() => {
-                const segments = activeFile.split('/').filter(Boolean);
-                return segments.map((seg, idx) => {
-                  const segPath = segments.slice(0, idx + 1).join('/');
-                  return (
-                    <span key={segPath} className="ide-breadcrumb">
-                      {idx > 0 && <span className="breadcrumb-sep">/</span>}
-                      <span className="breadcrumb-part">{seg}</span>
-                    </span>
-                  );
-                });
-              })()}
-            </div>
-          )}
+            {/* Breadcrumbs */}
+            {activeFile && (
+              <div className="ide-breadcrumbs">
+                {(() => {
+                  const segments = activeFile.split('/').filter(Boolean);
+                  return segments.map((seg, idx) => {
+                    const segPath = segments.slice(0, idx + 1).join('/');
+                    return (
+                      <span key={segPath} className="ide-breadcrumb">
+                        {idx > 0 && <span className="breadcrumb-sep">/</span>}
+                        <span className="breadcrumb-part">{seg}</span>
+                      </span>
+                    );
+                  });
+                })()}
+              </div>
+            )}
 
-          {/* Editor */}
-          <div className="ide-editor-content">
-            {activeFile && (() => {
-              const file = openFiles.find((f) => f.path === activeFile);
-              return file ? (
-                <CodeEditor
-                  key={`${activeFile}:${gotoNonce}`}
-                  path={activeFile}
-                  name={file.name}
-                  onClose={() => { if (activeFile) closeFile(activeFile); }}
-                  onToast={onToast}
-                  gotoLine={(window as any).__tto_pending_goto_line || undefined}
-                  onChange={(dirty) => { setOpenFiles((prev) => prev.map((f) => f.path === activeFile ? { ...f, dirty } : f)); }}
-                  onCursor={(line, col) => setCursorPos({ line, col })}
-                />
-              ) : null;
-            })()}
+            {/* Editor */}
+            <div className="ide-editor-content">
+              {activeFile &&
+                (() => {
+                  const file = openFiles.find((f) => f.path === activeFile);
+                  return file ? (
+                    <CodeEditor
+                      key={`${activeFile}:${gotoNonce}`}
+                      path={activeFile}
+                      name={file.name}
+                      onClose={() => {
+                        if (activeFile) closeFile(activeFile);
+                      }}
+                      onToast={onToast}
+                      gotoLine={(window as any).__tto_pending_goto_line || undefined}
+                      onChange={(dirty) => {
+                        setOpenFiles((prev) =>
+                          prev.map((f) => (f.path === activeFile ? { ...f, dirty } : f)),
+                        );
+                      }}
+                      onCursor={(line, col) => setCursorPos({ line, col })}
+                    />
+                  ) : null;
+                })()}
+            </div>
           </div>
-          </div>{/* /ide-editor-center drop zone */}
+          {/* /ide-editor-center drop zone */}
 
           {/* Large Go Live preview — overlays the editor center so the user
               can SEE the live site big while editing. Closes back to the
@@ -916,11 +1101,7 @@ export function IDEView({
                 >
                   ⟳
                 </button>
-                <button
-                  className="ide-live-close"
-                  title="Close preview"
-                  onClick={closeLivePreview}
-                >
+                <button className="ide-live-close" title="Close preview" onClick={closeLivePreview}>
                   ✕
                 </button>
               </div>
@@ -945,7 +1126,10 @@ export function IDEView({
                 <button
                   className="ide-browser-overlay-btn"
                   title="Open in sidebar (small)"
-                  onClick={() => { setBrowserOpen(false); setSidebarTab('browser'); }}
+                  onClick={() => {
+                    setBrowserOpen(false);
+                    setSidebarTab('browser');
+                  }}
                 >
                   ⛶
                 </button>
@@ -972,9 +1156,7 @@ export function IDEView({
       </div>
 
       {/* Vertical Resize Handle for Terminal Panel */}
-      {!termCollapsed && (
-        <div className="ide-resize-v" onMouseDown={handleResizeV} />
-      )}
+      {!termCollapsed && <div className="ide-resize-v" onMouseDown={handleResizeV} />}
 
       {/* In-IDE Terminal Panel */}
       <div
@@ -1015,11 +1197,7 @@ export function IDEView({
               More ▾
             </button>
             {showCommandDropdown && (
-              <div
-                className="ide-command-dropdown"
-                onKeyDown={handleDropdownKeyDown}
-                role="menu"
-              >
+              <div className="ide-command-dropdown" onKeyDown={handleDropdownKeyDown} role="menu">
                 {djangoCommandGroups.map((group) => (
                   <div key={group.group} className="ide-command-dropdown-group">
                     <div className="ide-command-dropdown-group-label">{group.group}</div>
@@ -1041,13 +1219,19 @@ export function IDEView({
             )}
           </div>
           {terminalSessionId && (
-            <span className="ide-term-tty" title={terminalSessionId}>{terminalSessionId}</span>
+            <span className="ide-term-tty" title={terminalSessionId}>
+              {terminalSessionId}
+            </span>
           )}
           <button
             className="ide-term-clear"
             onClick={() => {
               if (terminalSessionId) {
-                try { TerminalManager.get(terminalSessionId)?.term?.clear(); } catch { /* noop */ }
+                try {
+                  TerminalManager.get(terminalSessionId)?.term?.clear();
+                } catch {
+                  /* noop */
+                }
               }
             }}
             title="Clear terminal output"
@@ -1074,16 +1258,22 @@ export function IDEView({
           <span className="ide-status-item">✓ Ready</span>
           {activeFile && (
             <span className="ide-status-item">
-              {openFiles.find((f) => f.path === activeFile)?.dirty && <span className="ide-status-dirty-dot">●</span>}
+              {openFiles.find((f) => f.path === activeFile)?.dirty && (
+                <span className="ide-status-dirty-dot">●</span>
+              )}
               {activeFile.split('/').pop()}
             </span>
           )}
         </div>
         <div className="ide-status-right">
-          <span className="ide-status-item ide-cursor-pos">{cursorPos ? `Ln ${cursorPos.line}, Col ${cursorPos.col}` : 'Ln 1, Col 1'}</span>
+          <span className="ide-status-item ide-cursor-pos">
+            {cursorPos ? `Ln ${cursorPos.line}, Col ${cursorPos.col}` : 'Ln 1, Col 1'}
+          </span>
           <span className="ide-status-item">UTF-8</span>
           <span className="ide-status-item">LF</span>
-          {openFiles.some((f) => f.dirty) && <span className="ide-status-item ide-dirty">● Dirty</span>}
+          {openFiles.some((f) => f.dirty) && (
+            <span className="ide-status-item ide-dirty">● Dirty</span>
+          )}
         </div>
       </div>
 
@@ -1092,7 +1282,13 @@ export function IDEView({
   );
 }
 
-function FileTree({ nodes, onFileClick, activeFile, expandedDirs, loadingDirs }: {
+function FileTree({
+  nodes,
+  onFileClick,
+  activeFile,
+  expandedDirs,
+  loadingDirs,
+}: {
   nodes: TreeNode[];
   onFileClick: (node: TreeNode) => void;
   activeFile: string | null;
@@ -1102,13 +1298,26 @@ function FileTree({ nodes, onFileClick, activeFile, expandedDirs, loadingDirs }:
   return (
     <div className="ide-file-tree">
       {nodes.map((node) => (
-        <TreeNodeItem key={node.path} node={node} onFileClick={onFileClick} activeFile={activeFile} expandedDirs={expandedDirs} loadingDirs={loadingDirs} />
+        <TreeNodeItem
+          key={node.path}
+          node={node}
+          onFileClick={onFileClick}
+          activeFile={activeFile}
+          expandedDirs={expandedDirs}
+          loadingDirs={loadingDirs}
+        />
       ))}
     </div>
   );
 }
 
-function TreeNodeItem({ node, onFileClick, activeFile, expandedDirs, loadingDirs }: {
+function TreeNodeItem({
+  node,
+  onFileClick,
+  activeFile,
+  expandedDirs,
+  loadingDirs,
+}: {
   node: TreeNode;
   onFileClick: (node: TreeNode) => void;
   activeFile: string | null;
@@ -1147,7 +1356,9 @@ function TreeNodeItem({ node, onFileClick, activeFile, expandedDirs, loadingDirs
       >
         {node.isDir ? (
           <>
-            <span className="ide-tree-toggle" title={isExpanded ? 'Collapse' : 'Expand'}>{isLoading ? '⟳' : isExpanded ? '▾' : '▸'}</span>
+            <span className="ide-tree-toggle" title={isExpanded ? 'Collapse' : 'Expand'}>
+              {isLoading ? '⟳' : isExpanded ? '▾' : '▸'}
+            </span>
             <span className="ide-tree-icon">📁</span>
           </>
         ) : (
@@ -1159,7 +1370,14 @@ function TreeNodeItem({ node, onFileClick, activeFile, expandedDirs, loadingDirs
       {node.isDir && isExpanded && node.children && node.children.length > 0 && (
         <div className="ide-tree-children">
           {node.children.map((child) => (
-            <TreeNodeItem key={child.path} node={child} onFileClick={onFileClick} activeFile={activeFile} expandedDirs={expandedDirs} loadingDirs={loadingDirs} />
+            <TreeNodeItem
+              key={child.path}
+              node={child}
+              onFileClick={onFileClick}
+              activeFile={activeFile}
+              expandedDirs={expandedDirs}
+              loadingDirs={loadingDirs}
+            />
           ))}
         </div>
       )}
@@ -1168,10 +1386,34 @@ function TreeNodeItem({ node, onFileClick, activeFile, expandedDirs, loadingDirs
 }
 
 function SettingsContent({ onToast }: { onToast?: (msg: string, error?: boolean) => void }) {
-  const [fontSize, setFontSize] = useState(() => { try { return parseInt(localStorage.getItem('editorFontSize') || '14'); } catch { return 14; } });
-  const [tabSize, setTabSize] = useState(() => { try { return parseInt(localStorage.getItem('editorTabSize') || '2'); } catch { return 2; } });
-  const [wordWrap, setWordWrap] = useState(() => { try { return localStorage.getItem('editorWordWrap') !== 'false'; } catch { return true; } });
-  const [minimapEnabled, setMinimapEnabled] = useState(() => { try { return localStorage.getItem('minimapEnabled') !== 'false'; } catch { return true; } });
+  const [fontSize, setFontSize] = useState(() => {
+    try {
+      return parseInt(localStorage.getItem('editorFontSize') || '14');
+    } catch {
+      return 14;
+    }
+  });
+  const [tabSize, setTabSize] = useState(() => {
+    try {
+      return parseInt(localStorage.getItem('editorTabSize') || '2');
+    } catch {
+      return 2;
+    }
+  });
+  const [wordWrap, setWordWrap] = useState(() => {
+    try {
+      return localStorage.getItem('editorWordWrap') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [minimapEnabled, setMinimapEnabled] = useState(() => {
+    try {
+      return localStorage.getItem('minimapEnabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
 
   const handleSave = () => {
     try {
@@ -1187,11 +1429,50 @@ function SettingsContent({ onToast }: { onToast?: (msg: string, error?: boolean)
     <div className="ide-settings">
       <div className="settings-section">
         <h3>Editor</h3>
-        <div className="setting-row"><label>Font Size</label><input type="number" min={10} max={24} value={fontSize} onChange={(e) => setFontSize(parseInt(e.target.value) || 14)} className="setting-input" /></div>
-        <div className="setting-row"><label>Tab Size</label><select value={tabSize} onChange={(e) => setTabSize(parseInt(e.target.value))} className="setting-select"><option value={2}>2 spaces</option><option value={4}>4 spaces</option><option value={8}>8 spaces (tabs)</option></select></div>
-        <div className="setting-row"><label>Word Wrap</label><input type="checkbox" checked={wordWrap} onChange={(e) => setWordWrap(e.target.checked)} className="setting-checkbox" /></div>
-        <div className="setting-row"><label>Minimap</label><input type="checkbox" checked={minimapEnabled} onChange={(e) => setMinimapEnabled(e.target.checked)} className="setting-checkbox" /></div>
-        <button className="btn-primary" onClick={handleSave}>Save Settings</button>
+        <div className="setting-row">
+          <label>Font Size</label>
+          <input
+            type="number"
+            min={10}
+            max={24}
+            value={fontSize}
+            onChange={(e) => setFontSize(parseInt(e.target.value) || 14)}
+            className="setting-input"
+          />
+        </div>
+        <div className="setting-row">
+          <label>Tab Size</label>
+          <select
+            value={tabSize}
+            onChange={(e) => setTabSize(parseInt(e.target.value))}
+            className="setting-select"
+          >
+            <option value={2}>2 spaces</option>
+            <option value={4}>4 spaces</option>
+            <option value={8}>8 spaces (tabs)</option>
+          </select>
+        </div>
+        <div className="setting-row">
+          <label>Word Wrap</label>
+          <input
+            type="checkbox"
+            checked={wordWrap}
+            onChange={(e) => setWordWrap(e.target.checked)}
+            className="setting-checkbox"
+          />
+        </div>
+        <div className="setting-row">
+          <label>Minimap</label>
+          <input
+            type="checkbox"
+            checked={minimapEnabled}
+            onChange={(e) => setMinimapEnabled(e.target.checked)}
+            className="setting-checkbox"
+          />
+        </div>
+        <button className="btn-primary" onClick={handleSave}>
+          Save Settings
+        </button>
       </div>
     </div>
   );

@@ -89,7 +89,10 @@ export function SplitView({
       const pos = orientation === 'horizontal' ? t.clientX : t.clientY;
       const size = orientation === 'horizontal' ? rect.width : rect.height;
       const delta = (pos - startX) / size;
-      const newRatio = Math.max(minLeft / rect.width, Math.min(1 - minRight / rect.width, startRatio + delta));
+      const newRatio = Math.max(
+        minLeft / rect.width,
+        Math.min(1 - minRight / rect.width, startRatio + delta),
+      );
       setRatio(newRatio);
     };
 
@@ -120,7 +123,18 @@ export function SplitView({
         overflow: 'hidden',
       }}
     >
-      <div className="split-view-left" style={{ flex: `0 0 ${leftPct}`, minWidth: 0, minHeight: 0, overflow: 'hidden', height: '100%', display: 'flex', flexDirection: 'column' }}>
+      <div
+        className="split-view-left"
+        style={{
+          flex: `0 0 ${leftPct}`,
+          minWidth: 0,
+          minHeight: 0,
+          overflow: 'hidden',
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
         {left}
       </div>
       <div
@@ -133,10 +147,23 @@ export function SplitView({
         title="Drag to resize"
       >
         <div className="split-view-handle-lines">
-          <span /><span /><span />
+          <span />
+          <span />
+          <span />
         </div>
       </div>
-      <div className="split-view-right" style={{ flex: `0 0 ${rightPct}`, minWidth: 0, minHeight: 0, overflow: 'hidden', height: '100%', display: 'flex', flexDirection: 'column' }}>
+      <div
+        className="split-view-right"
+        style={{
+          flex: `0 0 ${rightPct}`,
+          minWidth: 0,
+          minHeight: 0,
+          overflow: 'hidden',
+          height: '100%',
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
         {right}
       </div>
     </div>

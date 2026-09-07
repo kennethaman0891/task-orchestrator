@@ -16,18 +16,18 @@ import { getSourceFromFiber } from './react-finder';
 // Updated manually as the app grows.  Only used when DevTools data is
 // unavailable (production / no DevTools hook).
 const CLASS_TO_SOURCE: Record<string, string> = {
-  'sidebar':          'src/components/Sidebar.tsx',
-  'wsbar':            'src/components/WorkspaceBar.tsx',
-  'stats':            'src/components/StatsBar.tsx',
-  'terminal-pane':    'src/terminal/TerminalPane.tsx',
-  'cmd-palette':      'src/components/CommandPalette.tsx',
-  'settings-modal':   'src/components/SettingsModal.tsx',
-  'toast':            'src/components/Toast.tsx',
-  'kanban-board':     'src/components/KanbanBoard.tsx',
-  'code-editor':      'src/components/CodeEditor.tsx',
-  'file-browser':     'src/components/FileBrowser.tsx',
+  sidebar: 'src/components/Sidebar.tsx',
+  wsbar: 'src/components/WorkspaceBar.tsx',
+  stats: 'src/components/StatsBar.tsx',
+  'terminal-pane': 'src/terminal/TerminalPane.tsx',
+  'cmd-palette': 'src/components/CommandPalette.tsx',
+  'settings-modal': 'src/components/SettingsModal.tsx',
+  toast: 'src/components/Toast.tsx',
+  'kanban-board': 'src/components/KanbanBoard.tsx',
+  'code-editor': 'src/components/CodeEditor.tsx',
+  'file-browser': 'src/components/FileBrowser.tsx',
   'workspace-wizard': 'src/components/WorkspaceWizard.tsx',
-  'split-view':       'src/components/SplitView.tsx',
+  'split-view': 'src/components/SplitView.tsx',
 };
 
 /**
@@ -74,7 +74,10 @@ export function isSourceMapAvailable(): boolean {
   if (window.__REACT_DEVTOOLS_GLOBAL_HOOK__) return true;
   const scripts = document.querySelectorAll<HTMLScriptElement>('script[src$=".js"]');
   for (const script of scripts) {
-    if (script.src.includes('.js.map') || (script as unknown as Record<string, unknown>)['data-srcmap'] === 'true') {
+    if (
+      script.src.includes('.js.map') ||
+      (script as unknown as Record<string, unknown>)['data-srcmap'] === 'true'
+    ) {
       return true;
     }
   }

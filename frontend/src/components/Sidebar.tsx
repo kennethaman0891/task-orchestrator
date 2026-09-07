@@ -29,8 +29,16 @@ function wsInitials(name: string): string {
 }
 
 export function Sidebar({
-  workspaces, activeId, activeWorkspace, onSelectWorkspace, onRenameWorkspace,
-  onSetProjectPath, onCloseWorkspace, onNewWorkspace, onOpenFile, onDropFiles,
+  workspaces,
+  activeId,
+  activeWorkspace,
+  onSelectWorkspace,
+  onRenameWorkspace,
+  onSetProjectPath,
+  onCloseWorkspace,
+  onNewWorkspace,
+  onOpenFile,
+  onDropFiles,
 }: Props) {
   const [filesOpen, setFilesOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -76,11 +84,18 @@ export function Sidebar({
       <div className="sidebar-section sidebar-workspaces">
         <div className="sidebar-title">
           <span>Workspaces</span>
-          <span style={{
-            fontSize: 9, fontWeight: 600, color: 'var(--accent)',
-            background: 'rgba(74,158,255,0.1)', border: '1px solid rgba(74,158,255,0.2)',
-            borderRadius: 8, padding: '1px 7px', letterSpacing: '0.5px',
-          }}>
+          <span
+            style={{
+              fontSize: 9,
+              fontWeight: 600,
+              color: 'var(--accent)',
+              background: 'rgba(74,158,255,0.1)',
+              border: '1px solid rgba(74,158,255,0.2)',
+              borderRadius: 8,
+              padding: '1px 7px',
+              letterSpacing: '0.5px',
+            }}
+          >
             {workspaces.length}
           </span>
         </div>
@@ -93,126 +108,162 @@ export function Sidebar({
             const liveCount = ws.panes?.filter((p) => p.tty).length || 0;
             return (
               <React.Fragment key={ws.id}>
-              <div
-                className={`sidebar-item ${isActive ? 'active' : ''}`}
-                onClick={() => !editing && onSelectWorkspace(ws.id)}
-                role="button"
-                tabIndex={0}
-                aria-current={isActive ? 'page' : undefined}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !editing) onSelectWorkspace(ws.id);
-                  if (e.key === 'Escape' && editing) setEditingId(null);
-                }}
-              >
-                {/* Workspace avatar / initials */}
-                <span
-                  className="sidebar-ws-avatar"
-                  style={{
-                    width: 28, height: 28, borderRadius: 8, flex: 'none',
-                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    fontSize: 10, fontWeight: 700, letterSpacing: '0.5px',
-                    color: isActive ? '#fff' : '#888',
-                    background: isActive
-                      ? `linear-gradient(135deg, ${ws.color || '#4a9eff'}88, ${ws.color || '#4a9eff'}33)`
-                      : 'rgba(255,255,255,0.05)',
-                    border: `1px solid ${isActive ? (ws.color || 'var(--accent)') + '44' : 'rgba(255,255,255,0.06)'}`,
-                    boxShadow: isActive ? `0 2px 8px ${ws.color || 'var(--accent)'}22` : 'none',
+                <div
+                  className={`sidebar-item ${isActive ? 'active' : ''}`}
+                  onClick={() => !editing && onSelectWorkspace(ws.id)}
+                  role="button"
+                  tabIndex={0}
+                  aria-current={isActive ? 'page' : undefined}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !editing) onSelectWorkspace(ws.id);
+                    if (e.key === 'Escape' && editing) setEditingId(null);
                   }}
                 >
-                  {wsInitials(ws.name)}
-                </span>
-
-                {editing ? (
-                  <input
-                    className="sidebar-ws-rename"
-                    autoFocus
-                    value={nameDraft}
-                    onChange={(e) => setNameDraft(e.target.value)}
-                    onBlur={() => commitRename(ws.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') { e.preventDefault(); commitRename(ws.id); }
-                      if (e.key === 'Escape') setEditingId(null);
+                  {/* Workspace avatar / initials */}
+                  <span
+                    className="sidebar-ws-avatar"
+                    style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: 8,
+                      flex: 'none',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: 10,
+                      fontWeight: 700,
+                      letterSpacing: '0.5px',
+                      color: isActive ? '#fff' : '#888',
+                      background: isActive
+                        ? `linear-gradient(135deg, ${ws.color || '#4a9eff'}88, ${ws.color || '#4a9eff'}33)`
+                        : 'rgba(255,255,255,0.05)',
+                      border: `1px solid ${isActive ? (ws.color || 'var(--accent)') + '44' : 'rgba(255,255,255,0.06)'}`,
+                      boxShadow: isActive ? `0 2px 8px ${ws.color || 'var(--accent)'}22` : 'none',
                     }}
-                    onClick={(e) => e.stopPropagation()}
-                  />
-                ) : (
-                  <div className="sidebar-item-info">
-                    <span className="sidebar-ws-name" title={`${ws.name} — ${templateInfo?.label ?? ws.template} template`}>
-                      {ws.name}
-                    </span>
-                    <span className="sidebar-task" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      {templateInfo?.label || ws.template}
-                      {liveCount > 0 && (
-                        <span style={{
-                          fontSize: 9, color: 'var(--green)', fontWeight: 600,
-                          display: 'flex', alignItems: 'center', gap: 3,
-                        }}>
-                          <span className="sidebar-dot live" style={{ width: 5, height: 5 }} />
-                          {liveCount}
-                        </span>
-                      )}
-                      {paneCount > 0 && (
-                        <span style={{ fontSize: 9, color: '#5a605a' }}>
-                          · {paneCount} panes
-                        </span>
-                      )}
-                    </span>
-                  </div>
-                )}
+                  >
+                    {wsInitials(ws.name)}
+                  </span>
 
-                <button
-                  className="sidebar-item-action"
-                  title="Rename workspace"
-                  onClick={(e) => { e.stopPropagation(); editing ? commitRename(ws.id) : startRename(ws); }}
-                >
-                  ✎
-                </button>
-                <button
-                  className="sidebar-item-close"
-                  title="Close workspace"
-                  onClick={(e) => { e.stopPropagation(); onCloseWorkspace(ws.id); }}
-                >
-                  ✕
-                </button>
-              </div>
-              {/* ── Project path row (active workspace only) ── */}
-              {isActive && (
-                <div
-                  className="sidebar-ws-path-row"
-                  onClick={(e) => { e.stopPropagation(); editingPathId !== ws.id && startEditPath(ws); }}
-                  title={ws.projectPath || 'Click to set project folder'}
-                >
-                  {editingPathId === ws.id ? (
+                  {editing ? (
                     <input
-                      className="sidebar-ws-path-input"
+                      className="sidebar-ws-rename"
                       autoFocus
-                      value={pathDraft}
-                      placeholder="/path/to/project"
-                      onChange={(e) => setPathDraft(e.target.value)}
-                      onBlur={() => commitPath(ws.id)}
+                      value={nameDraft}
+                      onChange={(e) => setNameDraft(e.target.value)}
+                      onBlur={() => commitRename(ws.id)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') { e.preventDefault(); commitPath(ws.id); }
-                        if (e.key === 'Escape') setEditingPathId(null);
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitRename(ws.id);
+                        }
+                        if (e.key === 'Escape') setEditingId(null);
                       }}
                       onClick={(e) => e.stopPropagation()}
                     />
                   ) : (
-                    <span className="sidebar-ws-path-text">
-                      📁 {ws.projectPath ? baseName(ws.projectPath) : 'Set project path…'}
-                      {ws.projectPath && (
-                        <span className="sidebar-ws-path-full" title={ws.projectPath}>
-                          {ws.projectPath}
-                        </span>
-                      )}
-                    </span>
+                    <div className="sidebar-item-info">
+                      <span
+                        className="sidebar-ws-name"
+                        title={`${ws.name} — ${templateInfo?.label ?? ws.template} template`}
+                      >
+                        {ws.name}
+                      </span>
+                      <span
+                        className="sidebar-task"
+                        style={{ display: 'flex', alignItems: 'center', gap: 4 }}
+                      >
+                        {templateInfo?.label || ws.template}
+                        {liveCount > 0 && (
+                          <span
+                            style={{
+                              fontSize: 9,
+                              color: 'var(--green)',
+                              fontWeight: 600,
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 3,
+                            }}
+                          >
+                            <span className="sidebar-dot live" style={{ width: 5, height: 5 }} />
+                            {liveCount}
+                          </span>
+                        )}
+                        {paneCount > 0 && (
+                          <span style={{ fontSize: 9, color: '#5a605a' }}>· {paneCount} panes</span>
+                        )}
+                      </span>
+                    </div>
                   )}
+
+                  <button
+                    className="sidebar-item-action"
+                    title="Rename workspace"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      editing ? commitRename(ws.id) : startRename(ws);
+                    }}
+                  >
+                    ✎
+                  </button>
+                  <button
+                    className="sidebar-item-close"
+                    title="Close workspace"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseWorkspace(ws.id);
+                    }}
+                  >
+                    ✕
+                  </button>
                 </div>
-              )}
+                {/* ── Project path row (active workspace only) ── */}
+                {isActive && (
+                  <div
+                    className="sidebar-ws-path-row"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      editingPathId !== ws.id && startEditPath(ws);
+                    }}
+                    title={ws.projectPath || 'Click to set project folder'}
+                  >
+                    {editingPathId === ws.id ? (
+                      <input
+                        className="sidebar-ws-path-input"
+                        autoFocus
+                        value={pathDraft}
+                        placeholder="/path/to/project"
+                        onChange={(e) => setPathDraft(e.target.value)}
+                        onBlur={() => commitPath(ws.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            commitPath(ws.id);
+                          }
+                          if (e.key === 'Escape') setEditingPathId(null);
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    ) : (
+                      <span className="sidebar-ws-path-text">
+                        📁 {ws.projectPath ? baseName(ws.projectPath) : 'Set project path…'}
+                        {ws.projectPath && (
+                          <span className="sidebar-ws-path-full" title={ws.projectPath}>
+                            {ws.projectPath}
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </div>
+                )}
               </React.Fragment>
             );
           })}
         </div>
-        <button className="sidebar-ws-new" onClick={onNewWorkspace} title={`New workspace (${modifierLabel()}+T)`}>
+        <button
+          className="sidebar-ws-new"
+          onClick={onNewWorkspace}
+          title={`New workspace (${modifierLabel()}+T)`}
+        >
           <span style={{ marginRight: 4 }}>+</span> New workspace
         </button>
       </div>
@@ -235,10 +286,11 @@ export function Sidebar({
         </div>
         {filesOpen && (
           <div className="sidebar-files-body">
-            <FileBrowser key={`${activeId}-${activeWorkspace?.projectPath || 'root'}`}
-               initialPath={activeWorkspace?.projectPath || ''}
-               onOpenFile={onOpenFile}
-               onDropFiles={onDropFiles}
+            <FileBrowser
+              key={`${activeId}-${activeWorkspace?.projectPath || 'root'}`}
+              initialPath={activeWorkspace?.projectPath || ''}
+              onOpenFile={onOpenFile}
+              onDropFiles={onDropFiles}
             />
           </div>
         )}

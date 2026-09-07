@@ -2,7 +2,13 @@ import type { Agent } from '../types/agent';
 
 interface Props {
   agents: Agent[];
-  sessions: Array<{ id: string; title: string; agentId: string; status: string; updatedAt: number }>;
+  sessions: Array<{
+    id: string;
+    title: string;
+    agentId: string;
+    status: string;
+    updatedAt: number;
+  }>;
   activeSessionId: string | null;
   activeAgentId: string;
   onSelectSession: (id: string) => void;
@@ -33,10 +39,14 @@ export function AgentSidebar({
 
   const getStatusIcon = (status: string) => {
     switch (status) {
-      case 'running': return '\u25B6'; // ▶
-      case 'completed': return '\u2713'; // ✓
-      case 'error': return '\u2717'; // ✗
-      default: return '\u25CB'; // ○
+      case 'running':
+        return '\u25B6'; // ▶
+      case 'completed':
+        return '\u2713'; // ✓
+      case 'error':
+        return '\u2717'; // ✗
+      default:
+        return '\u25CB'; // ○
     }
   };
 
@@ -61,9 +71,15 @@ export function AgentSidebar({
               <span className="aw-agent-icon">{agent.icon}</span>
               <div className="aw-agent-info">
                 <span className="aw-agent-name">{agent.name}</span>
-                <span className="aw-agent-model">{agent.model.split('-').slice(0, 2).join('-')}</span>
+                <span className="aw-agent-model">
+                  {agent.model.split('-').slice(0, 2).join('-')}
+                </span>
               </div>
-              <span className={`aw-agent-status aw-agent-status-${agent.status}`} role="status" aria-label={`Agent status: ${agent.status}`}>
+              <span
+                className={`aw-agent-status aw-agent-status-${agent.status}`}
+                role="status"
+                aria-label={`Agent status: ${agent.status}`}
+              >
                 <span className="aw-agent-status-dot" aria-hidden="true"></span>
                 <span className="aw-agent-status-label">{agent.status}</span>
               </span>
@@ -79,11 +95,7 @@ export function AgentSidebar({
           <span className="aw-sidebar-count">{sessions.length}</span>
         </div>
         <div className="aw-session-list">
-          {sessions.length === 0 && (
-            <div className="aw-sidebar-empty">
-              No sessions yet.
-            </div>
-          )}
+          {sessions.length === 0 && <div className="aw-sidebar-empty">No sessions yet.</div>}
           {sessions.map((s) => (
             <div key={s.id} className="aw-session-item">
               <button
@@ -100,7 +112,10 @@ export function AgentSidebar({
               </button>
               <button
                 className="aw-session-delete"
-                onClick={(e) => { e.stopPropagation(); onDeleteSession(s.id); }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteSession(s.id);
+                }}
                 title="Delete session"
               >
                 ×
@@ -108,7 +123,11 @@ export function AgentSidebar({
             </div>
           ))}
         </div>
-        <button className="aw-new-session-btn" onClick={() => onNewSession(activeAgentId)} aria-label="Create new session">
+        <button
+          className="aw-new-session-btn"
+          onClick={() => onNewSession(activeAgentId)}
+          aria-label="Create new session"
+        >
           $ new session
         </button>
       </div>

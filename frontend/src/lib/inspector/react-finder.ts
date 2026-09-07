@@ -53,7 +53,9 @@ function getFiber(el: HTMLElement): FiberNode | null {
     try {
       const fiber = hook.overrides.getFiber(el);
       if (fiber) return fiber;
-    } catch { /* hook may throw in locked-down environments */ }
+    } catch {
+      /* hook may throw in locked-down environments */
+    }
   }
 
   if (hook?.fibers instanceof Map) {
@@ -67,7 +69,11 @@ function getFiber(el: HTMLElement): FiberNode | null {
 function fallbackGetFiber(el: HTMLElement): FiberNode | null {
   // React attaches __reactFiber* or _reactInternals* to host nodes.
   for (const key of Object.keys(el)) {
-    if ((key.startsWith('__react') || key.startsWith('_react')) && key !== 'innerHTML' && key !== 'outerHTML') {
+    if (
+      (key.startsWith('__react') || key.startsWith('_react')) &&
+      key !== 'innerHTML' &&
+      key !== 'outerHTML'
+    ) {
       const val = (el as unknown as Record<string, unknown>)[key];
       if (val && typeof val === 'object' && 'tag' in (val as object)) {
         return val as FiberNode;

@@ -52,7 +52,9 @@ function getRecentFiles(): Array<{ path: string; name: string }> {
 function saveRecentFiles(recent: Array<{ path: string; name: string }>): void {
   try {
     localStorage.setItem('tto-command-palette-recent', JSON.stringify(recent.slice(0, 20)));
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
 }
 
 function addToRecent(path: string, name: string): void {
@@ -61,7 +63,12 @@ function addToRecent(path: string, name: string): void {
 }
 
 export function CommandPalette({
-  open, onClose, onSelectFile, onNewTerminal, onNewWorkspace, files = [],
+  open,
+  onClose,
+  onSelectFile,
+  onNewTerminal,
+  onNewWorkspace,
+  files = [],
 }: Props) {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
@@ -104,9 +111,7 @@ export function CommandPalette({
     const recentsMatching = queryLower
       ? recent.filter((r) => fuzzyMatch(queryLower, r.path) >= 0)
       : recent;
-    const recentsOther = queryLower
-      ? recent.filter((r) => fuzzyMatch(queryLower, r.path) < 0)
-      : [];
+    const recentsOther = queryLower ? recent.filter((r) => fuzzyMatch(queryLower, r.path) < 0) : [];
 
     const all = [
       ...recentsMatching.map((r) => ({ ...r, is_dir: false, score: 9999 })),
@@ -196,8 +201,13 @@ export function CommandPalette({
           {onNewTerminal && (
             <button
               className={`cmd-palette-row${index === 0 && !query ? ' active' : ''}`}
-              onClick={() => { onNewTerminal(); onClose(); }}
-              onMouseEnter={() => { if (!query) setIndex(0); }}
+              onClick={() => {
+                onNewTerminal();
+                onClose();
+              }}
+              onMouseEnter={() => {
+                if (!query) setIndex(0);
+              }}
             >
               <span className="cmd-palette-action-icon">+</span>
               <span className="cmd-palette-action-label">New Terminal</span>
@@ -206,8 +216,13 @@ export function CommandPalette({
           {onNewWorkspace && (
             <button
               className={`cmd-palette-row${index === (onNewTerminal ? 1 : 0) && !query ? ' active' : ''}`}
-              onClick={() => { onNewWorkspace(); onClose(); }}
-              onMouseEnter={() => { if (!query) setIndex(onNewTerminal ? 1 : 0); }}
+              onClick={() => {
+                onNewWorkspace();
+                onClose();
+              }}
+              onMouseEnter={() => {
+                if (!query) setIndex(onNewTerminal ? 1 : 0);
+              }}
             >
               <span className="cmd-palette-action-icon">⊞</span>
               <span className="cmd-palette-action-label">New Workspace</span>
@@ -215,7 +230,7 @@ export function CommandPalette({
           )}
 
           {/* Divider if we have both actions and file results */}
-          {((onNewTerminal || onNewWorkspace) && results.length > 0) && (
+          {(onNewTerminal || onNewWorkspace) && results.length > 0 && (
             <div className="cmd-palette-divider" />
           )}
 

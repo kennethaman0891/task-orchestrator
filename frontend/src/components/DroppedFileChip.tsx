@@ -28,11 +28,11 @@ function DropChipPill({ chip, onDismiss }: { chip: DropChip; onDismiss: (id: num
   const icon = chip.kind === 'folder' ? '📁' : '📄';
   return (
     <span className="tto-chip" title={chip.fullPath}>
-      <span className="tto-chip-icon" aria-hidden="true">{icon}</span>
+      <span className="tto-chip-icon" aria-hidden="true">
+        {icon}
+      </span>
       <span className="tto-chip-name">{chip.name}</span>
-      {chip.terminalLabel && (
-        <span className="tto-chip-target">→ {chip.terminalLabel}</span>
-      )}
+      {chip.terminalLabel && <span className="tto-chip-target">→ {chip.terminalLabel}</span>}
       <button
         className="tto-chip-dismiss"
         onClick={(e) => {
@@ -53,7 +53,9 @@ export function DropChipStrip({ chips, onDismiss, onClearAll }: DropChipStripPro
   if (!chips || chips.length === 0) return null;
   return (
     <div className="tto-chip-strip" role="region" aria-label="Attached files">
-      <span className="tto-chip-sublabel" aria-hidden="true">attached</span>
+      <span className="tto-chip-sublabel" aria-hidden="true">
+        attached
+      </span>
       {chips.map((chip) => (
         <DropChipPill key={chip.id} chip={chip} onDismiss={onDismiss} />
       ))}

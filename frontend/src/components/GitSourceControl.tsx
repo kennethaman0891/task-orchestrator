@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { getGitStatus, getGitDiff, stageFiles, unstageFiles, type GitStatus } from '../api/client';
-import { apiBase } from '../api/base';
+import {
+  getGitStatus,
+  getGitDiff,
+  stageFiles,
+  unstageFiles,
+  commitGit,
+  type GitStatus,
+} from '../api/client';
 import { fileIcon } from './CodeEditor';
 
 interface Props {
@@ -10,14 +16,8 @@ interface Props {
   workspacePath?: string;
 }
 
-interface StagedFile {
-  path: string;
-  status: string;
-}
-
 export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) {
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
-  const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([]);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [diffContent, setDiffContent] = useState<string>('');
   const [commitMessage, setCommitMessage] = useState('');
@@ -45,20 +45,33 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
       return;
     }
     const id = ++diffReqId.current;
-    getGitDiff(selectedFile).then((data) => {
-      if (id !== diffReqId.current) return; // stale — newer selection superseded this
-      setDiffContent(data.diff ?? '(No changes)');
-    }).catch(() => {
-      if (id !== diffReqId.current) return;
-      setDiffContent('(Error loading diff)');
-    });
+    getGitDiff(selectedFile, workspacePath || '')
+      .then((data) => {
+        if (id !== diffReqId.current) return; // stale — newer selection superseded this
+        setDiffContent(data.diff ?? '(No changes)');
+      })
+      .catch(() => {
+        if (id !== diffReqId.current) return;
+        setDiffContent('(Error loading diff)');
+      });
   }, [selectedFile, gitStatus]);
+
+  // Stage/unstage mutate the real git index — always re-read status afterwards
+  // instead of tracking a client-side fiction that desyncs from the repo.
+  const refreshStatus = async () => {
+    try {
+      const status = await getGitStatus(workspacePath || '');
+      setGitStatus(status);
+    } catch {
+      /* keep last known status */
+    }
+  };
 
   const handleStage = async (filePath: string) => {
     try {
-      await stageFiles(filePath);
-      setStagedFiles(prev => [...prev, { path: filePath, status: 'staged' }]);
+      await stageFiles(filePath, workspacePath || '');
       onToast?.(`Staged ${filePath}`);
+      await refreshStatus();
     } catch (e: any) {
       onToast?.(e.message || 'Failed to stage', true);
     }
@@ -66,9 +79,9 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
 
   const handleUnstage = async (filePath: string) => {
     try {
-      await unstageFiles(filePath);
-      setStagedFiles(prev => prev.filter(f => f.path !== filePath));
+      await unstageFiles(filePath, workspacePath || '');
       onToast?.(`Unstaged ${filePath}`);
+      await refreshStatus();
     } catch (e: any) {
       onToast?.(e.message || 'Failed to unstage', true);
     }
@@ -81,21 +94,10 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
     }
     setIsCommitting(true);
     try {
-      // apiBase() prefix so the commit endpoint reaches the sidecar in BOTH
-      // dev (Vite proxy) and release/Tauri (tauri://localhost → port 80 fails).
-      const res = await fetch(`${apiBase()}/api/git/commit`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: commitMessage }),
-      });
-      const data = await res.json();
-      if (!data.ok) throw new Error(data.error || 'Commit failed');
-      onToast?.('Committed successfully');
+      const data = await commitGit(commitMessage, workspacePath || '');
+      onToast?.(data.message || 'Committed successfully');
       setCommitMessage('');
-      // Refresh status
-      const status = await getGitStatus(workspacePath || '');
-      setGitStatus(status);
-      setStagedFiles([]);
+      await refreshStatus();
     } catch (e: any) {
       onToast?.(e.message || 'Commit failed', true);
     } finally {
@@ -117,8 +119,9 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
 
   // Backend reports untracked files with status 'untracked' (porcelain '?' is
   // mapped in main.py) — matching on the API word, not the raw porcelain char.
-  const changedFiles = gitStatus.files.filter(f => f.status !== 'untracked');
-  const untrackedFiles = gitStatus.files.filter(f => f.status === 'untracked');
+  const stagedFiles = gitStatus.files.filter((f) => f.staged);
+  const changedFiles = gitStatus.files.filter((f) => !f.staged && f.status !== 'untracked');
+  const untrackedFiles = gitStatus.files.filter((f) => f.status === 'untracked');
 
   return (
     <div className="git-panel">
@@ -128,35 +131,56 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
         {gitStatus.branch && <span className="git-branch">{gitStatus.branch}</span>}
       </div>
 
-      {/* Staged files */}
+      {/* Staged files (real index state from the backend) */}
       {stagedFiles.length > 0 && (
         <div className="git-section">
           <div className="git-section-title">Staged Changes</div>
-          {stagedFiles.map(f => (
+          {stagedFiles.slice(0, 20).map((f) => (
             <div key={f.path} className="git-file-row staged">
               <span className="git-file-icon">{fileIcon(f.path)}</span>
-              <span className="git-file-name" onClick={() => { setSelectedFile(f.path); onOpenFile?.(f.path, f.path.split('/').pop() || f.path); }}>{f.path}</span>
-              <button className="git-action-btn" onClick={() => handleUnstage(f.path)}>✕</button>
+              <span
+                className="git-file-name"
+                onClick={() => {
+                  setSelectedFile(f.path);
+                  onOpenFile?.(f.path, f.path.split('/').pop() || f.path);
+                }}
+              >
+                {f.path}
+              </span>
+              <button
+                className="git-action-btn"
+                onClick={() => handleUnstage(f.path)}
+                title="Unstage"
+              >
+                ✕
+              </button>
             </div>
           ))}
         </div>
       )}
 
-      {/* Changed files */}
+      {/* Changed (unstaged) files */}
       {changedFiles.length > 0 && (
         <div className="git-section">
           <div className="git-section-title">Changes ({changedFiles.length})</div>
-          {changedFiles.slice(0, 20).map(f => {
-            const isStaged = stagedFiles.some(sf => sf.path === f.path);
-            return (
-              <div key={f.path} className={`git-file-row ${isStaged ? 'staged' : ''}`}>
-                <span className="git-status-tag">{f.status}</span>
-                <span className="git-file-icon">{fileIcon(f.path)}</span>
-                <span className="git-file-name" onClick={() => { setSelectedFile(f.path); onOpenFile?.(f.path, f.path.split('/').pop() || f.path); }}>{f.path}</span>
-                {!isStaged && <button className="git-action-btn" onClick={() => handleStage(f.path)}>+</button>}
-              </div>
-            );
-          })}
+          {changedFiles.slice(0, 20).map((f) => (
+            <div key={f.path} className="git-file-row">
+              <span className="git-status-tag">{f.status}</span>
+              <span className="git-file-icon">{fileIcon(f.path)}</span>
+              <span
+                className="git-file-name"
+                onClick={() => {
+                  setSelectedFile(f.path);
+                  onOpenFile?.(f.path, f.path.split('/').pop() || f.path);
+                }}
+              >
+                {f.path}
+              </span>
+              <button className="git-action-btn" onClick={() => handleStage(f.path)} title="Stage">
+                +
+              </button>
+            </div>
+          ))}
         </div>
       )}
 
@@ -164,11 +188,13 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
       {untrackedFiles.length > 0 && (
         <div className="git-section">
           <div className="git-section-title">Untracked ({untrackedFiles.length})</div>
-          {untrackedFiles.slice(0, 10).map(f => (
+          {untrackedFiles.slice(0, 10).map((f) => (
             <div key={f.path} className="git-file-row untracked">
               <span className="git-file-icon">{fileIcon(f.path)}</span>
               <span className="git-file-name">{f.path}</span>
-              <button className="git-action-btn" onClick={() => handleStage(f.path)}>+</button>
+              <button className="git-action-btn" onClick={() => handleStage(f.path)}>
+                +
+              </button>
             </div>
           ))}
         </div>
@@ -179,7 +205,9 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
         <div className="git-diff-section">
           <div className="git-diff-header">
             <span>{selectedFile}</span>
-            <button className="git-close-btn" onClick={() => setSelectedFile(null)}>×</button>
+            <button className="git-close-btn" onClick={() => setSelectedFile(null)}>
+              ×
+            </button>
           </div>
           <pre className="git-diff-content">{diffContent}</pre>
         </div>
@@ -195,10 +223,16 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
           rows={3}
         />
         <div className="git-commit-actions">
-          <button className="git-commit-btn" onClick={handleCommit} disabled={isCommitting || !commitMessage.trim()}>
+          <button
+            className="git-commit-btn"
+            onClick={handleCommit}
+            disabled={isCommitting || !commitMessage.trim()}
+          >
             {isCommitting ? 'Committing...' : 'Commit'}
           </button>
-          <button className="git-stage-all-btn" onClick={() => stageFiles('')}>Stage All</button>
+          <button className="git-stage-all-btn" onClick={() => stageFiles('', workspacePath || '')}>
+            Stage All
+          </button>
         </div>
       </div>
     </div>

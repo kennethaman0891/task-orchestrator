@@ -74,7 +74,7 @@ function OrchestratorPanel({
   const [pollTick, setPollTick] = useState(0);
   const [splitModel, setSplitModel] = useState('');
   const [availableModels, setAvailableModels] = useState<string[]>([]);
-  const [agentEnabled, setAgentEnabled] = useState(true);  // agentic layer toggle
+  const [agentEnabled, setAgentEnabled] = useState(true); // agentic layer toggle
   // Per-terminal model overrides: {tty: modelKey}
   const [terminalModels, setTerminalModels] = useState<Record<string, string>>({});
   // Which terminal's model dropdown is currently open (for single-select UX)
@@ -97,12 +97,20 @@ function OrchestratorPanel({
   }, [openModelFor]);
 
   // Compute dropdown position for portal (fixed positioning to avoid overflow clipping)
-  const [dropdownPos, setDropdownPos] = useState<{top: number; left: number} | null>(null);
+  const [dropdownPos, setDropdownPos] = useState<{ top: number; left: number } | null>(null);
   useEffect(() => {
-    if (!openModelFor) { setDropdownPos(null); return; }
+    if (!openModelFor) {
+      setDropdownPos(null);
+      return;
+    }
     // Find the chip wrapper element and compute its position
-    const el = chipWrapperRef.current?.querySelector(`[data-tty="${openModelFor}"]`) as HTMLElement | null;
-    if (!el) { setDropdownPos(null); return; }
+    const el = chipWrapperRef.current?.querySelector(
+      `[data-tty="${openModelFor}"]`,
+    ) as HTMLElement | null;
+    if (!el) {
+      setDropdownPos(null);
+      return;
+    }
     const rect = el.getBoundingClientRect();
     setDropdownPos({ top: rect.bottom + 4, left: rect.left });
   }, [openModelFor]);
@@ -126,7 +134,9 @@ function OrchestratorPanel({
         .then((d) => {
           if (!cancelled) setRuns(d.runs || []);
         })
-        .catch(() => { /* silent — next tick */ });
+        .catch(() => {
+          /* silent — next tick */
+        });
     };
     tick();
     const iv = window.setInterval(tick, 2500);
@@ -172,15 +182,39 @@ function OrchestratorPanel({
       let memoryContext = '';
       try {
         const memEntries = JSON.parse(localStorage.getItem('tto-workspace-memory') || '[]');
-        const wsMem = memEntries.filter((e: { workspace_id: string; done: boolean; kind: string; content: string }) => e.workspace_id === (ws?.id || wsId));
-        const pending = wsMem.filter((e: { done: boolean; kind: string }) => e.kind === 'todo' && !e.done);
+        const wsMem = memEntries.filter(
+          (e: { workspace_id: string; done: boolean; kind: string; content: string }) =>
+            e.workspace_id === (ws?.id || wsId),
+        );
+        const pending = wsMem.filter(
+          (e: { done: boolean; kind: string }) => e.kind === 'todo' && !e.done,
+        );
         const ctx = wsMem.filter((e: { kind: string }) => e.kind === 'context');
         const parts: string[] = [];
-        if (ctx.length) parts.push('## Workspace Context\n' + ctx.map((e: { content: string }) => e.content).join('\n'));
-        if (pending.length) parts.push('## Pending TODOs\n' + pending.map((e: { content: string }, i: number) => `${i + 1}. ${e.content}`).join('\n'));
+        if (ctx.length)
+          parts.push(
+            '## Workspace Context\n' + ctx.map((e: { content: string }) => e.content).join('\n'),
+          );
+        if (pending.length)
+          parts.push(
+            '## Pending TODOs\n' +
+              pending
+                .map((e: { content: string }, i: number) => `${i + 1}. ${e.content}`)
+                .join('\n'),
+          );
         memoryContext = parts.join('\n\n');
-      } catch { /* ignore */ }
-      await runOrchestrator(text, ws?.id || wsId, ws?.name || wsId, inputs, splitModel, memoryContext, agentEnabled);
+      } catch {
+        /* ignore */
+      }
+      await runOrchestrator(
+        text,
+        ws?.id || wsId,
+        ws?.name || wsId,
+        inputs,
+        splitModel,
+        memoryContext,
+        agentEnabled,
+      );
       onToast(`⚡ Orchestrating across ${inputs.length} terminal${inputs.length > 1 ? 's' : ''}…`);
       setTaskText('');
       setPollTick((n) => n + 1); // immediate refresh so the run appears now
@@ -238,7 +272,9 @@ function OrchestratorPanel({
         >
           {workspaces.length === 0 && <option value="">No workspaces</option>}
           {workspaces.map((w) => (
-            <option key={w.id} value={w.id}>{w.name}</option>
+            <option key={w.id} value={w.id}>
+              {w.name}
+            </option>
           ))}
         </select>
         <span className="orch-chat-live">
@@ -247,7 +283,11 @@ function OrchestratorPanel({
             : 'no live terminals'}
         </span>
         {hasRuns && finishedCount > 0 && (
-          <button className="orch-chat-clear" onClick={clearFinished} title="Remove finished orchestrations">
+          <button
+            className="orch-chat-clear"
+            onClick={clearFinished}
+            title="Remove finished orchestrations"
+          >
             ✕ clear
           </button>
         )}
@@ -258,10 +298,13 @@ function OrchestratorPanel({
         <div className="orch-chat-chips" ref={chipWrapperRef}>
           {live.map((t) => {
             const u = t as UnifiedTerminal;
-            const label = u.session_id && u.session_id !== t.tty ? `${u.session_id} · ${t.tty}` : t.tty;
+            const label =
+              u.session_id && u.session_id !== t.tty ? `${u.session_id} · ${t.tty}` : t.tty;
             const selectedModel = terminalModels[t.tty] || t.model || '';
             const isOpen = openModelFor === t.tty;
-            const shortModel = selectedModel ? selectedModel.split('/').pop() || selectedModel : 'auto';
+            const shortModel = selectedModel
+              ? selectedModel.split('/').pop() || selectedModel
+              : 'auto';
             return (
               <span key={t.tty} className="orch-chat-chip-wrapper">
                 <span
@@ -287,21 +330,22 @@ function OrchestratorPanel({
             <span className="logo">tto</span>
             <h1 className="orch-hero-title">Where should we begin?</h1>
             <p className="orch-hero-sub">
-              Type one goal — the orchestrator splits it across your workspace
-              terminals and runs each part live, right here.
+              Type one goal — the orchestrator splits it across your workspace terminals and runs
+              each part live, right here.
             </p>
             {live.length === 0 && (
               <div className="orch-hero-note">
-                Open terminals in the Workspace Layout first — they become the
-                orchestrator's sub-terminals.
+                Open terminals in the Workspace Layout first — they become the orchestrator's
+                sub-terminals.
               </div>
             )}
           </div>
         )}
 
-        {hasRuns && orderedRuns.map((run) => (
-          <OrchestratorChatMessage key={run.id} run={run} terminals={terminals} />
-        ))}
+        {hasRuns &&
+          orderedRuns.map((run) => (
+            <OrchestratorChatMessage key={run.id} run={run} terminals={terminals} />
+          ))}
       </div>
 
       {/* composer */}
@@ -315,10 +359,15 @@ function OrchestratorPanel({
           >
             <option value="">Auto (default)</option>
             {availableModels.map((m) => (
-              <option key={m} value={m}>{m}</option>
+              <option key={m} value={m}>
+                {m}
+              </option>
             ))}
           </select>
-          <label className="orch-agent-toggle" title="Enable autonomous monitoring, auto-retry on failure, and live status tracking">
+          <label
+            className="orch-agent-toggle"
+            title="Enable autonomous monitoring, auto-retry on failure, and live status tracking"
+          >
             <input
               type="checkbox"
               checked={agentEnabled}
@@ -365,45 +414,59 @@ function OrchestratorPanel({
       </div>
 
       {/* Portal-rendered dropdown — avoids clipping by overflow containers */}
-      {openModelFor && dropdownPos && createPortal(
-        <>
-          {/* invisible backdrop to catch outside clicks */}
-          <div style={{ position: 'fixed', inset: 0, zIndex: 99 }} />
-          <div className="orch-model-dropdown" style={{ position: 'fixed', top: dropdownPos.top, left: dropdownPos.left, zIndex: 100 }}>
-            {(() => {
-              const t = live.find((l) => l.tty === openModelFor);
-              if (!t) return null;
-              const selectedModel = terminalModels[t.tty] || t.model || '';
-              return (
-                <>
-                  <div
-                    className={`orch-model-option ${!selectedModel ? 'selected' : ''}`}
-                    onClick={() => {
-                      setTerminalModels((prev) => { const next = { ...prev }; delete next[t.tty]; return next; });
-                      setOpenModelFor(null);
-                    }}
-                  >
-                    Auto (default)
-                  </div>
-                  {availableModels.map((m) => (
+      {openModelFor &&
+        dropdownPos &&
+        createPortal(
+          <>
+            {/* invisible backdrop to catch outside clicks */}
+            <div style={{ position: 'fixed', inset: 0, zIndex: 99 }} />
+            <div
+              className="orch-model-dropdown"
+              style={{
+                position: 'fixed',
+                top: dropdownPos.top,
+                left: dropdownPos.left,
+                zIndex: 100,
+              }}
+            >
+              {(() => {
+                const t = live.find((l) => l.tty === openModelFor);
+                if (!t) return null;
+                const selectedModel = terminalModels[t.tty] || t.model || '';
+                return (
+                  <>
                     <div
-                      key={m}
-                      className={`orch-model-option ${selectedModel === m ? 'selected' : ''}`}
+                      className={`orch-model-option ${!selectedModel ? 'selected' : ''}`}
                       onClick={() => {
-                        setTerminalModels((prev) => ({ ...prev, [t.tty]: m }));
+                        setTerminalModels((prev) => {
+                          const next = { ...prev };
+                          delete next[t.tty];
+                          return next;
+                        });
                         setOpenModelFor(null);
                       }}
                     >
-                      {m}
+                      Auto (default)
                     </div>
-                  ))}
-                </>
-              );
-            })()}
-          </div>
-        </>,
-        document.body,
-      )}
+                    {availableModels.map((m) => (
+                      <div
+                        key={m}
+                        className={`orch-model-option ${selectedModel === m ? 'selected' : ''}`}
+                        onClick={() => {
+                          setTerminalModels((prev) => ({ ...prev, [t.tty]: m }));
+                          setOpenModelFor(null);
+                        }}
+                      >
+                        {m}
+                      </div>
+                    ))}
+                  </>
+                );
+              })()}
+            </div>
+          </>,
+          document.body,
+        )}
     </div>
   );
 }
@@ -447,12 +510,17 @@ function OrchestratorChatMessage({
   const livePct = liveSplits.length > 0 ? Math.round((liveFinished / liveSplits.length) * 100) : 0;
 
   const statusLine =
-    run.status === 'planning' ? '🧠 Analyzing…'
-    : run.status === 'dispatching' ? '📡 Dispatching…'
-    : run.status === 'running' ? `${liveFinished}/${liveSplits.length} sub-tasks done`
-    : run.status === 'done' ? '✅ All sub-tasks done'
-    : run.status === 'failed' ? '✗ Failed'
-    : '';
+    run.status === 'planning'
+      ? '🧠 Analyzing…'
+      : run.status === 'dispatching'
+        ? '📡 Dispatching…'
+        : run.status === 'running'
+          ? `${liveFinished}/${liveSplits.length} sub-tasks done`
+          : run.status === 'done'
+            ? '✅ All sub-tasks done'
+            : run.status === 'failed'
+              ? '✗ Failed'
+              : '';
 
   return (
     <div className="orch-msg">
@@ -487,9 +555,15 @@ function OrchestratorChatMessage({
               </div>
               <div className="orch-planning-text">
                 <span className="orch-planning-label">Analyzing the goal</span>
-                <span className="orch-dots"><span>.</span><span>.</span><span>.</span></span>
+                <span className="orch-dots">
+                  <span>.</span>
+                  <span>.</span>
+                  <span>.</span>
+                </span>
               </div>
-              <div className="orch-planning-sub">Understanding dependencies and splitting work across terminals</div>
+              <div className="orch-planning-sub">
+                Understanding dependencies and splitting work across terminals
+              </div>
             </div>
           )}
 
@@ -502,7 +576,11 @@ function OrchestratorChatMessage({
                 <div className="orch-spinner-dot" />
               </div>
               <span className="orch-dispatching-label">Dispatching to terminals</span>
-              <span className="orch-dots"><span>.</span><span>.</span><span>.</span></span>
+              <span className="orch-dots">
+                <span>.</span>
+                <span>.</span>
+                <span>.</span>
+              </span>
             </div>
           )}
 
@@ -521,11 +599,22 @@ function OrchestratorChatMessage({
                 {liveSplits.map((s, i) => {
                   const st = SPLIT_STATUS[s.status] || SPLIT_STATUS.queued;
                   return (
-                    <div key={s.task_id || i} className={`orch-split orch-split-${s.status}`} style={{ animationDelay: `${i * 80}ms` }}>
+                    <div
+                      key={s.task_id || i}
+                      className={`orch-split orch-split-${s.status}`}
+                      style={{ animationDelay: `${i * 80}ms` }}
+                    >
                       <span className="orch-split-idx">{i + 1}</span>
                       <div className="orch-split-body">
                         <div className="orch-split-desc">{s.description}</div>
-                        <div className="orch-split-tty">{s.label || s.tty}{s.model ? <span className="orch-split-model">{s.model.split('/').pop() || s.model}</span> : null}</div>
+                        <div className="orch-split-tty">
+                          {s.label || s.tty}
+                          {s.model ? (
+                            <span className="orch-split-model">
+                              {s.model.split('/').pop() || s.model}
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
                       <span className={`orch-split-st ${st.cls}`}>{st.label}</span>
                     </div>
@@ -535,7 +624,9 @@ function OrchestratorChatMessage({
             </>
           )}
           {run.status === 'done' && liveBlocked > 0 && (
-            <div className="orch-note">{liveBlocked} sub-task(s) blocked — check those terminals.</div>
+            <div className="orch-note">
+              {liveBlocked} sub-task(s) blocked — check those terminals.
+            </div>
           )}
 
           {/* ── AGENT ACTION LOG ── */}
@@ -551,14 +642,21 @@ function OrchestratorChatMessage({
                       {new Date(action.timestamp * 1000).toLocaleTimeString()}
                     </span>
                     <span className="orch-agent-type">
-                      {action.type === 'retry' ? '🔄' :
-                       action.type === 'stall_warning' ? '⚠️' :
-                       action.type === 'give_up' ? '❌' :
-                       action.type === 'toggle' ? '🤖' :
-                       action.type === 'completed' ? '✅' :
-                       action.type === 'synthesis' ? '📝' :
-                       action.type === 'partial_complete' ? '⚠️' :
-                       '📋'}
+                      {action.type === 'retry'
+                        ? '🔄'
+                        : action.type === 'stall_warning'
+                          ? '⚠️'
+                          : action.type === 'give_up'
+                            ? '❌'
+                            : action.type === 'toggle'
+                              ? '🤖'
+                              : action.type === 'completed'
+                                ? '✅'
+                                : action.type === 'synthesis'
+                                  ? '📝'
+                                  : action.type === 'partial_complete'
+                                    ? '⚠️'
+                                    : '📋'}
                     </span>
                     <span className="orch-agent-msg">{action.message}</span>
                   </div>
@@ -577,7 +675,9 @@ function OrchestratorChatMessage({
 
           {/* ── RETRY INDICATOR ON SPLITS ── */}
           {!run.agent_actions?.length && run.splits.some((s) => s.retry_count > 0) && (
-            <div className="orch-note">🔄 Agent retried {run.splits.filter((s) => s.retry_count > 0).length} split(s)</div>
+            <div className="orch-note">
+              🔄 Agent retried {run.splits.filter((s) => s.retry_count > 0).length} split(s)
+            </div>
           )}
         </div>
       </div>
@@ -636,8 +736,12 @@ function EmergencyTodo({
         setLimits(d.limits);
         setDefaultLimit(d.default);
       })
-      .catch(() => { /* limits are optional */ });
-    return () => { cancelled = true; };
+      .catch(() => {
+        /* limits are optional */
+      });
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -658,12 +762,26 @@ function EmergencyTodo({
   const liveEntries = useMemo(() => workspaceLiveEntries(ws, terminals), [ws, terminals]);
 
   const gathered = useMemo(() => {
-    const g = { cwd: '', session_context: '', current_task: '', summary: '', recent_history: [] as string[] };
+    const g = {
+      cwd: '',
+      session_context: '',
+      current_task: '',
+      summary: '',
+      recent_history: [] as string[],
+    };
     if (liveEntries.length === 0) return g;
     g.cwd = liveEntries.map((t) => t.cwd).find(Boolean) || '';
-    g.session_context = liveEntries.map((t) => t.session_context).filter(Boolean).join(' | ').slice(0, 600);
+    g.session_context = liveEntries
+      .map((t) => t.session_context)
+      .filter(Boolean)
+      .join(' | ')
+      .slice(0, 600);
     g.current_task = liveEntries.map((t) => t.current_task?.description).find(Boolean) || '';
-    g.summary = liveEntries.map((t) => t.session_summary).filter(Boolean).join(' | ').slice(0, 300);
+    g.summary = liveEntries
+      .map((t) => t.session_summary)
+      .filter(Boolean)
+      .join(' | ')
+      .slice(0, 300);
     const hist: string[] = [];
     for (const t of liveEntries) {
       for (const h of (t.history || []).slice(-3)) {
@@ -717,9 +835,11 @@ function EmergencyTodo({
     }
     try {
       await addTask(targetTty, result.prompt, model);
-      onToast(model
-        ? `Fitted prompt sent to ${targetTty} · model ${model}`
-        : `Fitted prompt sent to ${targetTty}`);
+      onToast(
+        model
+          ? `Fitted prompt sent to ${targetTty} · model ${model}`
+          : `Fitted prompt sent to ${targetTty}`,
+      );
       setTodoText('');
       setResult(null);
       setTargetTty('');
@@ -730,7 +850,11 @@ function EmergencyTodo({
 
   return (
     <div className="todo-emergency">
-      <button className="te-toggle" onClick={() => setOpen(!open)} title="Emergency: fit a long to-do list into any model's context window">
+      <button
+        className="te-toggle"
+        onClick={() => setOpen(!open)}
+        title="Emergency: fit a long to-do list into any model's context window"
+      >
         <span className="te-icon">🆘</span>
         <span className="te-title">Emergency To-do → Fitted Prompt</span>
         <span className="te-hint">{open ? '▲' : '▼'}</span>
@@ -739,12 +863,16 @@ function EmergencyTodo({
         <div className="te-body">
           <div className="te-grid">
             <div className="te-left">
-              <label className="te-label" htmlFor="te-todo">Raw to-do list</label>
+              <label className="te-label" htmlFor="te-todo">
+                Raw to-do list
+              </label>
               <textarea
                 id="te-todo"
                 className="te-todo"
                 rows={6}
-                placeholder={'One item per line, as long as you like:\n- fix the login validation\n- add the export API\n- write tests for the billing module'}
+                placeholder={
+                  'One item per line, as long as you like:\n- fix the login validation\n- add the export API\n- write tests for the billing module'
+                }
                 value={todoText}
                 onChange={(e) => setTodoText(e.target.value)}
               />
@@ -762,38 +890,63 @@ function EmergencyTodo({
                 ))}
               </div>
               {liveEntries.length === 0 && (
-                <div className="te-nolive">No live terminals in the active workspace — context will be empty.</div>
+                <div className="te-nolive">
+                  No live terminals in the active workspace — context will be empty.
+                </div>
               )}
             </div>
             <div className="te-right">
-              <label className="te-label" htmlFor="te-model">Target model</label>
+              <label className="te-label" htmlFor="te-model">
+                Target model
+              </label>
               <select
                 id="te-model"
                 className="te-model"
                 value={model}
-                onChange={(e) => { setModel(e.target.value); setResult(null); }}
+                onChange={(e) => {
+                  setModel(e.target.value);
+                  setResult(null);
+                }}
               >
                 <option value="">Default (auto)</option>
                 {groups.recents.length > 0 && (
                   <optgroup label="Recently used">
-                    {groups.recents.map((k) => <option key={k} value={k}>{k}</option>)}
+                    {groups.recents.map((k) => (
+                      <option key={k} value={k}>
+                        {k}
+                      </option>
+                    ))}
                   </optgroup>
                 )}
                 {groups.providers.map((p) => (
                   <optgroup key={p} label={p}>
-                    {groups.byProvider.get(p)!.map((m) => <option key={m.key} value={m.key}>{m.key}</option>)}
+                    {groups.byProvider.get(p)!.map((m) => (
+                      <option key={m.key} value={m.key}>
+                        {m.key}
+                      </option>
+                    ))}
                   </optgroup>
                 ))}
               </select>
               {model && (
-                <div className={`te-limits ${limit ? '' : 'te-assumed'}`} title={limit ? `context ${limit.context} · output ${limit.output}` : defaultLimit ? `assumed context ${defaultLimit.context} · output ${defaultLimit.output}` : ''}>
+                <div
+                  className={`te-limits ${limit ? '' : 'te-assumed'}`}
+                  title={
+                    limit
+                      ? `context ${limit.context} · output ${limit.output}`
+                      : defaultLimit
+                        ? `assumed context ${defaultLimit.context} · output ${defaultLimit.output}`
+                        : ''
+                  }
+                >
                   {limit
                     ? `fits to ${fmtNum(limit.context)} ctx · ${fmtNum(limit.output)} out`
                     : `limit unknown — assumed ${fmtNum(defaultLimit.context)} ctx · ${fmtNum(defaultLimit.output)} out`}
                 </div>
               )}
               <div className="te-live">
-                <span className="te-label">Context source:</span> {ws ? ws.name : '—'} ({liveEntries.length} live)
+                <span className="te-label">Context source:</span> {ws ? ws.name : '—'} (
+                {liveEntries.length} live)
               </div>
               <button className="btn primary te-compile" onClick={compile} disabled={busy}>
                 {busy ? 'Compiling…' : '⚡ Compile fitted prompt'}
@@ -813,11 +966,15 @@ function EmergencyTodo({
               <textarea className="te-prompt" rows={10} readOnly value={result.prompt} />
               {result.stats.steps.length > 0 && (
                 <div className="te-steps">
-                  {result.stats.steps.map((s, i) => <div key={i}>• {s}</div>)}
+                  {result.stats.steps.map((s, i) => (
+                    <div key={i}>• {s}</div>
+                  ))}
                 </div>
               )}
               <div className="te-actions">
-                <button className="btn" onClick={copy}>📋 Copy</button>
+                <button className="btn" onClick={copy}>
+                  📋 Copy
+                </button>
                 <select
                   className="te-target"
                   value={targetTty}
@@ -827,13 +984,19 @@ function EmergencyTodo({
                   <option value="">Send to terminal…</option>
                   {liveEntries.map((t) => {
                     const u = t as UnifiedTerminal;
-                    const label = u.session_id && u.session_id !== t.tty ? `${u.session_id} · ${t.tty}` : t.tty;
+                    const label =
+                      u.session_id && u.session_id !== t.tty ? `${u.session_id} · ${t.tty}` : t.tty;
                     return (
-                      <option key={t.tty} value={t.tty}>{label}{t.agent ? ` · ${t.agent}` : ''}</option>
+                      <option key={t.tty} value={t.tty}>
+                        {label}
+                        {t.agent ? ` · ${t.agent}` : ''}
+                      </option>
                     );
                   })}
                 </select>
-                <button className="btn primary" onClick={send} disabled={!targetTty}>Send</button>
+                <button className="btn primary" onClick={send} disabled={!targetTty}>
+                  Send
+                </button>
               </div>
             </div>
           )}

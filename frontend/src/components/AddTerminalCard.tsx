@@ -26,7 +26,11 @@ export function AddTerminalCard({ onToast, onOpen }: AddTerminalCardProps) {
         className="add-term-main"
         onClick={open}
         disabled={opening || !onOpen}
-        title={onOpen ? 'Open a new terminal pane in the workspace' : 'Terminal open handler not connected'}
+        title={
+          onOpen
+            ? 'Open a new terminal pane in the workspace'
+            : 'Terminal open handler not connected'
+        }
       >
         <div className="num plus">{opening ? '…' : '＋'}</div>
         <div className="label">{opening ? 'Opening…' : 'New Terminal'}</div>

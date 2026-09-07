@@ -43,7 +43,9 @@ async function checkOpencodeHealth(): Promise<boolean> {
       _opencodeUrl = 'http://127.0.0.1:4096';
       return true;
     }
-  } catch { /* not running */ }
+  } catch {
+    /* not running */
+  }
   return false;
 }
 
@@ -67,7 +69,7 @@ export async function createSession(opts: {
 }): Promise<AgentSession> {
   const id = `session-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   let opencodeSessionId = opts.opencodeSessionId;
-  
+
   // Create a real OpenCode session if none exists
   if (!opencodeSessionId) {
     try {
@@ -76,13 +78,13 @@ export async function createSession(opts: {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ agent: opts.agentId, directory: opts.cwd || '/' }),
       });
-      const data = await resp.json() as { id: string };
+      const data = (await resp.json()) as { id: string };
       opencodeSessionId = data.id;
     } catch (e: any) {
       console.warn('Failed to create OpenCode session:', e?.message);
     }
   }
-  
+
   const session: AgentSession = {
     id,
     title: 'New Session',
@@ -121,10 +123,13 @@ export function emitEvent(event: AgentEvent): void {
     // the same object in place never triggers a re-render (the conversation
     // would appear blank when a new message arrives).
     const nextStatus =
-      event.type === 'completed' ? 'completed' :
-      event.type === 'error' ? 'error' :
-      event.type === 'thinking' || event.type === 'streaming' ? 'running' :
-      session.status;
+      event.type === 'completed'
+        ? 'completed'
+        : event.type === 'error'
+          ? 'error'
+          : event.type === 'thinking' || event.type === 'streaming'
+            ? 'running'
+            : session.status;
     const next: AgentSession = {
       ...session,
       messages: [...session.messages, event],
@@ -148,14 +153,16 @@ let _abortController: AbortController | null = null;
 export async function sendMessage(
   sessionId: string,
   content: string,
-  opts?: { agentId?: string; model?: string }
+  opts?: { agentId?: string; model?: string },
 ): Promise<void> {
   const session = sessions.get(sessionId);
   if (!session) throw new Error(`Session ${sessionId} not found`);
 
   // Cancel any in-flight request
   if (_abortController) {
-    try { _abortController.abort(); } catch {}
+    try {
+      _abortController.abort();
+    } catch {}
   }
   _abortController = new AbortController();
 
@@ -197,7 +204,7 @@ export async function sendMessage(
       signal: _abortController.signal,
     });
 
-    const data = await resp.json() as { info?: any; parts?: any[] };
+    const data = (await resp.json()) as { info?: any; parts?: any[] };
 
     // Parse the response parts into events
     if (data.parts) {
@@ -218,9 +225,11 @@ export async function sendMessage(
 
     session.status = 'completed';
     if (session.messages.length > 0) {
-      const firstUserMsg = session.messages.find(m => m.content?.startsWith('[User]'));
+      const firstUserMsg = session.messages.find((m) => m.content?.startsWith('[User]'));
       if (firstUserMsg) {
-        session.title = firstUserMsg.content ? firstUserMsg.content.slice(6, 40) + (firstUserMsg.content.length > 40 ? '…' : '') : 'Session';
+        session.title = firstUserMsg.content
+          ? firstUserMsg.content.slice(6, 40) + (firstUserMsg.content.length > 40 ? '…' : '')
+          : 'Session';
       }
     }
   } catch (e: any) {
@@ -285,10 +294,20 @@ async function parsePart(part: OcPart, sessionId: string, agentId?: string): Pro
     case 'text':
     case 'assistant':
       if (part.thinking) {
-        emitEvent({ ...base, id: `evt-${Date.now()}-think`, type: 'thinking', content: part.thinking });
+        emitEvent({
+          ...base,
+          id: `evt-${Date.now()}-think`,
+          type: 'thinking',
+          content: part.thinking,
+        });
       }
       if (part.text || part.content) {
-        emitEvent({ ...base, id: `evt-${Date.now()}-msg`, type: 'message', content: part.text || part.content });
+        emitEvent({
+          ...base,
+          id: `evt-${Date.now()}-msg`,
+          type: 'message',
+          content: part.text || part.content,
+        });
       }
       break;
 
@@ -318,14 +337,24 @@ async function parsePart(part: OcPart, sessionId: string, agentId?: string): Pro
       break;
 
     case 'thinking':
-      emitEvent({ ...base, id: `evt-${Date.now()}-think2`, type: 'thinking', content: part.text || part.content || part.thinking });
+      emitEvent({
+        ...base,
+        id: `evt-${Date.now()}-think2`,
+        type: 'thinking',
+        content: part.text || part.content || part.thinking,
+      });
       break;
 
     case 'update':
       if (part.todos) {
         const session = sessions.get(sessionId);
         if (session) session.todos = part.todos;
-        emitEvent({ ...base, id: `evt-${Date.now()}-todo`, type: 'todo_update', todos: part.todos });
+        emitEvent({
+          ...base,
+          id: `evt-${Date.now()}-todo`,
+          type: 'todo_update',
+          todos: part.todos,
+        });
       }
       break;
 
@@ -340,13 +369,23 @@ async function parsePart(part: OcPart, sessionId: string, agentId?: string): Pro
       break;
 
     case 'error':
-      emitEvent({ ...base, id: `evt-${Date.now()}-err2`, type: 'error', content: part.text || part.content || 'An error occurred' });
+      emitEvent({
+        ...base,
+        id: `evt-${Date.now()}-err2`,
+        type: 'error',
+        content: part.text || part.content || 'An error occurred',
+      });
       break;
 
     default:
       // For unknown types, emit as a message if there's content
       if (part.text || part.content) {
-        emitEvent({ ...base, id: `evt-${Date.now()}-unknown`, type: 'message', content: `${part.type}: ${part.text || part.content}` });
+        emitEvent({
+          ...base,
+          id: `evt-${Date.now()}-unknown`,
+          type: 'message',
+          content: `${part.type}: ${part.text || part.content}`,
+        });
       }
   }
 }
@@ -397,7 +436,13 @@ let _agents: Agent[] = FALLBACK_AGENTS;
 export async function refreshAgents(): Promise<Agent[]> {
   try {
     const resp = await fetch(`${apiBase()}/api/opencode/agents`);
-    const data = await resp.json() as Array<{ id: string; name: string; description?: string; icon?: string; color?: string }>;
+    const data = (await resp.json()) as Array<{
+      id: string;
+      name: string;
+      description?: string;
+      icon?: string;
+      color?: string;
+    }>;
     if (Array.isArray(data) && data.length > 0) {
       _agents = data.map((a, i) => ({
         id: a.id,
@@ -467,7 +512,12 @@ export async function syncSessions(): Promise<AgentSession[]> {
 
   try {
     const resp = await ocFetch('/sessions');
-    const data = await resp.json() as Array<{ id: string; title?: string; created_at?: number; updated_at?: number }>;
+    const data = (await resp.json()) as Array<{
+      id: string;
+      title?: string;
+      created_at?: number;
+      updated_at?: number;
+    }>;
     for (const s of data) {
       // Only import if not already in our local map
       const local = sessions.get(s.id);
@@ -502,7 +552,7 @@ export function startPolling(refreshCallback: () => void): () => void {
     if (alive) {
       try {
         const resp = await ocFetch('/sessions/status');
-        const statuses = await resp.json() as Record<string, { state?: string }>;
+        const statuses = (await resp.json()) as Record<string, { state?: string }>;
         for (const [sid, status] of Object.entries(statuses)) {
           const session = sessions.get(sid);
           if (session && status.state) {
@@ -512,10 +562,14 @@ export function startPolling(refreshCallback: () => void): () => void {
           }
         }
         refreshCallback();
-      } catch { /* ignore */ }
+      } catch {
+        /* ignore */
+      }
     }
   }, 3000);
-  return () => { if (_pollTimer) clearInterval(_pollTimer); };
+  return () => {
+    if (_pollTimer) clearInterval(_pollTimer);
+  };
 }
 
 // ── Public API ─────────────────────────────────────────────────────────────
@@ -537,7 +591,9 @@ export const OpenCodeAdapter = {
   sendMessage,
   stopStreaming,
   // Agents
-  get agents() { return _agents; },
+  get agents() {
+    return _agents;
+  },
   refreshAgents,
   // Handoffs
   createHandoff,

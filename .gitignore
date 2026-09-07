@@ -47,3 +47,12 @@ graphify-out/
 .DS_Store
 Thumbs.db
 *.dmg
+
+# --- Repo hygiene ---
+dmg_temp/
+/screenshots/
+*.iml
+.idea/
+.vscode/
+*.pyc
+.editorconfig-history/

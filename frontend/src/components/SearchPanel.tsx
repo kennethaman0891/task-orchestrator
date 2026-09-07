@@ -67,10 +67,14 @@ export function SearchPanel({ onClose, onOpenFile, searchPath }: Props) {
               if (e.key === 'Escape') onClose();
             }}
           />
-          <button className="search-close" onClick={onClose}>×</button>
+          <button className="search-close" onClick={onClose}>
+            ×
+          </button>
         </div>
 
-        <div className="search-scope">🔍 {searchPath ? `in ${searchPath}` : 'Whole home directory'}</div>
+        <div className="search-scope">
+          🔍 {searchPath ? `in ${searchPath}` : 'Whole home directory'}
+        </div>
 
         {loading && <div className="search-loading">Searching...</div>}
         {searchError && <div className="search-error">{searchError}</div>}
@@ -80,11 +84,7 @@ export function SearchPanel({ onClose, onOpenFile, searchPath }: Props) {
 
         <div className="search-results">
           {results.map((result, i) => (
-            <div
-              key={i}
-              className="search-result-item"
-              onClick={() => handleResultClick(result)}
-            >
+            <div key={i} className="search-result-item" onClick={() => handleResultClick(result)}>
               <div className="search-result-file">
                 <span className="search-result-path">{result.file}</span>
                 <span className="search-result-line">Line {result.line}</span>
@@ -99,7 +99,7 @@ export function SearchPanel({ onClose, onOpenFile, searchPath }: Props) {
 
         {!loading && !searchError && query.trim() && results.length > 0 && (
           <div className="search-footer">
-            {results.length} results in {new Set(results.map(r => r.file)).size} files
+            {results.length} results in {new Set(results.map((r) => r.file)).size} files
           </div>
         )}
       </div>

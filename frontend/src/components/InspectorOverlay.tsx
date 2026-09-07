@@ -43,13 +43,43 @@ function captureElement(el: HTMLElement): InspectedElement {
   const computed = window.getComputedStyle(el);
   const styleRecord: Record<string, string> = {};
   const keys = [
-    'display', 'flexDirection', 'justifyContent', 'alignItems',
-    'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight',
-    'padding', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
-    'margin', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
-    'borderRadius', 'border', 'backgroundColor', 'color', 'fontSize',
-    'fontWeight', 'lineHeight', 'textAlign', 'gap', 'rowGap', 'columnGap',
-    'overflow', 'position', 'zIndex', 'opacity', 'cursor', 'boxShadow',
+    'display',
+    'flexDirection',
+    'justifyContent',
+    'alignItems',
+    'width',
+    'height',
+    'minWidth',
+    'minHeight',
+    'maxWidth',
+    'maxHeight',
+    'padding',
+    'paddingTop',
+    'paddingRight',
+    'paddingBottom',
+    'paddingLeft',
+    'margin',
+    'marginTop',
+    'marginRight',
+    'marginBottom',
+    'marginLeft',
+    'borderRadius',
+    'border',
+    'backgroundColor',
+    'color',
+    'fontSize',
+    'fontWeight',
+    'lineHeight',
+    'textAlign',
+    'gap',
+    'rowGap',
+    'columnGap',
+    'overflow',
+    'position',
+    'zIndex',
+    'opacity',
+    'cursor',
+    'boxShadow',
   ];
   for (const k of keys) {
     const v = computed.getPropertyValue(k);
@@ -58,8 +88,11 @@ function captureElement(el: HTMLElement): InspectedElement {
 
   const attrRecord: Record<string, string> = {};
   for (const attr of el.attributes) {
-    if (attr.name.startsWith('data-') || attr.name.startsWith('aria-') ||
-        ['id', 'className', 'role', 'tabIndex', 'title', 'disabled', 'checked'].includes(attr.name)) {
+    if (
+      attr.name.startsWith('data-') ||
+      attr.name.startsWith('aria-') ||
+      ['id', 'className', 'role', 'tabIndex', 'title', 'disabled', 'checked'].includes(attr.name)
+    ) {
       attrRecord[attr.name] = attr.value;
     }
   }
@@ -109,12 +142,16 @@ export function InspectorOverlay({ isOpen, annotations }: Props) {
   const [hoverLabel, setHoverLabel] = useState<string | null>(null);
   const hoverRaf = useRef<number>(0);
   const lastHoveredEl = useRef<HTMLElement | null>(null);
-  const [markerPositions, setMarkerPositions] = useState<Map<string, { x: number; y: number }>>(new Map());
+  const [markerPositions, setMarkerPositions] = useState<Map<string, { x: number; y: number }>>(
+    new Map(),
+  );
 
   const syncMarkerPositions = useCallback(() => {
     const posMap = new Map<string, { x: number; y: number }>();
     for (const ann of annotations) {
-      const el = document.querySelector(`[data-inspect-id="${ann.element.id}"]`) as HTMLElement | null;
+      const el = document.querySelector(
+        `[data-inspect-id="${ann.element.id}"]`,
+      ) as HTMLElement | null;
       if (el) {
         const r = el.getBoundingClientRect();
         posMap.set(ann.id, { x: r.right - 8, y: r.top + r.height / 2 });
@@ -130,9 +167,16 @@ export function InspectorOverlay({ isOpen, annotations }: Props) {
     const onMouseMove = (e: MouseEvent) => {
       cancelAnimationFrame(hoverRaf.current);
       hoverRaf.current = requestAnimationFrame(() => {
-        const target = (e.target as HTMLElement) ||
-          document.elementsFromPoint(e.clientX, e.clientY)
-            .find((el): el is HTMLElement => el instanceof HTMLElement && el !== document.body && el !== document.documentElement);
+        const target =
+          (e.target as HTMLElement) ||
+          document
+            .elementsFromPoint(e.clientX, e.clientY)
+            .find(
+              (el): el is HTMLElement =>
+                el instanceof HTMLElement &&
+                el !== document.body &&
+                el !== document.documentElement,
+            );
         if (!target) {
           lastHoveredEl.current?.removeAttribute('data-inspect-hover');
           lastHoveredEl.current = null;
@@ -162,8 +206,14 @@ export function InspectorOverlay({ isOpen, annotations }: Props) {
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement;
       if (!target || target.closest('[data-inspector-ui]')) return;
-      const el = document.elementsFromPoint(e.clientX, e.clientY)
-        .find((node): node is HTMLElement => node instanceof HTMLElement && node !== document.body && node !== document.documentElement);
+      const el = document
+        .elementsFromPoint(e.clientX, e.clientY)
+        .find(
+          (node): node is HTMLElement =>
+            node instanceof HTMLElement &&
+            node !== document.body &&
+            node !== document.documentElement,
+        );
       if (!el) return;
       const captured = captureElement(el);
       inspectorActions.selectElement(captured);

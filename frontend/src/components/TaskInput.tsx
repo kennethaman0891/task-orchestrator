@@ -37,7 +37,7 @@ export function TaskInput({
   const listRef = useRef<HTMLDivElement>(null);
 
   const filtered = mentions.filter((m) =>
-    (m.label + ' ' + m.name + ' ' + m.tty).toLowerCase().includes(mentionQuery.toLowerCase())
+    (m.label + ' ' + m.name + ' ' + m.tty).toLowerCase().includes(mentionQuery.toLowerCase()),
   );
 
   const closeMention = () => {
@@ -72,7 +72,10 @@ export function TaskInput({
   const emitMentions = (v: string) => {
     if (!onMentionsChange) return;
     const matches = v.match(/@(\w+)/g);
-    if (!matches) { onMentionsChange([]); return; }
+    if (!matches) {
+      onMentionsChange([]);
+      return;
+    }
     const ttys = matches.map((m) => m.slice(1));
     onMentionsChange(ttys);
   };
@@ -82,7 +85,10 @@ export function TaskInput({
     if (!v) return;
     closeMention();
     onEnter(v);
-    if (autoClear) { setValue(''); onMentionsChange?.([]); }
+    if (autoClear) {
+      setValue('');
+      onMentionsChange?.([]);
+    }
   };
 
   // Click outside closes the dropdown

@@ -26,16 +26,16 @@ export function AgentTimeline({ events, agentMap, isStreaming }: Props) {
 
   // `thinking`/`streaming` are shown via the transient typing indicator and
   // must NOT render as persistent bubbles (which would linger after done).
-  const visibleEvents = events.filter(
-    (e) => e.type !== 'thinking' && e.type !== 'streaming'
-  );
+  const visibleEvents = events.filter((e) => e.type !== 'thinking' && e.type !== 'streaming');
 
   const hasMessages = visibleEvents.length > 0;
 
   if (!hasMessages && !isStreaming) {
     return (
       <div className="aw-timeline-empty">
-        <div className="aw-timeline-empty-icon" aria-hidden="true">$</div>
+        <div className="aw-timeline-empty-icon" aria-hidden="true">
+          $
+        </div>
         <div className="aw-timeline-empty-title">Start a conversation</div>
         <div className="aw-timeline-empty-hint">
           Send a message to begin working with your agent

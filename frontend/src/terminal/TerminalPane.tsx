@@ -11,7 +11,8 @@ import { extractDropPaths, gateDragOver, routeTerminalDrop } from './dropPaths';
 import { normalizeClaudeFresh } from '../lib/claude';
 
 /** Cross-platform monospace font stack. */
-const MONO_FONT = '"SF Mono", Menlo, Monaco, "Fira Code", "Cascadia Mono", Consolas, "Liberation Mono", monospace';
+const MONO_FONT =
+  '"SF Mono", Menlo, Monaco, "Fira Code", "Cascadia Mono", Consolas, "Liberation Mono", monospace';
 
 /** Default terminal font size (px). Configurable via SettingsModal.
  *  Kept at a SMALL 11px on purpose: full-screen CLIs (opencode, vim, htop)
@@ -30,7 +31,9 @@ function readTerminalFontSize(): number {
   try {
     const v = parseInt(localStorage.getItem(TERMINAL_FONT_KEY) || '', 10);
     if (!Number.isNaN(v)) return Math.max(8, Math.min(20, v));
-  } catch { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
   return DEFAULT_TERMINAL_FONT;
 }
 
@@ -54,19 +57,29 @@ interface Props {
   onDrop?: (files: string[]) => void;
 }
 
-interface MenuPos { x: number; y: number; }
+interface MenuPos {
+  x: number;
+  y: number;
+}
 
 // Regex matches Unix-style absolute paths and relative paths.
 // Captures: group 1 = base path, group 2 = optional line number.
-const PATH_LINK_RE = /((?:\/(?:home|Users)[^\s;|&]{2,}|(?:\.\/|\.\.\/)[^\s;|&]{2,}))[:\s]*(\d+)?(?=[\s;|&]|$)/g;
+const PATH_LINK_RE =
+  /((?:\/(?:home|Users)[^\s;|&]{2,}|(?:\.\/|\.\.\/)[^\s;|&]{2,}))[:\s]*(\d+)?(?=[\s;|&]|$)/g;
 
 /**
  * A persistent native terminal renderer (spec §7, §36).
  */
 export function TerminalPane({
-  sessionId, paneId, onToast, onTuiChange,
-  onRestart, onKill, onNewTerminal,
-  visible = true, focused = false,
+  sessionId,
+  paneId,
+  onToast,
+  onTuiChange,
+  onRestart,
+  onKill,
+  onNewTerminal,
+  visible = true,
+  focused = false,
   onLinkClick,
   onDrop,
 }: Props) {
@@ -99,10 +112,13 @@ export function TerminalPane({
 
   // Single routing point for the React-synthetic layer — shares the exact
   // same extraction + routing as the native layers below.
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    routeTerminalDrop(e, onDrop);
-    setDragOver(false);
-  }, [onDrop]);
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      routeTerminalDrop(e, onDrop);
+      setDragOver(false);
+    },
+    [onDrop],
+  );
 
   // Native DOM drag-and-drop listeners on the host element.
   useEffect(() => {
@@ -194,11 +210,22 @@ export function TerminalPane({
         foreground: '#e8e8e8',
         cursor: '#4a9eff',
         selectionBackground: 'rgba(74,158,255,0.3)',
-        black: '#000000', red: '#f87171', green: '#4ade80', yellow: '#facc15',
-        blue: '#60a5fa', magenta: '#c084fc', cyan: '#22d3ee', white: '#e8e8e8',
-        brightBlack: '#555555', brightRed: '#f87171', brightGreen: '#4ade80',
-        brightYellow: '#facc15', brightBlue: '#93c5fd', brightMagenta: '#d8b4fe',
-        brightCyan: '#67e8f9', brightWhite: '#ffffff',
+        black: '#000000',
+        red: '#f87171',
+        green: '#4ade80',
+        yellow: '#facc15',
+        blue: '#60a5fa',
+        magenta: '#c084fc',
+        cyan: '#22d3ee',
+        white: '#e8e8e8',
+        brightBlack: '#555555',
+        brightRed: '#f87171',
+        brightGreen: '#4ade80',
+        brightYellow: '#facc15',
+        brightBlue: '#93c5fd',
+        brightMagenta: '#d8b4fe',
+        brightCyan: '#67e8f9',
+        brightWhite: '#ffffff',
       },
     });
     const fit = new FitAddon();
@@ -213,7 +240,11 @@ export function TerminalPane({
     // soon as any output printed an http(s) URL (e.g. Django runserver citing
     // http://127.0.0.1:8000) — without the user clicking anything.
     const webLinks = new WebLinksAddon((_event, uri) => {
-      onLinkClickRef.current?.(uri, undefined, uri.startsWith('http://') || uri.startsWith('https://'));
+      onLinkClickRef.current?.(
+        uri,
+        undefined,
+        uri.startsWith('http://') || uri.startsWith('https://'),
+      );
     });
     term.loadAddon(webLinks);
 
@@ -224,7 +255,10 @@ export function TerminalPane({
     term.registerLinkProvider({
       provideLinks: (bufferLineNumber, callback) => {
         const bufLine = term.buffer.active.getLine(bufferLineNumber - 1);
-        if (!bufLine) { callback(undefined); return; }
+        if (!bufLine) {
+          callback(undefined);
+          return;
+        }
         const text = bufLine.translateToString(true);
         const links: ILink[] = [];
         const re = new RegExp(PATH_LINK_RE.source, 'g');
@@ -335,7 +369,9 @@ export function TerminalPane({
       if (w < 20 || h < 20) return false;
       try {
         fit.fit();
-      } catch { return false; }
+      } catch {
+        return false;
+      }
       return true;
     };
 
@@ -373,7 +409,11 @@ export function TerminalPane({
 
     // Persist scroll position per session for view-switch restoration.
     const scrollDispose = term.onScroll(() => {
-      try { sessionStorage.setItem(`tto-scroll-${sessionId}`, String(term.buffer.active.viewportY)); } catch { /* noop */ }
+      try {
+        sessionStorage.setItem(`tto-scroll-${sessionId}`, String(term.buffer.active.viewportY));
+      } catch {
+        /* noop */
+      }
     });
 
     // ── Keyboard scroll shortcuts ────────────────────────────────────────
@@ -441,7 +481,11 @@ export function TerminalPane({
         fitFrame = 0;
         clearTimeout(fitDebounce);
         fitDebounce = window.setTimeout(() => {
-          try { fitTerm(force); } catch { /* noop */ }
+          try {
+            fitTerm(force);
+          } catch {
+            /* noop */
+          }
           pushSize();
         }, 16);
       });
@@ -481,7 +525,9 @@ export function TerminalPane({
             return;
           }
         }
-      } catch { /* noop */ }
+      } catch {
+        /* noop */
+      }
       initialFitTimer = window.setTimeout(tryInitialFit, 100);
     };
     initialFitTimer = window.setTimeout(tryInitialFit, 100);
@@ -526,12 +572,18 @@ export function TerminalPane({
       lastFitW = -1;
       lastFitH = -1;
       lastSizeRef.current = { w: -1, h: -1 };
-      try { fitTerm(true); } catch { /* noop */ }
+      try {
+        fitTerm(true);
+      } catch {
+        /* noop */
+      }
       pushSize();
       try {
         const core = (term as any)._core;
         core?._charSizeService?.measure();
-      } catch { /* noop */ }
+      } catch {
+        /* noop */
+      }
     };
 
     // MutationObserver: fires IMMEDIATELY when the TUI class is toggled.
@@ -560,7 +612,9 @@ export function TerminalPane({
           host.classList.toggle(TUI_CLASS, active);
           refitOnTuiChange();
         }
-      } catch { /* disposed */ }
+      } catch {
+        /* disposed */
+      }
     }, 300);
 
     return () => {
@@ -592,7 +646,11 @@ export function TerminalPane({
       }
       TerminalManager.detach(sessionId).catch(() => {});
       TerminalManager.unregister(sessionId);
-      try { term.dispose(); } catch { /* noop */ }
+      try {
+        term.dispose();
+      } catch {
+        /* noop */
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, recoveryTick]);
@@ -639,7 +697,9 @@ export function TerminalPane({
         try {
           const core = (handle as any)._core;
           core?._charSizeService?.measure();
-        } catch { /* noop */ }
+        } catch {
+          /* noop */
+        }
       }
       // Force a fit when the container dimensions changed (resize fast path)
       // OR when this run is the hidden→visible transition. On the transition
@@ -661,7 +721,9 @@ export function TerminalPane({
         if (becameVisible && handle && handle.rows > 0) {
           try {
             handle.refresh(0, handle.rows - 1);
-          } catch { /* noop */ }
+          } catch {
+            /* noop */
+          }
         }
       }
       // Restore scroll position after viewport repaint.
@@ -670,7 +732,8 @@ export function TerminalPane({
           const saved = sessionStorage.getItem(`tto-scroll-${sessionId}`);
           if (saved != null) {
             const pos = parseInt(saved, 10);
-            const maxScroll = handle.buffer.active.baseY + handle.buffer.active.length - handle.rows;
+            const maxScroll =
+              handle.buffer.active.baseY + handle.buffer.active.length - handle.rows;
             // Only restore if the saved position is valid; otherwise scroll to bottom
             // but only if the user hasn't recently scrolled up (indicated by saved pos > 0)
             if (pos > 0 && pos <= maxScroll) {
@@ -686,7 +749,9 @@ export function TerminalPane({
             // No saved position — scroll to bottom
             handle.scrollToBottom();
           }
-        } catch { /* noop */ }
+        } catch {
+          /* noop */
+        }
       }
     };
     // Use a short delay instead of immediate rAF to debounce rapid paneId
@@ -715,11 +780,12 @@ export function TerminalPane({
 
       e.preventDefault();
       e.stopPropagation();
-      const delta = e.deltaMode === WheelEvent.DOM_DELTA_LINE
-        ? e.deltaY * 16
-        : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
-          ? e.deltaY * host.clientHeight
-          : e.deltaY;
+      const delta =
+        e.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? e.deltaY * 16
+          : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? e.deltaY * host.clientHeight
+            : e.deltaY;
       wheelRemainder += delta;
       const PAGE_DELTA = 40;
       while (Math.abs(wheelRemainder) >= PAGE_DELTA) {
@@ -751,7 +817,14 @@ export function TerminalPane({
 
   return (
     <>
-      <div className={`term-pane ${dragOver ? 'drag-over' : ''}`} ref={hostRef} onContextMenu={handleContextMenu} onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}>
+      <div
+        className={`term-pane ${dragOver ? 'drag-over' : ''}`}
+        ref={hostRef}
+        onContextMenu={handleContextMenu}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
         {searchVisible && (
           <div className="tp-search-bar">
             <input
@@ -766,30 +839,113 @@ export function TerminalPane({
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') runSearch(searchQuery, e.shiftKey);
-                if (e.key === 'Escape') { setSearchVisible(false); setSearchQuery(''); }
+                if (e.key === 'Escape') {
+                  setSearchVisible(false);
+                  setSearchQuery('');
+                }
               }}
             />
-            <button className="tp-search-btn" onClick={() => runSearch(searchQuery, true)} title="Previous">↑</button>
-            <button className="tp-search-btn" onClick={() => runSearch(searchQuery)} title="Next">↓</button>
-            <button className="tp-search-btn" onClick={() => { setSearchVisible(false); setSearchQuery(''); }} title="Close (Esc)">✕</button>
+            <button
+              className="tp-search-btn"
+              onClick={() => runSearch(searchQuery, true)}
+              title="Previous"
+            >
+              ↑
+            </button>
+            <button className="tp-search-btn" onClick={() => runSearch(searchQuery)} title="Next">
+              ↓
+            </button>
+            <button
+              className="tp-search-btn"
+              onClick={() => {
+                setSearchVisible(false);
+                setSearchQuery('');
+              }}
+              title="Close (Esc)"
+            >
+              ✕
+            </button>
           </div>
         )}
       </div>
-      {menu && createPortal(
-        <div className="tp-menu" style={{ left: menu.x, top: menu.y }}>
-          <button className="tp-menu-item" onClick={() => { term?.focus(); navigator.clipboard.writeText(selectedText); closeMenu(); }} disabled={!selectedText}>Copy</button>
-          <button className="tp-menu-item" onClick={() => { navigator.clipboard.readText().then((t) => TerminalManager.write(sessionId, normalizeClaudeFresh(t))).catch(() => {}); closeMenu(); }}>Paste</button>
-          <button className="tp-menu-item" onClick={() => { term?.focus(); term?.clear(); closeMenu(); }}>Clear</button>
-          <div className="tp-menu-sep" />
-          <button className="tp-menu-item" onClick={() => { setSearchVisible(true); closeMenu(); }}>Search</button>
-          <div className="tp-menu-sep" />
-          <button className="tp-menu-item" onClick={() => { onRestart?.(sessionId); closeMenu(); }}>Restart</button>
-          <button className="tp-menu-item danger" onClick={() => { onKill?.(sessionId); closeMenu(); }}>Kill</button>
-          <div className="tp-menu-sep" />
-          <button className="tp-menu-item" onClick={() => { onNewTerminal?.(); closeMenu(); }}>New Terminal</button>
-        </div>,
-        document.body,
-      )}
+      {menu &&
+        createPortal(
+          <div className="tp-menu" style={{ left: menu.x, top: menu.y }}>
+            <button
+              className="tp-menu-item"
+              onClick={() => {
+                term?.focus();
+                navigator.clipboard.writeText(selectedText);
+                closeMenu();
+              }}
+              disabled={!selectedText}
+            >
+              Copy
+            </button>
+            <button
+              className="tp-menu-item"
+              onClick={() => {
+                navigator.clipboard
+                  .readText()
+                  .then((t) => TerminalManager.write(sessionId, normalizeClaudeFresh(t)))
+                  .catch(() => {});
+                closeMenu();
+              }}
+            >
+              Paste
+            </button>
+            <button
+              className="tp-menu-item"
+              onClick={() => {
+                term?.focus();
+                term?.clear();
+                closeMenu();
+              }}
+            >
+              Clear
+            </button>
+            <div className="tp-menu-sep" />
+            <button
+              className="tp-menu-item"
+              onClick={() => {
+                setSearchVisible(true);
+                closeMenu();
+              }}
+            >
+              Search
+            </button>
+            <div className="tp-menu-sep" />
+            <button
+              className="tp-menu-item"
+              onClick={() => {
+                onRestart?.(sessionId);
+                closeMenu();
+              }}
+            >
+              Restart
+            </button>
+            <button
+              className="tp-menu-item danger"
+              onClick={() => {
+                onKill?.(sessionId);
+                closeMenu();
+              }}
+            >
+              Kill
+            </button>
+            <div className="tp-menu-sep" />
+            <button
+              className="tp-menu-item"
+              onClick={() => {
+                onNewTerminal?.();
+                closeMenu();
+              }}
+            >
+              New Terminal
+            </button>
+          </div>,
+          document.body,
+        )}
     </>
   );
 }

@@ -20,7 +20,9 @@ interface Props {
 function formatAgentContext(ann: Annotation, projectPath?: string, workspaceName?: string): string {
   const src = ann.element.sourceExact
     ? `${ann.element.sourceFile ?? 'unknown'}:${ann.element.sourceLine ?? '?'}`
-    : (ann.element.sourceFile ? `${ann.element.sourceFile} (approx.)` : 'Source unknown — run in dev mode for full resolution');
+    : ann.element.sourceFile
+      ? `${ann.element.sourceFile} (approx.)`
+      : 'Source unknown — run in dev mode for full resolution';
 
   const dims = ann.element.computedStyles;
   const w = dims.width || '?';
@@ -67,7 +69,12 @@ function formatAgentContext(ann: Annotation, projectPath?: string, workspaceName
   return parts.filter(Boolean).join('\n');
 }
 
-export function InspectorPanel({ activeTty, activeProjectPath, activeWorkspaceName, onAnnotationsChange }: Props) {
+export function InspectorPanel({
+  activeTty,
+  activeProjectPath,
+  activeWorkspaceName,
+  onAnnotationsChange,
+}: Props) {
   const store = getStore();
   const selectedEl = store.selectedEl;
   const existingAnn = store.annotations.find((a) => a.element.id === selectedEl?.id);
@@ -107,7 +114,12 @@ export function InspectorPanel({ activeTty, activeProjectPath, activeWorkspaceNa
 
     let ann = existingAnn;
     if (!ann) {
-      ann = { id: `ann-${Date.now()}`, element: selectedEl, userComment: trimmed, createdAt: Date.now() };
+      ann = {
+        id: `ann-${Date.now()}`,
+        element: selectedEl,
+        userComment: trimmed,
+        createdAt: Date.now(),
+      };
       inspectorActions.addAnnotation(ann);
       onAnnotationsChange?.(getStore().annotations);
     } else {
@@ -135,7 +147,9 @@ export function InspectorPanel({ activeTty, activeProjectPath, activeWorkspaceNa
 
   const sourceInfo = selectedEl.sourceExact
     ? `${selectedEl.sourceFile}:${selectedEl.sourceLine ?? '?'}`
-    : (selectedEl.sourceFile ? `${selectedEl.sourceFile} (approx)` : 'Unknown — dev mode recommended');
+    : selectedEl.sourceFile
+      ? `${selectedEl.sourceFile} (approx)`
+      : 'Unknown — dev mode recommended';
 
   return (
     <div
@@ -148,11 +162,7 @@ export function InspectorPanel({ activeTty, activeProjectPath, activeWorkspaceNa
         <span className="inspector-panel-component">
           {selectedEl.componentName || selectedEl.domTag}
         </span>
-        <button
-          className="inspector-panel-close"
-          onClick={handleCancel}
-          title="Close"
-        >
+        <button className="inspector-panel-close" onClick={handleCancel} title="Close">
           ×
         </button>
       </div>
@@ -161,9 +171,13 @@ export function InspectorPanel({ activeTty, activeProjectPath, activeWorkspaceNa
 
       <div className="inspector-panel-meta">
         {selectedEl.componentName && (
-          <div><b>Component:</b> {selectedEl.componentName}</div>
+          <div>
+            <b>Component:</b> {selectedEl.componentName}
+          </div>
         )}
-        <div><b>Source:</b> {sourceInfo}</div>
+        <div>
+          <b>Source:</b> {sourceInfo}
+        </div>
       </div>
 
       <div className="inspector-panel-field">
@@ -177,7 +191,9 @@ export function InspectorPanel({ activeTty, activeProjectPath, activeWorkspaceNa
       </div>
 
       {sendResult === 'err' && (
-        <div className="inspector-send-err">Failed to send — make sure an opencode terminal is running.</div>
+        <div className="inspector-send-err">
+          Failed to send — make sure an opencode terminal is running.
+        </div>
       )}
 
       <div className="inspector-panel-actions">

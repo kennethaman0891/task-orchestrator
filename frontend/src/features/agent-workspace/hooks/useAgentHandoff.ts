@@ -19,17 +19,19 @@ export function useAgents() {
  * Manages agent handoffs.
  */
 export function useAgentHandoffs(sessionId?: string) {
-  const [handoffs, setHandoffs] = useState<Array<{
-    id: string;
-    sourceAgentId: string;
-    targetAgentId: string;
-    task: string;
-    context?: string;
-    parentSessionId?: string;
-    parentMessageId?: string;
-    status: 'queued' | 'running' | 'completed' | 'failed';
-    createdAt: string;
-  }>>([]);
+  const [handoffs, setHandoffs] = useState<
+    Array<{
+      id: string;
+      sourceAgentId: string;
+      targetAgentId: string;
+      task: string;
+      context?: string;
+      parentSessionId?: string;
+      parentMessageId?: string;
+      status: 'queued' | 'running' | 'completed' | 'failed';
+      createdAt: string;
+    }>
+  >([]);
 
   const refresh = useCallback(() => {
     setHandoffs(OpenCodeAdapter.getHandoffs(sessionId));
@@ -41,16 +43,14 @@ export function useAgentHandoffs(sessionId?: string) {
     return () => unsub();
   }, [refresh]);
 
-  const createHandoff = useCallback((opts: {
-    sourceAgentId: string;
-    targetAgentId: string;
-    task: string;
-    context?: string;
-  }) => {
-    const h = OpenCodeAdapter.createHandoff({ ...opts, parentSessionId: sessionId });
-    refresh();
-    return h;
-  }, [sessionId, refresh]);
+  const createHandoff = useCallback(
+    (opts: { sourceAgentId: string; targetAgentId: string; task: string; context?: string }) => {
+      const h = OpenCodeAdapter.createHandoff({ ...opts, parentSessionId: sessionId });
+      refresh();
+      return h;
+    },
+    [sessionId, refresh],
+  );
 
   return { handoffs, createHandoff, refresh };
 }

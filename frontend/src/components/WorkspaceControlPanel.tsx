@@ -51,7 +51,8 @@ function deriveTaskStatus(
   const oc = entry.opencode_status;
   const ocState = oc?.state ?? 'off';
   const ocText = (oc?.last_text ?? '').trim();
-  const ocRecent = oc != null && oc.last_update_ms > 0 && Date.now() - oc.last_update_ms < 3 * 60_000;
+  const ocRecent =
+    oc != null && oc.last_update_ms > 0 && Date.now() - oc.last_update_ms < 3 * 60_000;
   const ocQuestion = ocState === 'waiting' && ocRecent && ocText.endsWith('?');
 
   const tui = TerminalManager.isTui(tty);
@@ -74,12 +75,23 @@ function deriveTaskStatus(
 
   // Task reached a terminal state → OVER / STOPPED (outranks everything: a
   // completed task may have just printed its final lines).
-  if (st === 'done' || st === 'completed' || st === 'success' || st === 'succeeded' || st === 'finished') {
+  if (
+    st === 'done' ||
+    st === 'completed' ||
+    st === 'success' ||
+    st === 'succeeded' ||
+    st === 'finished'
+  ) {
     return 'over';
   }
   if (
-    st === 'cancelled' || st === 'canceled' || st === 'blocked' ||
-    st === 'failed' || st === 'error' || st === 'stopped' || paused
+    st === 'cancelled' ||
+    st === 'canceled' ||
+    st === 'blocked' ||
+    st === 'failed' ||
+    st === 'error' ||
+    st === 'stopped' ||
+    paused
   ) {
     return 'stopped';
   }
@@ -129,12 +141,18 @@ function deriveTaskStatus(
 /** Short label + CSS class suffix for a derived status. */
 export function statusLabel(s: TermStatus): { text: string; cls: string } {
   switch (s) {
-    case 'running': return { text: 'RUNNING', cls: 'running' };
-    case 'asking': return { text: 'ASKING', cls: 'asking' };
-    case 'stopped': return { text: 'STOPPED', cls: 'stopped' };
-    case 'over': return { text: 'OVER', cls: 'over' };
-    case 'closed': return { text: 'EXITED', cls: 'closed' };
-    default: return { text: 'EMPTY', cls: 'empty' };
+    case 'running':
+      return { text: 'RUNNING', cls: 'running' };
+    case 'asking':
+      return { text: 'ASKING', cls: 'asking' };
+    case 'stopped':
+      return { text: 'STOPPED', cls: 'stopped' };
+    case 'over':
+      return { text: 'OVER', cls: 'over' };
+    case 'closed':
+      return { text: 'EXITED', cls: 'closed' };
+    default:
+      return { text: 'EMPTY', cls: 'empty' };
   }
 }
 
@@ -214,13 +232,20 @@ export function WorkspaceControlPanel({
     if (!activeWs) return [];
     return activeWs.panes.map((pane, i) => {
       const tty = pane.tty;
-      const entry = tty ? (terminals[tty] || bySessionId[tty]) : undefined;
+      const entry = tty ? terminals[tty] || bySessionId[tty] : undefined;
       const closed = entry ? isClosed(entry) : false;
-      const hasTask = entry?.current_task && !['done', 'cancelled', 'blocked'].includes(entry.current_task.status);
+      const hasTask =
+        entry?.current_task &&
+        !['done', 'cancelled', 'blocked'].includes(entry.current_task.status);
       const agent = entry?.agent || '';
       const model = entry?.model || '';
       const shortModel = model ? cleanModel(model) : '';
-      const sessionTitle = renamedMap[tty || ''] || entry?.session_name || entry?.pane_title || entry?.tokens?.session_title || '';
+      const sessionTitle =
+        renamedMap[tty || ''] ||
+        entry?.session_name ||
+        entry?.pane_title ||
+        entry?.tokens?.session_title ||
+        '';
       // Live lifecycle + task state → the right-side status badge.
       const status = deriveTaskStatus(tty, entry, closed);
 
@@ -241,11 +266,13 @@ export function WorkspaceControlPanel({
 
   const selectedTerminal = focusedTerminal
     ? resolvedTerminals.find((t) => t.sessionId === focusedTerminal)
-    : resolvedTerminals.find((t) => t.status === 'running')
-      || resolvedTerminals.find((t) => t.status === 'asking')
-      || resolvedTerminals[0];
+    : resolvedTerminals.find((t) => t.status === 'running') ||
+      resolvedTerminals.find((t) => t.status === 'asking') ||
+      resolvedTerminals[0];
 
-  const liveCount = resolvedTerminals.filter((t) => t.status !== 'empty' && t.status !== 'closed').length;
+  const liveCount = resolvedTerminals.filter(
+    (t) => t.status !== 'empty' && t.status !== 'closed',
+  ).length;
   // "In Progress" for the Task Summary = terminals with an in-flight task
   // (not merely a live shell — every live terminal now shows 'running').
   const activeCount = resolvedTerminals.filter((t) => t.hasTask).length;
@@ -256,9 +283,11 @@ export function WorkspaceControlPanel({
     let inProgress = 0;
     let failed = 0;
     // Get only terminals belonging to the active workspace
-    const wsTerminals = workspaces.find((w) => w.id === activeId)?.panes
-      ?.map((p) => p.tty)
-      .filter(Boolean) || [];
+    const wsTerminals =
+      workspaces
+        .find((w) => w.id === activeId)
+        ?.panes?.map((p) => p.tty)
+        .filter(Boolean) || [];
     for (const t of Object.values(terminals)) {
       // Skip if this terminal doesn't belong to the active workspace
       if ((t as any).tty && !wsTerminals.includes((t as any).tty)) continue;
@@ -268,7 +297,10 @@ export function WorkspaceControlPanel({
           else if (h.status === 'blocked') failed++;
         }
       }
-      if (t.current_task && (t.current_task.status === 'running' || t.current_task.status === 'pending')) {
+      if (
+        t.current_task &&
+        (t.current_task.status === 'running' || t.current_task.status === 'pending')
+      ) {
         inProgress++;
       }
     }
@@ -288,13 +320,12 @@ export function WorkspaceControlPanel({
             title="Active workspace"
           >
             {workspaces.map((w) => (
-              <option key={w.id} value={w.id}>{w.name}</option>
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
             ))}
           </select>
-          <span
-            className="wcp-ws-dot"
-            style={{ background: activeWs?.color || '#666' }}
-          />
+          <span className="wcp-ws-dot" style={{ background: activeWs?.color || '#666' }} />
         </div>
         {activeWs?.projectPath && (
           <div className="wcp-ws-path" title={activeWs.projectPath}>
@@ -303,35 +334,39 @@ export function WorkspaceControlPanel({
         )}
       </div>
 
-       {/* ── View mode toggle ── */}
-       <div className="wcp-section">
-         <div className="wcp-section-title">View Mode</div>
-         <div className="wcp-viewmodes" role="radiogroup" aria-label="Terminal layout mode">
-           {(['focus', 'split', 'grid'] as ViewMode[]).map((mode) => (
-             <button
-               key={mode}
-               role="radio"
-               aria-checked={viewMode === mode}
-               className={`wcp-viewmode ${viewMode === mode ? 'active' : ''}`}
-               onClick={() => onSetViewMode(mode)}
-               title={`${
-                 mode === 'focus' ? 'One terminal fills the left panel' :
-                 mode === 'split' ? '2-4 terminals in resizable panes' :
-                 '5-16 terminals displayed compactly'
-               }`}
-             >
-               {mode === 'focus' ? '⊞' : mode === 'split' ? '⊟' : '▦'}
-               {' '}{mode.charAt(0).toUpperCase() + mode.slice(1)}
-             </button>
-           ))}
-         </div>
+      {/* ── View mode toggle ── */}
+      <div className="wcp-section">
+        <div className="wcp-section-title">View Mode</div>
+        <div className="wcp-viewmodes" role="radiogroup" aria-label="Terminal layout mode">
+          {(['focus', 'split', 'grid'] as ViewMode[]).map((mode) => (
+            <button
+              key={mode}
+              role="radio"
+              aria-checked={viewMode === mode}
+              className={`wcp-viewmode ${viewMode === mode ? 'active' : ''}`}
+              onClick={() => onSetViewMode(mode)}
+              title={`${
+                mode === 'focus'
+                  ? 'One terminal fills the left panel'
+                  : mode === 'split'
+                    ? '2-4 terminals in resizable panes'
+                    : '5-16 terminals displayed compactly'
+              }`}
+            >
+              {mode === 'focus' ? '⊞' : mode === 'split' ? '⊟' : '▦'}{' '}
+              {mode.charAt(0).toUpperCase() + mode.slice(1)}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* ── Terminal list ── */}
       <div className="wcp-section wcp-terminals-section">
         <div className="wcp-section-title">
           <span>Terminals</span>
-          <span className="wcp-section-count">{liveCount} / {resolvedTerminals.length}</span>
+          <span className="wcp-section-count">
+            {liveCount} / {resolvedTerminals.length}
+          </span>
         </div>
         <div className="wcp-terminal-list">
           {resolvedTerminals.map((t) => {
@@ -421,9 +456,7 @@ export function WorkspaceControlPanel({
       {/* ── Selected terminal details ── */}
       {selectedTerminal?.sessionId && selectedTerminal.entry && (
         <div className="wcp-section">
-          <div className="wcp-section-title">
-            Terminal Details
-          </div>
+          <div className="wcp-section-title">Terminal Details</div>
           <div className="wcp-details">
             <div className="wcp-detail-row">
               <span className="wcp-detail-label">Terminal</span>
@@ -432,11 +465,17 @@ export function WorkspaceControlPanel({
             <div className="wcp-detail-row">
               <span className="wcp-detail-label">Status</span>
               <span className={`wcp-detail-value ${statusLabel(selectedTerminal.status).cls}`}>
-                {selectedTerminal.status === 'running' ? '● Running — task in progress' :
-                 selectedTerminal.status === 'asking' ? '● Asking — CLI waiting for input' :
-                 selectedTerminal.status === 'stopped' ? '○ Stopped — no task in flight' :
-                 selectedTerminal.status === 'over' ? '✓ Over — task completed' :
-                 selectedTerminal.status === 'closed' ? '✕ Exited — process closed' : '○ Empty'}
+                {selectedTerminal.status === 'running'
+                  ? '● Running — task in progress'
+                  : selectedTerminal.status === 'asking'
+                    ? '● Asking — CLI waiting for input'
+                    : selectedTerminal.status === 'stopped'
+                      ? '○ Stopped — no task in flight'
+                      : selectedTerminal.status === 'over'
+                        ? '✓ Over — task completed'
+                        : selectedTerminal.status === 'closed'
+                          ? '✕ Exited — process closed'
+                          : '○ Empty'}
               </span>
             </div>
             {selectedTerminal.status === 'asking' && (
@@ -449,9 +488,17 @@ export function WorkspaceControlPanel({
                     // (permission/confirm prompts render in the TUI).
                     const lines = TerminalManager.lastLines(selectedTerminal.sessionId!, 4);
                     const buffer = lines.join(' ');
-                    const ocText = (selectedTerminal.entry?.opencode_status?.last_text ?? '').trim();
-                    const raw = /[?]\s*$/.test(buffer) ? buffer : (ocText.endsWith('?') ? ocText : buffer);
-                    return raw && raw.trim() ? raw.trim().slice(0, 300) : 'CLI is waiting for your input…';
+                    const ocText = (
+                      selectedTerminal.entry?.opencode_status?.last_text ?? ''
+                    ).trim();
+                    const raw = /[?]\s*$/.test(buffer)
+                      ? buffer
+                      : ocText.endsWith('?')
+                        ? ocText
+                        : buffer;
+                    return raw && raw.trim()
+                      ? raw.trim().slice(0, 300)
+                      : 'CLI is waiting for your input…';
                   })()}
                 </span>
               </div>
@@ -470,14 +517,17 @@ export function WorkspaceControlPanel({
                 </span>
               </div>
             )}
-            {selectedTerminal.entry.current_task && !['done', 'cancelled', 'blocked'].includes(selectedTerminal.entry.current_task.status) && (
-              <div className="wcp-detail-row">
-                <span className="wcp-detail-label">Current Task</span>
-                <span className="wcp-detail-value task">
-                  {selectedTerminal.entry.current_task.description}
-                </span>
-              </div>
-            )}
+            {selectedTerminal.entry.current_task &&
+              !['done', 'cancelled', 'blocked'].includes(
+                selectedTerminal.entry.current_task.status,
+              ) && (
+                <div className="wcp-detail-row">
+                  <span className="wcp-detail-label">Current Task</span>
+                  <span className="wcp-detail-value task">
+                    {selectedTerminal.entry.current_task.description}
+                  </span>
+                </div>
+              )}
           </div>
         </div>
       )}
@@ -523,9 +573,11 @@ export function WorkspaceControlPanel({
               <div
                 className="wcp-token-bar-fill"
                 style={{
-                  width: `${tokenUsage.totals.available > 0
-                    ? Math.min(100, (tokenUsage.totals.used / tokenUsage.totals.available) * 100)
-                    : 0}%`
+                  width: `${
+                    tokenUsage.totals.available > 0
+                      ? Math.min(100, (tokenUsage.totals.used / tokenUsage.totals.available) * 100)
+                      : 0
+                  }%`,
                 }}
               />
               <span className="wcp-token-pct">
@@ -535,7 +587,9 @@ export function WorkspaceControlPanel({
               </span>
             </div>
             <div className="wcp-token-main">
-              <span>{formatTokens(tokenUsage.totals.used)} / {formatTokens(tokenUsage.totals.available)}</span>
+              <span>
+                {formatTokens(tokenUsage.totals.used)} / {formatTokens(tokenUsage.totals.available)}
+              </span>
             </div>
           </div>
 

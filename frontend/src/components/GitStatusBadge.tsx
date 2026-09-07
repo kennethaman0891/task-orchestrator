@@ -24,11 +24,15 @@ export function GitStatusBadge({ workspacePath, onOpenInTerminal }: Props) {
     try {
       const res = await getGitStatus(workspacePath || '');
       if (res && typeof res === 'object' && 'in_repo' in res) {
-        const data = res as { in_repo: boolean; branch?: string | null; files?: Array<{ path: string; status: string }> };
+        const data = res as {
+          in_repo: boolean;
+          branch?: string | null;
+          files?: Array<{ path: string; status: string }>;
+        };
         setInfo({
           isInRepo: data.in_repo,
           branch: data.branch || null,
-          changedCount: (data.files || []).filter(f => f.status !== '?').length,
+          changedCount: (data.files || []).filter((f) => f.status !== '?').length,
         });
       } else {
         setInfo(null);
@@ -43,7 +47,9 @@ export function GitStatusBadge({ workspacePath, onOpenInTerminal }: Props) {
   useEffect(() => {
     fetchStatus();
     timerRef.current = setInterval(fetchStatus, 30000);
-    return () => { if (timerRef.current) clearInterval(timerRef.current); };
+    return () => {
+      if (timerRef.current) clearInterval(timerRef.current);
+    };
   }, [workspacePath]);
 
   if (!info?.isInRepo) return null;

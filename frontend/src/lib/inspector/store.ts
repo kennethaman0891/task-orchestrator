@@ -35,7 +35,9 @@ function loadAnnotations(): Annotation[] {
 function saveAnnotations() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(annotations));
-  } catch { /* storage full or private mode — ignore */ }
+  } catch {
+    /* storage full or private mode — ignore */
+  }
 }
 
 // ── Dispatch ──────────────────────────────────────────────────────────────────
@@ -73,7 +75,7 @@ function dispatch(action: Action) {
       break;
     case 'EDIT_ANNOTATION':
       annotations = annotations.map((a) =>
-        a.id === action.id ? { ...a, userComment: action.comment } : a
+        a.id === action.id ? { ...a, userComment: action.comment } : a,
       );
       saveAnnotations();
       break;

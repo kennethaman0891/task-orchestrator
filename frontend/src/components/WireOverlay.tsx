@@ -26,34 +26,54 @@ interface Props {
  * - Purple animated wires for pending connections, blue for linked
  */
 // Colorful wire palette — each connection gets a different color
-const WIRE_COLORS = ['#4a9eff', '#c084fc', '#4ade80', '#fb923c', '#f472b6', '#22d3ee', '#facc15', '#f87171'];
+const WIRE_COLORS = [
+  '#4a9eff',
+  '#c084fc',
+  '#4ade80',
+  '#fb923c',
+  '#f472b6',
+  '#22d3ee',
+  '#facc15',
+  '#f87171',
+];
 function wireColor(index: number, preset?: string): string {
   if (preset && preset !== '#4a9eff') return preset;
   return WIRE_COLORS[index % WIRE_COLORS.length];
 }
 
-export function WireOverlay({ containerRef, scrollRef, connections, itemRefs, wireSource, onEndpointClick }: Props) {
+export function WireOverlay({
+  containerRef,
+  scrollRef,
+  connections,
+  itemRefs,
+  wireSource,
+  onEndpointClick,
+}: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
-  const [paths, setPaths] = useState<Array<{
-    key: string;
-    d: string;
-    color: string;
-    fromX: number;
-    fromY: number;
-    toX: number;
-    toY: number;
-    label?: string;
-  }>>([]);
+  const [paths, setPaths] = useState<
+    Array<{
+      key: string;
+      d: string;
+      color: string;
+      fromX: number;
+      fromY: number;
+      toX: number;
+      toY: number;
+      label?: string;
+    }>
+  >([]);
 
   // Endpoint positions for each terminal
-  const [endpoints, setEndpoints] = useState<Array<{
-    paneId: string;
-    x: number;
-    y: number;
-    isConnected: boolean;
-    isSource: boolean;
-    color: string;
-  }>>([]);
+  const [endpoints, setEndpoints] = useState<
+    Array<{
+      paneId: string;
+      x: number;
+      y: number;
+      isConnected: boolean;
+      isSource: boolean;
+      color: string;
+    }>
+  >([]);
 
   const recalc = useCallback(() => {
     const container = containerRef.current;
@@ -135,7 +155,14 @@ export function WireOverlay({ containerRef, scrollRef, connections, itemRefs, wi
     >
       <defs>
         {paths.map((p) => (
-          <linearGradient key={`grad-${p.key}`} id={`wire-grad-${p.key}`} x1="0%" y1="0%" x2="100%" y2="0%">
+          <linearGradient
+            key={`grad-${p.key}`}
+            id={`wire-grad-${p.key}`}
+            x1="0%"
+            y1="0%"
+            x2="100%"
+            y2="0%"
+          >
             <stop offset="0%" stopColor={p.color} stopOpacity={1} />
             <stop offset="100%" stopColor={p.color} stopOpacity={0.6} />
           </linearGradient>
@@ -160,11 +187,34 @@ export function WireOverlay({ containerRef, scrollRef, connections, itemRefs, wi
       {paths.map((p) => (
         <g key={p.key}>
           {/* Glow underlay */}
-          <path d={p.d} fill="none" stroke={p.color} strokeWidth={6} strokeOpacity={0.12} filter="url(#wire-glow)" />
+          <path
+            d={p.d}
+            fill="none"
+            stroke={p.color}
+            strokeWidth={6}
+            strokeOpacity={0.12}
+            filter="url(#wire-glow)"
+          />
           {/* Main gradient wire */}
-          <path d={p.d} fill="none" stroke={`url(#wire-grad-${p.key})`} strokeWidth={2.5} strokeLinecap="round" className="wire-path" />
+          <path
+            d={p.d}
+            fill="none"
+            stroke={`url(#wire-grad-${p.key})`}
+            strokeWidth={2.5}
+            strokeLinecap="round"
+            className="wire-path"
+          />
           {/* Animated flowing particles */}
-          <path d={p.d} fill="none" stroke={p.color} strokeWidth={2.5} strokeDasharray="4 14" strokeLinecap="round" className="wire-flow" strokeOpacity={0.8} />
+          <path
+            d={p.d}
+            fill="none"
+            stroke={p.color}
+            strokeWidth={2.5}
+            strokeDasharray="4 14"
+            strokeLinecap="round"
+            className="wire-flow"
+            strokeOpacity={0.8}
+          />
           {/* Label */}
           {p.label && (
             <text

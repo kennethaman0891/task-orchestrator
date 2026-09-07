@@ -100,7 +100,7 @@ export function TerminalWorkspace({
   // Fall back to a session_id match so the header shows agent/model/status
   // and the renamed title in Tauri.
   const entry = sessionId
-    ? (terminals[sessionId] || Object.values(terminals).find((u) => u.session_id === sessionId))
+    ? terminals[sessionId] || Object.values(terminals).find((u) => u.session_id === sessionId)
     : undefined;
   const agent = entry?.agent || '';
   const model = entry?.model || (entry as any)?.applied_model || '';
@@ -141,7 +141,11 @@ export function TerminalWorkspace({
     if (!sessionId || !visible) return;
     const handle = TerminalManager.get(sessionId);
     if (handle?.term) {
-      try { handle.term.focus(); } catch { /* disposed */ }
+      try {
+        handle.term.focus();
+      } catch {
+        /* disposed */
+      }
     }
   }, [sessionId, visible]);
 
@@ -167,7 +171,11 @@ export function TerminalWorkspace({
     if (!sessionId) return;
     const handle = TerminalManager.get(sessionId);
     if (handle?.term) {
-      try { handle.term.clear(); } catch { /* noop */ }
+      try {
+        handle.term.clear();
+      } catch {
+        /* noop */
+      }
     }
     setMenuOpen(false);
   }, [sessionId]);
@@ -184,9 +192,12 @@ export function TerminalWorkspace({
 
   const handlePaste = useCallback(() => {
     if (!sessionId) return;
-    navigator.clipboard.readText().then((text) => {
-      if (text) TerminalManager.write(sessionId, normalizeClaudeFresh(text));
-    }).catch(() => {});
+    navigator.clipboard
+      .readText()
+      .then((text) => {
+        if (text) TerminalManager.write(sessionId, normalizeClaudeFresh(text));
+      })
+      .catch(() => {});
     setMenuOpen(false);
   }, [sessionId]);
 
@@ -200,9 +211,7 @@ export function TerminalWorkspace({
   // displayed in place, the rest are parked OFFSCREEN at full size (never
   // display:none) — collapsing xterm's host to 0×0 invalidates its render
   // dimensions and the row cache never recovers.
-  const mountedIds = Array.from(
-    new Set([...sessionIds, ...(sessionId ? [sessionId] : [])]),
-  );
+  const mountedIds = Array.from(new Set([...sessionIds, ...(sessionId ? [sessionId] : [])]));
 
   // ── Drop zone: catch file drops from the sidebar ────────────────────────
   // The sidebar's FileBrowser sets text/plain data on dragstart. When the
@@ -216,24 +225,32 @@ export function TerminalWorkspace({
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
   }, []);
 
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (!sessionId || !onDrop) return;
-    const dt = e.dataTransfer;
-    // Single extraction covers OS files, sidebar text drags and WebKit
-    // uri-list drops (see terminal/dropPaths.ts). Routing through onDrop →
-    // App.handleDrop, which dedupes, so this recovery layer is idempotent
-    // even when a lower layer already routed the same drop.
-    const paths = extractDropPaths(dt);
-    if (paths.length > 0) {
-      onDrop(sessionId, paths);
-      onToast?.(`Dropped ${paths.length} file(s)`);
-    }
-  }, [sessionId, onDrop, onToast]);
+  const handleDrop = useCallback(
+    (e: React.DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!sessionId || !onDrop) return;
+      const dt = e.dataTransfer;
+      // Single extraction covers OS files, sidebar text drags and WebKit
+      // uri-list drops (see terminal/dropPaths.ts). Routing through onDrop →
+      // App.handleDrop, which dedupes, so this recovery layer is idempotent
+      // even when a lower layer already routed the same drop.
+      const paths = extractDropPaths(dt);
+      if (paths.length > 0) {
+        onDrop(sessionId, paths);
+        onToast?.(`Dropped ${paths.length} file(s)`);
+      }
+    },
+    [sessionId, onDrop, onToast],
+  );
 
   return (
-    <div className="terminal-workspace" data-tto-session={sessionId || ''} onDragOver={handleDragOver} onDrop={handleDrop}>
+    <div
+      className="terminal-workspace"
+      data-tto-session={sessionId || ''}
+      onDragOver={handleDragOver}
+      onDrop={handleDrop}
+    >
       {/* ── Fixed header ── */}
       <div className="tw-header">
         <span className={`tw-status-dot ${statusClass}`} />
@@ -243,7 +260,11 @@ export function TerminalWorkspace({
           {shortModel && <span className="tw-model">{shortModel}</span>}
         </span>
         {sessionId && <span className="tw-status">{statusText}</span>}
-        {cwd && <span className="tw-cwd" title={cwd}>📁 {cwd}</span>}
+        {cwd && (
+          <span className="tw-cwd" title={cwd}>
+            📁 {cwd}
+          </span>
+        )}
 
         <div className="tw-header-spacer" />
 
@@ -259,7 +280,9 @@ export function TerminalWorkspace({
                 try {
                   handle.term.scrollToBottom();
                   handle.term.focus();
-                } catch { /* noop */ }
+                } catch {
+                  /* noop */
+                }
               }
             }}
             title={`${pendingLines} new lines — click to scroll down`}
@@ -280,16 +303,32 @@ export function TerminalWorkspace({
             </button>
             {menuOpen && (
               <div className="tw-menu">
-                <button className="tw-menu-item" onClick={handleCopy}>Copy</button>
-                <button className="tw-menu-item" onClick={handlePaste}>Paste</button>
-                <button className="tw-menu-item" onClick={handleClear}>Clear</button>
+                <button className="tw-menu-item" onClick={handleCopy}>
+                  Copy
+                </button>
+                <button className="tw-menu-item" onClick={handlePaste}>
+                  Paste
+                </button>
+                <button className="tw-menu-item" onClick={handleClear}>
+                  Clear
+                </button>
                 <div className="tw-menu-sep" />
-                <button className="tw-menu-item" onClick={handleRestart}>Restart</button>
-                <button className="tw-menu-item danger" onClick={handleKill}>Kill</button>
+                <button className="tw-menu-item" onClick={handleRestart}>
+                  Restart
+                </button>
+                <button className="tw-menu-item danger" onClick={handleKill}>
+                  Kill
+                </button>
                 {onNewTerminal && (
                   <>
                     <div className="tw-menu-sep" />
-                    <button className="tw-menu-item" onClick={() => { onNewTerminal(); setMenuOpen(false); }}>
+                    <button
+                      className="tw-menu-item"
+                      onClick={() => {
+                        onNewTerminal();
+                        setMenuOpen(false);
+                      }}
+                    >
                       New Terminal
                     </button>
                   </>
@@ -335,34 +374,34 @@ export function TerminalWorkspace({
           mountedIds.map((sid) => {
             const active = sid === sessionId;
             return (
-            <div
-              key={sid}
-              aria-hidden={!active}
-              className="tw-pane-slot"
-              data-tto-session={sid}
-              style={
-                active
-                  ? { display: 'flex', flexDirection: 'column', flex: '1 1 0%', minHeight: 0 }
-                  : // Inactive panes are parked OFFSCREEN at full size rather than
-                    // display:none. Collapsing the host to 0×0 invalidates xterm's
-                    // render dimensions and its row cache never recovers → the pane
-                    // comes back blank. Keeping real dimensions also means no
-                    // resize fires on show/hide, so the CLI gets no SIGWINCH burst.
-                    {
-                      display: 'flex',
-                      flexDirection: 'column',
-                      position: 'absolute',
-                      left: '-99999px',
-                      top: 0,
-                      width: '100%',
-                      height: '100%',
-                      minHeight: 0,
-                      pointerEvents: 'none',
-                    }
-              }
-            >
-              <TerminalAnchor sessionId={sid} />
-            </div>
+              <div
+                key={sid}
+                aria-hidden={!active}
+                className="tw-pane-slot"
+                data-tto-session={sid}
+                style={
+                  active
+                    ? { display: 'flex', flexDirection: 'column', flex: '1 1 0%', minHeight: 0 }
+                    : // Inactive panes are parked OFFSCREEN at full size rather than
+                      // display:none. Collapsing the host to 0×0 invalidates xterm's
+                      // render dimensions and its row cache never recovers → the pane
+                      // comes back blank. Keeping real dimensions also means no
+                      // resize fires on show/hide, so the CLI gets no SIGWINCH burst.
+                      {
+                        display: 'flex',
+                        flexDirection: 'column',
+                        position: 'absolute',
+                        left: '-99999px',
+                        top: 0,
+                        width: '100%',
+                        height: '100%',
+                        minHeight: 0,
+                        pointerEvents: 'none',
+                      }
+                }
+              >
+                <TerminalAnchor sessionId={sid} />
+              </div>
             );
           })
         )}
@@ -375,8 +414,7 @@ export function TerminalWorkspace({
             <img src="/desktop-icon.png" alt="tto" className="tw-empty-logo" />
             <div className="tw-empty-title">Select a terminal</div>
             <div className="tw-empty-sub">
-              Choose a terminal from the control panel on the right,
-              or create a new one.
+              Choose a terminal from the control panel on the right, or create a new one.
             </div>
             {onNewTerminal && (
               <button className="btn primary" onClick={onNewTerminal}>

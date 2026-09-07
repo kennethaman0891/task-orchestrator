@@ -21,7 +21,11 @@ try {
       fetch('http://127.0.0.1:8765/api/diag-log', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ source: 'window.error', message: e.message, stack: e.error?.stack || '' }),
+        body: JSON.stringify({
+          source: 'window.error',
+          message: e.message,
+          stack: e.error?.stack || '',
+        }),
       }).catch(() => {});
     } catch {}
   });
@@ -45,13 +49,16 @@ try {
 // Nuke any legacy PWA service worker (removed in v1.5): it served stale cached
 // CSS/JS that made the dashboard look broken after updates.
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.getRegistrations().then((regs) => {
-    regs.forEach((r) => r.unregister());
-  }).catch(() => {});
+  navigator.serviceWorker
+    .getRegistrations()
+    .then((regs) => {
+      regs.forEach((r) => r.unregister());
+    })
+    .catch(() => {});
 }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <App />
-  </React.StrictMode>
+  </React.StrictMode>,
 );

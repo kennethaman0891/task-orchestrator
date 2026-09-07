@@ -29,7 +29,9 @@ const GHOST_CLASS = 'tto-drag-ghost';
 const TARGET_CLASS = 'tto-drag-target';
 const FLASH_CLASS = 'tto-drop-flash';
 
-export function usePointerFileDrag(onDrop: (paths: string[], sessionId?: string, kinds?: ('file' | 'folder')[]) => void) {
+export function usePointerFileDrag(
+  onDrop: (paths: string[], sessionId?: string, kinds?: ('file' | 'folder')[]) => void,
+) {
   const onDropRef = useRef(onDrop);
   onDropRef.current = onDrop;
 
@@ -139,8 +141,13 @@ export function usePointerFileDrag(onDrop: (paths: string[], sessionId?: string,
         // - Split mode: .tw-split-pane
         // - Focus parked panes: .tw-pane-slot
         // - Grid/Card layout (App.tsx): .ws-pane
-        const container = pane.closest('.terminal-workspace, .tw-split-pane, .tw-pane-slot, .ws-pane');
-        const sessionId = container instanceof Element ? container.getAttribute('data-tto-session') || undefined : undefined;
+        const container = pane.closest(
+          '.terminal-workspace, .tw-split-pane, .tw-pane-slot, .ws-pane',
+        );
+        const sessionId =
+          container instanceof Element
+            ? container.getAttribute('data-tto-session') || undefined
+            : undefined;
         onDropRef.current([item.path], sessionId, [item.kind]);
       }
 

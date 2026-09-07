@@ -42,13 +42,14 @@ interface Resolved {
  *  to a unified terminal entry: match by key first, then by session_id. */
 function resolveTerminal(
   terminals: Record<string, TerminalEntry>,
-  paneTty: string | null
+  paneTty: string | null,
 ): Resolved | null {
   if (!paneTty) return null;
   const byKey = terminals[paneTty];
   if (byKey) return { tty: paneTty, entry: byKey as UnifiedTerminal };
   for (const [tty, entry] of Object.entries(terminals)) {
-    if ((entry as UnifiedTerminal).session_id === paneTty) return { tty, entry: entry as UnifiedTerminal };
+    if ((entry as UnifiedTerminal).session_id === paneTty)
+      return { tty, entry: entry as UnifiedTerminal };
   }
   return null;
 }
@@ -73,7 +74,8 @@ function sideStatus(t: UnifiedTerminal): { text: string; kind: string } {
   if (isClosed(t)) return { text: 'CLOSED', kind: 'closed' };
   const over = ['done', 'cancelled', 'blocked'];
   if (t.current_task?.status === 'running') return { text: 'RUNNING', kind: 'running' };
-  if (t.current_task && !over.includes(t.current_task.status)) return { text: 'WAITING', kind: 'waiting' };
+  if (t.current_task && !over.includes(t.current_task.status))
+    return { text: 'WAITING', kind: 'waiting' };
   if (t.next_task || (t.queue || []).length > 0) return { text: 'WAITING', kind: 'waiting' };
   return { text: 'IDLE', kind: 'idle' };
 }
@@ -102,10 +104,13 @@ export function WorkspaceTaskCenter({
   const sideContainerRef = useRef<HTMLDivElement>(null);
   const sideListRef = useRef<HTMLDivElement>(null);
   const sideItemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const setSideItemRef = useCallback((paneId: string) => (el: HTMLButtonElement | null) => {
-    if (el) sideItemRefs.current.set(paneId, el);
-    else sideItemRefs.current.delete(paneId);
-  }, []);
+  const setSideItemRef = useCallback(
+    (paneId: string) => (el: HTMLButtonElement | null) => {
+      if (el) sideItemRefs.current.set(paneId, el);
+      else sideItemRefs.current.delete(paneId);
+    },
+    [],
+  );
   const [pendingMentionTtys, setPendingMentionTtys] = useState<string[]>([]);
 
   // --- Interactive wire connections (user-drawn, persisted per workspace) ---
@@ -120,47 +125,76 @@ export function WorkspaceTaskCenter({
 
   // Load wires when switching workspace
   useEffect(() => {
-    try { setWires(JSON.parse(localStorage.getItem(`tto-wires-${activeId}`) || '[]')); }
-    catch { setWires([]); }
+    try {
+      setWires(JSON.parse(localStorage.getItem(`tto-wires-${activeId}`) || '[]'));
+    } catch {
+      setWires([]);
+    }
   }, [activeId]);
 
   /** Handle endpoint click: first click = select source, second click = create wire. */
-  const handleEndpointClick = useCallback((paneId: string) => {
-    if (!wireSource) {
-      // First click — select source
-      setWireSource(paneId);
-    } else if (wireSource === paneId) {
-      // Clicked same — deselect
-      setWireSource(null);
-    } else {
-      // Second click — create wire
-      const exists = wires.some(
-        (w) => (w.from === wireSource && w.to === paneId) || (w.from === paneId && w.to === wireSource)
-      );
-      if (!exists) {
-        const WIRE_COLORS = ['#4a9eff', '#c084fc', '#4ade80', '#fb923c', '#f472b6', '#22d3ee', '#facc15', '#f87171'];
-        setWires((prev) => [...prev, { from: wireSource, to: paneId, color: WIRE_COLORS[prev.length % WIRE_COLORS.length] }]);
-        onToast(`⚡ Wire connected: ${wireSource} ↔ ${paneId}`);
+  const handleEndpointClick = useCallback(
+    (paneId: string) => {
+      if (!wireSource) {
+        // First click — select source
+        setWireSource(paneId);
+      } else if (wireSource === paneId) {
+        // Clicked same — deselect
+        setWireSource(null);
       } else {
-        // Remove existing wire
-        setWires((prev) => prev.filter(
-          (w) => !((w.from === wireSource && w.to === paneId) || (w.from === paneId && w.to === wireSource))
-        ));
-        onToast(`🔌 Wire disconnected: ${wireSource} ↔ ${paneId}`);
+        // Second click — create wire
+        const exists = wires.some(
+          (w) =>
+            (w.from === wireSource && w.to === paneId) ||
+            (w.from === paneId && w.to === wireSource),
+        );
+        if (!exists) {
+          const WIRE_COLORS = [
+            '#4a9eff',
+            '#c084fc',
+            '#4ade80',
+            '#fb923c',
+            '#f472b6',
+            '#22d3ee',
+            '#facc15',
+            '#f87171',
+          ];
+          setWires((prev) => [
+            ...prev,
+            { from: wireSource, to: paneId, color: WIRE_COLORS[prev.length % WIRE_COLORS.length] },
+          ]);
+          onToast(`⚡ Wire connected: ${wireSource} ↔ ${paneId}`);
+        } else {
+          // Remove existing wire
+          setWires((prev) =>
+            prev.filter(
+              (w) =>
+                !(
+                  (w.from === wireSource && w.to === paneId) ||
+                  (w.from === paneId && w.to === wireSource)
+                ),
+            ),
+          );
+          onToast(`🔌 Wire disconnected: ${wireSource} ↔ ${paneId}`);
+        }
+        setWireSource(null);
       }
-      setWireSource(null);
-    }
-  }, [wireSource, wires, onToast]);
+    },
+    [wireSource, wires, onToast],
+  );
 
   /** Get all terminals connected to a given pane (direct wire links). */
-  const getWiredTerminals = useCallback((paneId: string): string[] => {
-    const connected = new Set<string>();
-    for (const w of wires) {
-      if (w.from === paneId) connected.add(w.to);
-      if (w.to === paneId) connected.add(w.from);
-    }
-    return Array.from(connected);
-  }, [wires]);
+  const getWiredTerminals = useCallback(
+    (paneId: string): string[] => {
+      const connected = new Set<string>();
+      for (const w of wires) {
+        if (w.from === paneId) connected.add(w.to);
+        if (w.to === paneId) connected.add(w.from);
+      }
+      return Array.from(connected);
+    },
+    [wires],
+  );
 
   /** OPTIMISTIC per-tty model selections: written synchronously when the
    *  user picks a model in the dropdown, BEFORE the PATCH + broadcast round-
@@ -180,7 +214,9 @@ export function WorkspaceTaskCenter({
         setRecent(d.recent);
       })
       .catch(() => onToast('Failed to load available models', true));
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -219,7 +255,8 @@ export function WorkspaceTaskCenter({
     const sid = entry?.session_id;
     // Prefer the backend's process-scan truth (opencode_running); fall back to
     // the agent label for older payloads.
-    const opencodeRunning = (entry as unknown as { opencode_running?: boolean })?.opencode_running ?? !!entry?.agent;
+    const opencodeRunning =
+      (entry as unknown as { opencode_running?: boolean })?.opencode_running ?? !!entry?.agent;
     // Browser / non-Rust terminals: the model applies on next task delivery.
     if (!isTauri() || !sid || sid === tty || !model) {
       onToast(
@@ -255,7 +292,10 @@ export function WorkspaceTaskCenter({
         if (restored) {
           onToast(`Model ${model} could not start — restored your opencode (default model)`, true);
         } else {
-          onToast(`Model ${model} could not start and opencode did not come back up — check ${tty}`, true);
+          onToast(
+            `Model ${model} could not start and opencode did not come back up — check ${tty}`,
+            true,
+          );
         }
       } else {
         onToast(opencodeRunning ? `Agent restarted on ${model}` : `opencode launched on ${model}`);
@@ -345,9 +385,11 @@ export function WorkspaceTaskCenter({
 
     // 2. Pending @mentions: temporary wires while typing
     if (pendingMentionTtys.length >= 2) {
-      const mentionPanes = pendingMentionTtys.map((tty) => {
-        return resolved.find((r) => r.res?.tty === tty || r.res?.entry?.session_id === tty);
-      }).filter(Boolean) as typeof resolved;
+      const mentionPanes = pendingMentionTtys
+        .map((tty) => {
+          return resolved.find((r) => r.res?.tty === tty || r.res?.entry?.session_id === tty);
+        })
+        .filter(Boolean) as typeof resolved;
       for (let i = 0; i < mentionPanes.length - 1; i++) {
         const fromPane = mentionPanes[i];
         const toPane = mentionPanes[i + 1];
@@ -355,7 +397,12 @@ export function WorkspaceTaskCenter({
           const key = `${fromPane.paneId}->${toPane.paneId}`;
           if (!seen.has(key)) {
             seen.add(key);
-            conns.push({ from: fromPane.paneId, to: toPane.paneId, label: 'pending', color: '#c084fc' });
+            conns.push({
+              from: fromPane.paneId,
+              to: toPane.paneId,
+              label: 'pending',
+              color: '#c084fc',
+            });
           }
         }
       }
@@ -406,7 +453,7 @@ export function WorkspaceTaskCenter({
         ok > 0
           ? `@${targets.map((t) => t.label).join(' @')} — task sent to ${ok} terminal(s), linked`
           : 'Failed to send tagged task',
-        ok === 0
+        ok === 0,
       );
       return;
     }
@@ -424,9 +471,15 @@ export function WorkspaceTaskCenter({
       const wiredRes = resolved.find((r) => r.paneId === wiredPaneId);
       if (wiredRes?.res?.tty && wiredRes.res.tty !== tty) {
         try {
-          await addTask(wiredRes.res.tty, `${desc}\n[routed via wire from ${mentionLabel(tty)}]`, modelFor(wiredRes.res.tty));
+          await addTask(
+            wiredRes.res.tty,
+            `${desc}\n[routed via wire from ${mentionLabel(tty)}]`,
+            modelFor(wiredRes.res.tty),
+          );
           wiredOk++;
-        } catch { /* keep going */ }
+        } catch {
+          /* keep going */
+        }
       }
     }
     const wiredInfo = wiredOk > 0 ? ` + ${wiredOk} wired` : '';
@@ -469,8 +522,10 @@ export function WorkspaceTaskCenter({
         }
       }
       onToast(
-        ok > 0 ? `@${targets.map((t) => t.label).join(' @')} — tagged task sent to ${ok} terminal(s)` : 'Failed to send tagged task',
-        ok === 0
+        ok > 0
+          ? `@${targets.map((t) => t.label).join(' @')} — tagged task sent to ${ok} terminal(s)`
+          : 'Failed to send tagged task',
+        ok === 0,
       );
       return;
     }
@@ -488,7 +543,12 @@ export function WorkspaceTaskCenter({
         /* keep going */
       }
     }
-    onToast(ok > 0 ? `Task sent to ${ok}/${targetsLive.length} terminals in "${ws?.name}"` : 'Failed to send tasks', ok === 0);
+    onToast(
+      ok > 0
+        ? `Task sent to ${ok}/${targetsLive.length} terminals in "${ws?.name}"`
+        : 'Failed to send tasks',
+      ok === 0,
+    );
   };
 
   // ── Completion → summary + suggested next task ──────────────────────────
@@ -570,41 +630,48 @@ export function WorkspaceTaskCenter({
 
   const renderModelSelect = (tty: string, model: string | undefined) => {
     // Show the optimistic pick immediately (never snap back pre-broadcast).
-    const shown = modelOverrideRef.current[tty] !== undefined
-      ? modelOverrideRef.current[tty]
-      : (model || '');
+    const shown =
+      modelOverrideRef.current[tty] !== undefined ? modelOverrideRef.current[tty] : model || '';
     return (
-    <span className="tcm-model-row">
-      <select
-        className="tcm-model"
-        value={shown}
-        disabled={applying === tty}
-        title={`Model for ${tty}${applying === tty ? ' — restarting agent…' : ''}`}
-        onChange={(e) => applyModel(tty, e.target.value)}
-      >
-        <option value="">Default</option>
-        {groups.recents.length > 0 && (
-          <optgroup label="Recently used">
-            {groups.recents.map((k) => <option key={k} value={k}>{k}</option>)}
-          </optgroup>
-        )}
-        {groups.providers.map((p) => (
-          <optgroup key={p} label={p}>
-            {groups.byProvider.get(p)!.map((m) => <option key={m.key} value={m.key}>{m.key}</option>)}
-          </optgroup>
-        ))}
-      </select>
-      {shown && (
-        <button
-          className="tcm-apply"
+      <span className="tcm-model-row">
+        <select
+          className="tcm-model"
+          value={shown}
           disabled={applying === tty}
-          title={`Restart the running agent on ${shown} now`}
-          onClick={() => applyNow(tty, shown)}
+          title={`Model for ${tty}${applying === tty ? ' — restarting agent…' : ''}`}
+          onChange={(e) => applyModel(tty, e.target.value)}
         >
-          {applying === tty ? '⏳' : 'Apply now'}
-        </button>
-      )}
-    </span>
+          <option value="">Default</option>
+          {groups.recents.length > 0 && (
+            <optgroup label="Recently used">
+              {groups.recents.map((k) => (
+                <option key={k} value={k}>
+                  {k}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {groups.providers.map((p) => (
+            <optgroup key={p} label={p}>
+              {groups.byProvider.get(p)!.map((m) => (
+                <option key={m.key} value={m.key}>
+                  {m.key}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        {shown && (
+          <button
+            className="tcm-apply"
+            disabled={applying === tty}
+            title={`Restart the running agent on ${shown} now`}
+            onClick={() => applyNow(tty, shown)}
+          >
+            {applying === tty ? '⏳' : 'Apply now'}
+          </button>
+        )}
+      </span>
     );
   };
 
@@ -620,7 +687,9 @@ export function WorkspaceTaskCenter({
           and manage your AI terminals.
         </div>
         {onCreate && (
-          <button className="tcm-btn-primary" onClick={onCreate}>+ Create Workspace</button>
+          <button className="tcm-btn-primary" onClick={onCreate}>
+            + Create Workspace
+          </button>
         )}
       </div>
     );
@@ -630,9 +699,9 @@ export function WorkspaceTaskCenter({
   const selectedEntry = selectedRes?.entry ?? null;
   const selectedClosed = selectedEntry ? isClosed(selectedEntry) : false;
   const selectedLabel = selectedEntry
-    ? (selectedEntry.session_id && selectedEntry.session_id !== selectedRes!.tty
-        ? `${selectedEntry.session_id} · ${selectedRes!.tty}`
-        : selectedRes!.tty)
+    ? selectedEntry.session_id && selectedEntry.session_id !== selectedRes!.tty
+      ? `${selectedEntry.session_id} · ${selectedRes!.tty}`
+      : selectedRes!.tty
     : '';
 
   // Fire auto-suggest when the selected terminal's last task completes.
@@ -661,7 +730,11 @@ export function WorkspaceTaskCenter({
     }, 600);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedRes?.tty, selectedRes?.entry?.history?.length, selectedRes?.entry?.current_task?.status]);
+  }, [
+    selectedRes?.tty,
+    selectedRes?.entry?.history?.length,
+    selectedRes?.entry?.current_task?.status,
+  ]);
 
   return (
     <div className="tcm">
@@ -693,7 +766,11 @@ export function WorkspaceTaskCenter({
               );
             })}
           </select>
-          <span className="tcm-ws-dot" style={{ background: ws.color }} title={`${ws.name} color`} />
+          <span
+            className="tcm-ws-dot"
+            style={{ background: ws.color }}
+            title={`${ws.name} color`}
+          />
         </div>
         <div className="tcm-live-badge">
           <span className="tcm-live-dot" />
@@ -701,7 +778,9 @@ export function WorkspaceTaskCenter({
           <span className="tcm-live-label">LIVE</span>
         </div>
         {ws.projectPath && (
-          <span className="tcm-path" title={ws.projectPath}>📁 {ws.projectPath}</span>
+          <span className="tcm-path" title={ws.projectPath}>
+            📁 {ws.projectPath}
+          </span>
         )}
       </div>
 
@@ -716,11 +795,17 @@ export function WorkspaceTaskCenter({
           onMentionsChange={setPendingMentionTtys}
         />
         <div className="tcm-global-targets">
-          Targets <span className="tcm-global-live">{liveCount} live terminal{liveCount === 1 ? '' : 's'}</span> in this workspace — type <span className="tcm-global-live">@terminal</span> to tag & link a specific one
+          Targets{' '}
+          <span className="tcm-global-live">
+            {liveCount} live terminal{liveCount === 1 ? '' : 's'}
+          </span>{' '}
+          in this workspace — type <span className="tcm-global-live">@terminal</span> to tag & link
+          a specific one
         </div>
         {isTauri() && (
           <div className="tcm-ego-hint">
-            💡 Agents can use shell commands, APIs, and local tools — add specific instructions to trigger actions
+            💡 Agents can use shell commands, APIs, and local tools — add specific instructions to
+            trigger actions
           </div>
         )}
       </div>
@@ -739,7 +824,9 @@ export function WorkspaceTaskCenter({
           />
           <div className="tcm-side-title">
             <span>TERMINALS</span>
-            <span className="tcm-side-count">{liveCount} / {resolved.length} ACTIVE</span>
+            <span className="tcm-side-count">
+              {liveCount} / {resolved.length} ACTIVE
+            </span>
           </div>
           {wireSource && (
             <div className="wire-connecting-hint">
@@ -752,23 +839,29 @@ export function WorkspaceTaskCenter({
               const closed = entry ? isClosed(entry) : false;
               const st = entry ? sideStatus(entry) : { text: 'EMPTY', kind: 'empty' };
               const label = entry
-                ? (entry.session_id && entry.session_id !== res!.tty ? `${entry.session_id} · ${res!.tty}` : res!.tty)
+                ? entry.session_id && entry.session_id !== res!.tty
+                  ? `${entry.session_id} · ${res!.tty}`
+                  : res!.tty
                 : 'empty';
-              const short = entry?.current_task && !['done', 'cancelled', 'blocked'].includes(entry.current_task.status)
-                ? entry.current_task.description
-                : (entry?.next_task?.description || (entry ? '' : 'No terminal attached'));
+              const short =
+                entry?.current_task &&
+                !['done', 'cancelled', 'blocked'].includes(entry.current_task.status)
+                  ? entry.current_task.description
+                  : entry?.next_task?.description || (entry ? '' : 'No terminal attached');
               return (
                 <button
                   key={paneId}
                   ref={setSideItemRef(paneId)}
-                  className={`tcm-side-item ${paneId === selected?.paneId ? 'selected' : ''} ${closed ? 'closed' : ''} ${entry ? '' : 'empty'} ${wireConnections.some(c => c.from === paneId || c.to === paneId) ? 'wire-connected' : ''}`}
+                  className={`tcm-side-item ${paneId === selected?.paneId ? 'selected' : ''} ${closed ? 'closed' : ''} ${entry ? '' : 'empty'} ${wireConnections.some((c) => c.from === paneId || c.to === paneId) ? 'wire-connected' : ''}`}
                   onClick={() => setSelectedPaneId(paneId)}
                   title={entry ? `${label} — click to view` : 'Empty pane — click to view'}
                 >
                   <span className="tcm-side-num">{pad(num)}</span>
                   <span className="tcm-side-main">
                     <span className="tcm-side-name">{label}</span>
-                    <span className="tcm-side-task">{entry ? excerpt(short || 'Idle') : 'Empty pane'}</span>
+                    <span className="tcm-side-task">
+                      {entry ? excerpt(short || 'Idle') : 'Empty pane'}
+                    </span>
                   </span>
                   <span className={`tcm-side-status ${st.kind}`}>
                     <span className="tcm-side-led" />
@@ -783,12 +876,16 @@ export function WorkspaceTaskCenter({
               <select
                 className="tcm-attach"
                 value=""
-                onChange={(e) => { if (e.target.value) handleAttachChange(firstEmptyPane.paneId, e.target.value); }}
+                onChange={(e) => {
+                  if (e.target.value) handleAttachChange(firstEmptyPane.paneId, e.target.value);
+                }}
                 title="Attach a terminal to the first empty pane"
               >
                 <option value="">+ Attach terminal…</option>
                 {attachableSessions.map((s) => (
-                  <option key={`at-${s.id}`} value={`attach:${s.id}`}>🔗 {s.label}</option>
+                  <option key={`at-${s.id}`} value={`attach:${s.id}`}>
+                    🔗 {s.label}
+                  </option>
                 ))}
                 <option value="open">+ Open new terminal</option>
               </select>
@@ -813,17 +910,24 @@ export function WorkspaceTaskCenter({
                 <select
                   className="tcm-attach tcm-attach-lg"
                   value=""
-                  onChange={(e) => { if (e.target.value) handleAttachChange(selected!.paneId, e.target.value); }}
+                  onChange={(e) => {
+                    if (e.target.value) handleAttachChange(selected!.paneId, e.target.value);
+                  }}
                 >
                   <option value="">Attach Terminal</option>
                   {attachableSessions.map((s) => (
-                    <option key={`at-${s.id}`} value={`attach:${s.id}`}>🔗 {s.label}</option>
+                    <option key={`at-${s.id}`} value={`attach:${s.id}`}>
+                      🔗 {s.label}
+                    </option>
                   ))}
                   <option value="open">+ Open new terminal</option>
                 </select>
               ) : (
                 onOpenNew && (
-                  <button className="tcm-btn-primary" onClick={() => onOpenNew(ws.id, selected!.paneId)}>
+                  <button
+                    className="tcm-btn-primary"
+                    onClick={() => onOpenNew(ws.id, selected!.paneId)}
+                  >
                     Attach Terminal
                   </button>
                 )
@@ -833,150 +937,190 @@ export function WorkspaceTaskCenter({
             (() => {
               const se = selectedEntry as UnifiedTerminal;
               return (
-            <div className={`tcm-detail-inner ${selectedClosed ? 'closed' : ''}`}>
-              {/* detail header */}
-              <div className="tcm-detail-head">
-                <span className="tcm-detail-tag">TERMINAL {pad(selected!.num)}</span>
-                <span className="tcm-detail-name" title={`${selectedRes.tty} — click to copy`} onClick={() => {
-                  navigator.clipboard.writeText(selectedRes.tty).catch(() => {});
-                  onToast(`Copied ${selectedRes.tty}`);
-                }}>
-                  {selectedLabel}
-                  <span className="tcm-copy" title="Copy tty">⧉</span>
-                </span>
-                {se.agent && <span className="tcm-agent">{se.agent}</span>}
-                {renderModelSelect(selectedRes.tty, se.model)}
-                {applying === selectedRes.tty && <span className="tcm-applying">⚠ RESTARTING…</span>}
-                <span className={`tcm-live-pill ${selectedClosed ? '' : 'live'}`}>{selectedClosed ? 'CLOSED' : 'LIVE'}</span>
-              </div>
-              {se.cwd && (
-                <div className="tcm-detail-cwd" title={se.cwd}>📁 {se.cwd}</div>
-              )}
-
-              {/* current task — auto-closes when the task is over */}
-              <div className="tcm-sec">
-                <div className="tcm-sec-label">CURRENT TASK</div>
-                {se.current_task && !['done', 'cancelled', 'blocked'].includes(se.current_task.status) ? (
-                  <div className="tcm-card tcm-card-current">
-                    <div className="tcm-card-top">
-                      <StatusBadge status={se.current_task.status} />
-                      {se.current_task.started_at && (
-                        <span className="tcm-started">Started {fmtAge(Math.round(Date.now() / 1000 - se.current_task.started_at))} ago</span>
-                      )}
-                    </div>
-                    <div className="tcm-card-desc">{se.current_task.description}</div>
+                <div className={`tcm-detail-inner ${selectedClosed ? 'closed' : ''}`}>
+                  {/* detail header */}
+                  <div className="tcm-detail-head">
+                    <span className="tcm-detail-tag">TERMINAL {pad(selected!.num)}</span>
+                    <span
+                      className="tcm-detail-name"
+                      title={`${selectedRes.tty} — click to copy`}
+                      onClick={() => {
+                        navigator.clipboard.writeText(selectedRes.tty).catch(() => {});
+                        onToast(`Copied ${selectedRes.tty}`);
+                      }}
+                    >
+                      {selectedLabel}
+                      <span className="tcm-copy" title="Copy tty">
+                        ⧉
+                      </span>
+                    </span>
+                    {se.agent && <span className="tcm-agent">{se.agent}</span>}
+                    {renderModelSelect(selectedRes.tty, se.model)}
+                    {applying === selectedRes.tty && (
+                      <span className="tcm-applying">⚠ RESTARTING…</span>
+                    )}
+                    <span className={`tcm-live-pill ${selectedClosed ? '' : 'live'}`}>
+                      {selectedClosed ? 'CLOSED' : 'LIVE'}
+                    </span>
                   </div>
-                ) : (() => {
-                  const done = lastDone(selectedRes.tty);
-                  const dismissed = done ? dismissedForRef.current[selectedRes.tty] === done.id : false;
-                  if (done && !dismissed) {
-                    return (
-                      <div className="tcm-card tcm-card-done">
+                  {se.cwd && (
+                    <div className="tcm-detail-cwd" title={se.cwd}>
+                      📁 {se.cwd}
+                    </div>
+                  )}
+
+                  {/* current task — auto-closes when the task is over */}
+                  <div className="tcm-sec">
+                    <div className="tcm-sec-label">CURRENT TASK</div>
+                    {se.current_task &&
+                    !['done', 'cancelled', 'blocked'].includes(se.current_task.status) ? (
+                      <div className="tcm-card tcm-card-current">
                         <div className="tcm-card-top">
-                          <span className="tcm-done-badge">✓ TASK COMPLETED</span>
-                          {done.completed_at && (
-                            <span className="tcm-started">Closed {fmtAge(Math.round(Date.now() / 1000 - done.completed_at))} ago</span>
+                          <StatusBadge status={se.current_task.status} />
+                          {se.current_task.started_at && (
+                            <span className="tcm-started">
+                              Started{' '}
+                              {fmtAge(Math.round(Date.now() / 1000 - se.current_task.started_at))}{' '}
+                              ago
+                            </span>
                           )}
                         </div>
-                        <div className="tcm-card-desc">{done.description}</div>
-                        {done.summary && (
-                          <div className="tcm-done-summary"><b>Summary:</b> {done.summary}</div>
-                        )}
-                        {/* suggested next task */}
-                        <div className="tcm-sec">
-                          <div className="tcm-sec-label">SUGGESTED NEXT TASK</div>
-                          {suggesting && !se.suggested_task ? (
-                            <div className="tcm-sugg"><span className="tcm-sugg-spin">⟳</span> Planning next task from the summary…</div>
-                          ) : se.suggested_task ? (
-                            <div className="tcm-sugg tcm-sugg-ready">
-                              <div className="tcm-sugg-desc">💡 {se.suggested_task}</div>
-                              <div className="tcm-sugg-actions">
-                                <button className="tcm-sugg-btn ok" onClick={() => handleAcceptSug(selectedRes.tty)}>
-                                  ✓ USE THIS — PLAN & EXECUTE
-                                </button>
-                                <button className="tcm-sugg-btn" onClick={() => handleDismissSug(selectedRes.tty)}>
-                                  ✕ Skip
-                                </button>
+                        <div className="tcm-card-desc">{se.current_task.description}</div>
+                      </div>
+                    ) : (
+                      (() => {
+                        const done = lastDone(selectedRes.tty);
+                        const dismissed = done
+                          ? dismissedForRef.current[selectedRes.tty] === done.id
+                          : false;
+                        if (done && !dismissed) {
+                          return (
+                            <div className="tcm-card tcm-card-done">
+                              <div className="tcm-card-top">
+                                <span className="tcm-done-badge">✓ TASK COMPLETED</span>
+                                {done.completed_at && (
+                                  <span className="tcm-started">
+                                    Closed{' '}
+                                    {fmtAge(Math.round(Date.now() / 1000 - done.completed_at))} ago
+                                  </span>
+                                )}
+                              </div>
+                              <div className="tcm-card-desc">{done.description}</div>
+                              {done.summary && (
+                                <div className="tcm-done-summary">
+                                  <b>Summary:</b> {done.summary}
+                                </div>
+                              )}
+                              {/* suggested next task */}
+                              <div className="tcm-sec">
+                                <div className="tcm-sec-label">SUGGESTED NEXT TASK</div>
+                                {suggesting && !se.suggested_task ? (
+                                  <div className="tcm-sugg">
+                                    <span className="tcm-sugg-spin">⟳</span> Planning next task from
+                                    the summary…
+                                  </div>
+                                ) : se.suggested_task ? (
+                                  <div className="tcm-sugg tcm-sugg-ready">
+                                    <div className="tcm-sugg-desc">💡 {se.suggested_task}</div>
+                                    <div className="tcm-sugg-actions">
+                                      <button
+                                        className="tcm-sugg-btn ok"
+                                        onClick={() => handleAcceptSug(selectedRes.tty)}
+                                      >
+                                        ✓ USE THIS — PLAN & EXECUTE
+                                      </button>
+                                      <button
+                                        className="tcm-sugg-btn"
+                                        onClick={() => handleDismissSug(selectedRes.tty)}
+                                      >
+                                        ✕ Skip
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="tcm-sugg">
+                                    <button
+                                      className="tcm-sugg-btn"
+                                      onClick={() => handleAutoSuggest(selectedRes.tty)}
+                                    >
+                                      ⚡ Suggest next task
+                                    </button>
+                                  </div>
+                                )}
                               </div>
                             </div>
-                          ) : (
-                            <div className="tcm-sugg">
-                              <button className="tcm-sugg-btn" onClick={() => handleAutoSuggest(selectedRes.tty)}>
-                                ⚡ Suggest next task
-                              </button>
-                            </div>
-                          )}
+                          );
+                        }
+                        return <div className="tcm-card-none">No task running</div>;
+                      })()
+                    )}
+                  </div>
+
+                  {/* next task */}
+                  {se.next_task && (
+                    <div className="tcm-sec">
+                      <div className="tcm-sec-label">NEXT TASK</div>
+                      <div className="tcm-card tcm-card-next">
+                        <div className="tcm-card-top">
+                          <StatusBadge status={se.next_task.status} />
                         </div>
+                        <div className="tcm-card-desc">{se.next_task.description}</div>
                       </div>
-                    );
-                  }
-                  return <div className="tcm-card-none">No task running</div>;
-                })()}
-              </div>
-
-              {/* next task */}
-              {se.next_task && (
-                <div className="tcm-sec">
-                  <div className="tcm-sec-label">NEXT TASK</div>
-                  <div className="tcm-card tcm-card-next">
-                    <div className="tcm-card-top">
-                      <StatusBadge status={se.next_task.status} />
                     </div>
-                    <div className="tcm-card-desc">{se.next_task.description}</div>
-                  </div>
-                </div>
-              )}
+                  )}
 
-              {/* queue */}
-              {se.queue && se.queue.length > 0 && (
-                <div className="tcm-sec">
-                  <div className="tcm-sec-label">
-                    TASK QUEUE <span className="tcm-sec-count">{se.queue.length}</span>
-                  </div>
-                  <div className="tcm-queue">
-                    {se.queue.map((q: Task, i: number) => (
-                      <div className="tcm-queue-item" key={q.id}>
-                        <span className="tcm-queue-num">{pad(i + 1)}</span>
-                        <span className="tcm-queue-desc">{q.description}</span>
-                        <StatusBadge status={q.status} />
+                  {/* queue */}
+                  {se.queue && se.queue.length > 0 && (
+                    <div className="tcm-sec">
+                      <div className="tcm-sec-label">
+                        TASK QUEUE <span className="tcm-sec-count">{se.queue.length}</span>
                       </div>
-                    ))}
+                      <div className="tcm-queue">
+                        {se.queue.map((q: Task, i: number) => (
+                          <div className="tcm-queue-item" key={q.id}>
+                            <span className="tcm-queue-num">{pad(i + 1)}</span>
+                            <span className="tcm-queue-desc">{q.description}</span>
+                            <StatusBadge status={q.status} />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* actions */}
+                  <div className="tcm-sec">
+                    <TaskInput
+                      className="tcm-add"
+                      placeholder={`Add a task for ${selectedLabel || `terminal ${pad(selected!.num)}`}…  (@terminal tags link terminals)`}
+                      buttonLabel="+ Add"
+                      mentions={taskMentions}
+                      onEnter={(desc) => sendTask(selectedRes.tty, desc)}
+                      onMentionsChange={setPendingMentionTtys}
+                    />
+                    {se.current_task &&
+                      !['done', 'cancelled', 'blocked'].includes(se.current_task.status) && (
+                        <button
+                          className="tcm-done"
+                          onClick={() => handleDone(selectedRes.tty, se.current_task!.id)}
+                        >
+                          ✓ MARK TASK DONE
+                        </button>
+                      )}
+                  </div>
+
+                  {/* muted metadata footer */}
+                  <div className="tcm-meta">
+                    <span className="tcm-meta-item">
+                      Σ {formatTokens(se.tokens?.tokens_input || 0)} in ·{' '}
+                      {formatTokens(se.tokens?.tokens_output || 0)} out
+                    </span>
+                    {(se.queue || []).length > 0 && (
+                      <span className="tcm-meta-item">Queue: {se.queue!.length}</span>
+                    )}
+                    <span className="tcm-meta-item">{selectedLabel}</span>
+                    {se.cwd && <span className="tcm-meta-item tcm-meta-path">{se.cwd}</span>}
                   </div>
                 </div>
-              )}
-
-              {/* actions */}
-              <div className="tcm-sec">
-                <TaskInput
-                  className="tcm-add"
-                  placeholder={`Add a task for ${selectedLabel || `terminal ${pad(selected!.num)}`}…  (@terminal tags link terminals)`}
-                  buttonLabel="+ Add"
-                  mentions={taskMentions}
-                  onEnter={(desc) => sendTask(selectedRes.tty, desc)}
-                  onMentionsChange={setPendingMentionTtys}
-                />
-                {se.current_task && !['done', 'cancelled', 'blocked'].includes(se.current_task.status) && (
-                  <button
-                    className="tcm-done"
-                    onClick={() => handleDone(selectedRes.tty, se.current_task!.id)}
-                  >
-                    ✓ MARK TASK DONE
-                  </button>
-                )}
-              </div>
-
-              {/* muted metadata footer */}
-              <div className="tcm-meta">
-                <span className="tcm-meta-item">
-                  Σ {formatTokens(se.tokens?.tokens_input || 0)} in · {formatTokens(se.tokens?.tokens_output || 0)} out
-                </span>
-                {(se.queue || []).length > 0 && (
-                  <span className="tcm-meta-item">Queue: {se.queue!.length}</span>
-                )}
-                <span className="tcm-meta-item">{selectedLabel}</span>
-                {se.cwd && <span className="tcm-meta-item tcm-meta-path">{se.cwd}</span>}
-              </div>
-            </div>
               );
             })()
           )}

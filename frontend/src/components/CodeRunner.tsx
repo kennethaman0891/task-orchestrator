@@ -74,16 +74,30 @@ const RUN_COMMANDS: Record<string, (file: string) => string> = {
 function detectLanguage(filename: string): { lang: string; cmd: ((f: string) => string) | null } {
   const ext = filename.split('.').pop()?.toLowerCase() || '';
   const langMap: Record<string, string> = {
-    py: 'Python', pyi: 'Python',
-    js: 'JavaScript', mjs: 'JavaScript', cjs: 'JavaScript',
-    ts: 'TypeScript', tsx: 'TypeScript', jsx: 'TypeScript',
-    go: 'Go', rs: 'Rust',
-    sh: 'Shell', bash: 'Shell', zsh: 'Shell',
-    rb: 'Ruby', php: 'PHP',
-    html: 'HTML', htm: 'HTML',
-    c: 'C', cpp: 'C++', java: 'Java', swift: 'Swift',
+    py: 'Python',
+    pyi: 'Python',
+    js: 'JavaScript',
+    mjs: 'JavaScript',
+    cjs: 'JavaScript',
+    ts: 'TypeScript',
+    tsx: 'TypeScript',
+    jsx: 'TypeScript',
+    go: 'Go',
+    rs: 'Rust',
+    sh: 'Shell',
+    bash: 'Shell',
+    zsh: 'Shell',
+    rb: 'Ruby',
+    php: 'PHP',
+    html: 'HTML',
+    htm: 'HTML',
+    c: 'C',
+    cpp: 'C++',
+    java: 'Java',
+    swift: 'Swift',
     // Read-only formats — recognized, but no run command (UI shows "Cannot run")
-    css: 'CSS', json: 'JSON',
+    css: 'CSS',
+    json: 'JSON',
   };
   return {
     lang: langMap[ext] || ext.toUpperCase() || 'Unknown',
@@ -96,7 +110,13 @@ interface OutputLine {
   text: string;
 }
 
-export function CodeRunner({ activeFile, activeFileName, terminals, onSendCommand, preferredTty }: Props) {
+export function CodeRunner({
+  activeFile,
+  activeFileName,
+  terminals,
+  onSendCommand,
+  preferredTty,
+}: Props) {
   const [output, setOutput] = useState<OutputLine[]>([]);
   const [running, setRunning] = useState(false);
   const [exitCode, setExitCode] = useState<number | null>(null);
@@ -117,9 +137,12 @@ export function CodeRunner({ activeFile, activeFileName, terminals, onSendComman
       // Prefer the ACTIVE workspace's terminal (threaded via preferredTty);
       // fall back to ttys[0] ONLY when exactly one terminal exists.
       const ttys = terminals ? Object.keys(terminals) : [];
-      const targetTty = preferredTty && ttys.includes(preferredTty)
-        ? preferredTty
-        : (ttys.length === 1 ? ttys[0] : '');
+      const targetTty =
+        preferredTty && ttys.includes(preferredTty)
+          ? preferredTty
+          : ttys.length === 1
+            ? ttys[0]
+            : '';
 
       // When a real terminal target exists (any mode), hand the command to the
       // PTY so it runs interactively (servers, watch loops, etc all work).
@@ -151,19 +174,22 @@ export function CodeRunner({ activeFile, activeFileName, terminals, onSendComman
           const j = await res.json();
           if (j.detail) msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail);
           else if (j.message) msg = j.message;
-        } catch { /* non-JSON body */ }
+        } catch {
+          /* non-JSON body */
+        }
         throw new Error(msg);
       }
       const data = await res.json();
-      const lines: OutputLine[] = [
-        { type: 'info', text: 'No terminal — ran via /api/run' },
-      ];
+      const lines: OutputLine[] = [{ type: 'info', text: 'No terminal — ran via /api/run' }];
       if (data.stdout) lines.push({ type: 'stdout', text: data.stdout });
       if (data.stderr) lines.push({ type: 'stderr', text: data.stderr });
       if (!data.stdout && !data.stderr) lines.push({ type: 'info', text: '(no output)' });
       // The 90s timeout case: tell the user to use the in-IDE terminal instead
       if (data.timeout) {
-        lines.push({ type: 'info', text: 'Command timed out after 90s — use the in-IDE terminal for long-running servers' });
+        lines.push({
+          type: 'info',
+          text: 'Command timed out after 90s — use the in-IDE terminal for long-running servers',
+        });
       }
       setOutput((prev) => [...prev, ...lines]);
       setExitCode(data.exit_code ?? data.exitCode ?? 0);
@@ -190,7 +216,12 @@ export function CodeRunner({ activeFile, activeFileName, terminals, onSendComman
             <span className="spinner" /> Running...
           </button>
         ) : (
-          <button className="code-runner-run" onClick={handleRun} disabled={!canRun} title={canRun ? `Run ${fileName}` : 'No runnable file selected'}>
+          <button
+            className="code-runner-run"
+            onClick={handleRun}
+            disabled={!canRun}
+            title={canRun ? `Run ${fileName}` : 'No runnable file selected'}
+          >
             ▶ Run
           </button>
         )}
@@ -209,7 +240,9 @@ export function CodeRunner({ activeFile, activeFileName, terminals, onSendComman
         <>
           <div className="code-runner-output">
             {output.map((line, i) => (
-              <div key={i} className={`runner-line ${line.type}`}>{line.text}</div>
+              <div key={i} className={`runner-line ${line.type}`}>
+                {line.text}
+              </div>
             ))}
           </div>
           <div className="code-runner-status">
@@ -223,7 +256,11 @@ export function CodeRunner({ activeFile, activeFileName, terminals, onSendComman
               </>
             )}
             <div style={{ flex: 1 }} />
-            <button className="go-live-refresh" onClick={handleClear} style={{ fontSize: 10, padding: '2px 6px' }}>
+            <button
+              className="go-live-refresh"
+              onClick={handleClear}
+              style={{ fontSize: 10, padding: '2px 6px' }}
+            >
               Clear
             </button>
           </div>

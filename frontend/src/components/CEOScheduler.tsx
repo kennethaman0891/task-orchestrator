@@ -36,8 +36,11 @@ interface Props {
 const STORAGE_KEY = 'tto-ceo-plans';
 
 function loadPlans(): TaskPlan[] {
-  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); }
-  catch { return []; }
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+  } catch {
+    return [];
+  }
 }
 function savePlans(plans: TaskPlan[]) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(plans));
@@ -73,13 +76,16 @@ export function CEOScheduler({ workspaces, activeId, terminals, onToast }: Props
   const [showNewPlan, setShowNewPlan] = useState(false);
   const editRef = useRef<HTMLTextAreaElement>(null);
 
-  useEffect(() => { savePlans(plans); }, [plans]);
+  useEffect(() => {
+    savePlans(plans);
+  }, [plans]);
 
   const wsPlans = plans
     .filter((p) => p.workspace_id === ws?.id)
     .sort((a, b) => b.created_at - a.created_at);
 
-  const activePlan = plans.find((p) => p.id === selectedPlan) || wsPlans.find((p) => p.active) || wsPlans[0];
+  const activePlan =
+    plans.find((p) => p.id === selectedPlan) || wsPlans.find((p) => p.active) || wsPlans[0];
 
   const todayStr = today();
 
@@ -115,18 +121,18 @@ export function CEOScheduler({ workspaces, activeId, terminals, onToast }: Props
   }, [newPlanName, newPlanDays, newPlanStart, ws, onToast]);
 
   const updateTask = useCallback((taskId: string, description: string) => {
-    setPlans((prev) => prev.map((p) => ({
-      ...p,
-      tasks: p.tasks.map((t) =>
-        t.id === taskId ? { ...t, description, updated_at: Date.now() } : t
-      ),
-    })));
+    setPlans((prev) =>
+      prev.map((p) => ({
+        ...p,
+        tasks: p.tasks.map((t) =>
+          t.id === taskId ? { ...t, description, updated_at: Date.now() } : t,
+        ),
+      })),
+    );
   }, []);
 
   const togglePlanActive = useCallback((planId: string) => {
-    setPlans((prev) => prev.map((p) =>
-      p.id === planId ? { ...p, active: !p.active } : p
-    ));
+    setPlans((prev) => prev.map((p) => (p.id === planId ? { ...p, active: !p.active } : p)));
   }, []);
 
   const [dispatching, setDispatching] = useState(false);
@@ -134,7 +140,7 @@ export function CEOScheduler({ workspaces, activeId, terminals, onToast }: Props
   const dispatchToday = useCallback(async () => {
     if (!activePlan) return;
     const todayTasks = activePlan.tasks.filter(
-      (t) => t.date === todayStr && t.description.trim() && t.status === 'pending'
+      (t) => t.date === todayStr && t.description.trim() && t.status === 'pending',
     );
     if (todayTasks.length === 0) {
       onToast('No pending tasks for today');
@@ -175,23 +181,33 @@ export function CEOScheduler({ workspaces, activeId, terminals, onToast }: Props
       }
     }
     // Mark dispatched in local state
-    setPlans((prev) => prev.map((p) =>
-      p.id === activePlan.id ? {
-        ...p,
-        tasks: p.tasks.map((t) =>
-          t.date === todayStr && t.description.trim() && t.status === 'pending'
-            ? { ...t, status: 'dispatched' as const, dispatched_at: Date.now() }
-            : t
-        ),
-      } : p
-    ));
+    setPlans((prev) =>
+      prev.map((p) =>
+        p.id === activePlan.id
+          ? {
+              ...p,
+              tasks: p.tasks.map((t) =>
+                t.date === todayStr && t.description.trim() && t.status === 'pending'
+                  ? { ...t, status: 'dispatched' as const, dispatched_at: Date.now() }
+                  : t,
+              ),
+            }
+          : p,
+      ),
+    );
     setDispatching(false);
     if (fail === 0) {
       onToast(`🚀 Dispatched ${ok} task(s) to terminals`);
       // Notify Telegram about the dispatched plan
-      const taskSummary = todayTasks.slice(0, 3).map((t, i) => `${i + 1}. ${t.description.slice(0, 80)}`).join('\n');
+      const taskSummary = todayTasks
+        .slice(0, 3)
+        .map((t, i) => `${i + 1}. ${t.description.slice(0, 80)}`)
+        .join('\n');
       const extra = todayTasks.length > 3 ? `\n…and ${todayTasks.length - 3} more` : '';
-      sendNotification('dispatch', `📋 CEO PLAN DISPATCHED — ${activePlan.name}\n\n${taskSummary}${extra}\n\n📡 ${ok} task(s) sent to terminals`).catch(() => {});
+      sendNotification(
+        'dispatch',
+        `📋 CEO PLAN DISPATCHED — ${activePlan.name}\n\n${taskSummary}${extra}\n\n📡 ${ok} task(s) sent to terminals`,
+      ).catch(() => {});
     } else {
       onToast(`⚠️ Dispatched ${ok}/${todayTasks.length} — ${fail} failed (no terminals?)`, true);
     }
@@ -226,7 +242,11 @@ export function CEOScheduler({ workspaces, activeId, terminals, onToast }: Props
               >
                 {activePlan.active ? '⏸ Pause' : '▶ Resume'}
               </button>
-              <button className="ceo-btn ceo-btn-dispatch" onClick={dispatchToday} disabled={dispatching}>
+              <button
+                className="ceo-btn ceo-btn-dispatch"
+                onClick={dispatchToday}
+                disabled={dispatching}
+              >
                 {dispatching ? '⏳ Dispatching…' : '🚀 Dispatch Today'}
               </button>
             </>
@@ -265,7 +285,11 @@ export function CEOScheduler({ workspaces, activeId, terminals, onToast }: Props
                 onChange={(e) => setNewPlanDays(parseInt(e.target.value) || 30)}
               />
             </label>
-            <button className="ceo-btn ceo-btn-create" onClick={createPlan} disabled={!newPlanName.trim()}>
+            <button
+              className="ceo-btn ceo-btn-create"
+              onClick={createPlan}
+              disabled={!newPlanName.trim()}
+            >
               Create Plan
             </button>
           </div>
@@ -289,24 +313,30 @@ export function CEOScheduler({ workspaces, activeId, terminals, onToast }: Props
       )}
 
       {/* Summary bar */}
-      {activePlan && (() => {
-        const summary = getPlanSummary();
-        if (!summary) return null;
-        const pct = summary.total > 0 ? Math.round((summary.done / summary.total) * 100) : 0;
-        return (
-          <div className="ceo-summary">
-            <div className="ceo-summary-bar">
-              <div className="ceo-summary-fill" style={{ width: `${pct}%` }} />
+      {activePlan &&
+        (() => {
+          const summary = getPlanSummary();
+          if (!summary) return null;
+          const pct = summary.total > 0 ? Math.round((summary.done / summary.total) * 100) : 0;
+          return (
+            <div className="ceo-summary">
+              <div className="ceo-summary-bar">
+                <div className="ceo-summary-fill" style={{ width: `${pct}%` }} />
+              </div>
+              <div className="ceo-summary-text">
+                <span>
+                  📅 {formatDate(activePlan.start_date)} —{' '}
+                  {formatDate(addDays(activePlan.start_date, activePlan.total_days - 1))}
+                </span>
+                <span>
+                  {summary.filled}/{summary.total} tasks filled
+                </span>
+                <span>✅ {summary.done} done</span>
+                <span>🚀 {summary.dispatched} dispatched</span>
+              </div>
             </div>
-            <div className="ceo-summary-text">
-              <span>📅 {formatDate(activePlan.start_date)} — {formatDate(addDays(activePlan.start_date, activePlan.total_days - 1))}</span>
-              <span>{summary.filled}/{summary.total} tasks filled</span>
-              <span>✅ {summary.done} done</span>
-              <span>🚀 {summary.dispatched} dispatched</span>
-            </div>
-          </div>
-        );
-      })()}
+          );
+        })()}
 
       {/* Day-by-day calendar */}
       {activePlan && (
@@ -317,11 +347,16 @@ export function CEOScheduler({ workspaces, activeId, terminals, onToast }: Props
             .map((task) => {
               const isToday = task.date === todayStr;
               const isPast = task.date < todayStr;
-              const statusCls = task.status === 'done' ? 'done'
-                : task.status === 'dispatched' ? 'dispatched'
-                : task.status === 'failed' ? 'failed'
-                : task.description.trim() ? 'filled'
-                : 'empty';
+              const statusCls =
+                task.status === 'done'
+                  ? 'done'
+                  : task.status === 'dispatched'
+                    ? 'dispatched'
+                    : task.status === 'failed'
+                      ? 'failed'
+                      : task.description.trim()
+                        ? 'filled'
+                        : 'empty';
               return (
                 <div
                   key={task.id}
@@ -329,10 +364,20 @@ export function CEOScheduler({ workspaces, activeId, terminals, onToast }: Props
                 >
                   <div className="ceo-day-header">
                     <span className="ceo-day-num">Day {task.day}</span>
-                    <span className="ceo-day-date">{dayOfWeek(task.date)} {formatDate(task.date)}</span>
+                    <span className="ceo-day-date">
+                      {dayOfWeek(task.date)} {formatDate(task.date)}
+                    </span>
                     {isToday && <span className="ceo-day-badge">TODAY</span>}
                     <span className={`ceo-day-status ceo-st-${task.status}`}>
-                      {task.status === 'done' ? '✅' : task.status === 'dispatched' ? '🚀' : task.status === 'failed' ? '✗' : task.description.trim() ? '📝' : '○'}
+                      {task.status === 'done'
+                        ? '✅'
+                        : task.status === 'dispatched'
+                          ? '🚀'
+                          : task.status === 'failed'
+                            ? '✗'
+                            : task.description.trim()
+                              ? '📝'
+                              : '○'}
                     </span>
                   </div>
                   {editingTask === task.id ? (
@@ -353,16 +398,34 @@ export function CEOScheduler({ workspaces, activeId, terminals, onToast }: Props
                         rows={2}
                       />
                       <div className="ceo-task-edit-actions">
-                        <button className="ceo-btn-sm" onClick={() => { updateTask(task.id, editText); setEditingTask(null); }}>Save</button>
-                        <button className="ceo-btn-sm ceo-btn-cancel" onClick={() => setEditingTask(null)}>Cancel</button>
+                        <button
+                          className="ceo-btn-sm"
+                          onClick={() => {
+                            updateTask(task.id, editText);
+                            setEditingTask(null);
+                          }}
+                        >
+                          Save
+                        </button>
+                        <button
+                          className="ceo-btn-sm ceo-btn-cancel"
+                          onClick={() => setEditingTask(null)}
+                        >
+                          Cancel
+                        </button>
                       </div>
                     </div>
                   ) : (
                     <div
                       className="ceo-task-content"
-                      onClick={() => { setEditingTask(task.id); setEditText(task.description); }}
+                      onClick={() => {
+                        setEditingTask(task.id);
+                        setEditText(task.description);
+                      }}
                     >
-                      {task.description || <span className="ceo-task-empty">Click to add task…</span>}
+                      {task.description || (
+                        <span className="ceo-task-empty">Click to add task…</span>
+                      )}
                     </div>
                   )}
                 </div>
@@ -377,7 +440,8 @@ export function CEOScheduler({ workspaces, activeId, terminals, onToast }: Props
           <div className="ceo-empty-icon">👔</div>
           <div className="ceo-empty-title">No plans yet</div>
           <div className="ceo-empty-sub">
-            Create a plan to schedule day-by-day tasks.<br />
+            Create a plan to schedule day-by-day tasks.
+            <br />
             Tasks auto-dispatch to the orchestrator when you're away.
           </div>
           <button className="ceo-btn ceo-btn-create" onClick={() => setShowNewPlan(true)}>

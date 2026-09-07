@@ -33,14 +33,20 @@ export function useTerminalState() {
   }, []);
 
   /** Check if auto-scroll is enabled for a terminal. */
-  const isAutoScroll = useCallback((sessionId: string): boolean => {
-    return getState(sessionId).autoScroll;
-  }, [getState]);
+  const isAutoScroll = useCallback(
+    (sessionId: string): boolean => {
+      return getState(sessionId).autoScroll;
+    },
+    [getState],
+  );
 
   /** Get count of pending new lines while scrolled up. */
-  const getPendingLines = useCallback((sessionId: string): number => {
-    return getState(sessionId).pendingLines;
-  }, [getState]);
+  const getPendingLines = useCallback(
+    (sessionId: string): number => {
+      return getState(sessionId).pendingLines;
+    },
+    [getState],
+  );
 
   /** Mark the terminal as scrolled to the bottom (enable auto-scroll). */
   const markAtBottom = useCallback((sessionId: string) => {

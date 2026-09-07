@@ -34,7 +34,14 @@ interface AnalysisReport {
   issues: Issue[];
   urlPatterns: { pattern: string; view: string; name?: string; file: string; line: number }[];
   views: { name: string; kind: string; file: string; line: number }[];
-  models: { name: string; app: string; file: string; line: number; fields: string[]; hasMigration: boolean }[];
+  models: {
+    name: string;
+    app: string;
+    file: string;
+    line: number;
+    fields: string[];
+    hasMigration: boolean;
+  }[];
   score: number;
 }
 
@@ -79,13 +86,15 @@ export function DjangoReviewer() {
   useEffect(() => {
     if (!isTauri()) return;
     // Clean up projects older than 30 minutes when component mounts
-    invoke('django_cleanup_old_projects', { maxAgeMinutes: 30 })
-      .catch((e) => console.warn('[DjangoReviewer] cleanup failed:', e));
-    
+    invoke('django_cleanup_old_projects', { maxAgeMinutes: 30 }).catch((e) =>
+      console.warn('[DjangoReviewer] cleanup failed:', e),
+    );
+
     // Also clean up on unmount
     return () => {
-      invoke('django_cleanup_old_projects', { maxAgeMinutes: 30 })
-        .catch((e) => console.warn('[DjangoReviewer] unmount cleanup failed:', e));
+      invoke('django_cleanup_old_projects', { maxAgeMinutes: 30 }).catch((e) =>
+        console.warn('[DjangoReviewer] unmount cleanup failed:', e),
+      );
     };
   }, []);
 
@@ -133,15 +142,15 @@ export function DjangoReviewer() {
 
         // Step 3: Done
         setProjects((prev) =>
-          prev.map((p) =>
-            p.id === slot.id ? { ...p, status: 'done', report } : p
-          )
+          prev.map((p) => (p.id === slot.id ? { ...p, status: 'done', report } : p)),
         );
       } catch (e: any) {
         setProjects((prev) =>
           prev.map((p) =>
-            p.id === slot.id ? { ...p, status: 'error', error: e?.toString() || 'Unknown error' } : p
-          )
+            p.id === slot.id
+              ? { ...p, status: 'error', error: e?.toString() || 'Unknown error' }
+              : p,
+          ),
         );
       }
     }
@@ -163,11 +172,11 @@ export function DjangoReviewer() {
         projectPath: slot.report.project.path,
       });
       setProjects((prev) =>
-        prev.map((p) => (p.id === slot.id ? { ...p, fixReport, status: 'done' } : p))
+        prev.map((p) => (p.id === slot.id ? { ...p, fixReport, status: 'done' } : p)),
       );
     } catch (e: any) {
       setProjects((prev) =>
-        prev.map((p) => (p.id === slot.id ? { ...p, status: 'error', error: e?.toString() } : p))
+        prev.map((p) => (p.id === slot.id ? { ...p, status: 'error', error: e?.toString() } : p)),
       );
     }
   }, []);
@@ -179,7 +188,7 @@ export function DjangoReviewer() {
         projectPath: slot.report.project.path,
       });
       setProjects((prev) =>
-        prev.map((p) => (p.id === slot.id ? { ...p, checkResults: results } : p))
+        prev.map((p) => (p.id === slot.id ? { ...p, checkResults: results } : p)),
       );
     } catch (e: any) {
       alert(`Checks failed: ${e}`);
@@ -225,7 +234,7 @@ export function DjangoReviewer() {
         handleFiles(e.dataTransfer.files);
       }
     },
-    [handleFiles]
+    [handleFiles],
   );
 
   // ── File Tree Rendering ────────────────────────────────────────────────
@@ -242,7 +251,13 @@ export function DjangoReviewer() {
   const renderFileNode = (node: FileNode, depth: number = 0) => {
     const isExpanded = expandedDirs.has(node.path);
     const statusIcon =
-      node.status === 'ok' ? '✅' : node.status === 'warning' ? '⚠️' : node.status === 'error' ? '❌' : '📄';
+      node.status === 'ok'
+        ? '✅'
+        : node.status === 'warning'
+          ? '⚠️'
+          : node.status === 'error'
+            ? '❌'
+            : '📄';
 
     return (
       <div key={node.path}>
@@ -251,10 +266,14 @@ export function DjangoReviewer() {
           style={{ paddingLeft: `${12 + depth * 16}px` }}
           onClick={() => node.is_dir && toggleDir(node.path)}
         >
-          <span className="dr-file-icon">{node.is_dir ? (isExpanded ? '📂' : '📁') : statusIcon}</span>
+          <span className="dr-file-icon">
+            {node.is_dir ? (isExpanded ? '📂' : '📁') : statusIcon}
+          </span>
           <span className="dr-file-name">{node.name}</span>
         </div>
-        {node.is_dir && isExpanded && node.children.map((child) => renderFileNode(child, depth + 1))}
+        {node.is_dir &&
+          isExpanded &&
+          node.children.map((child) => renderFileNode(child, depth + 1))}
       </div>
     );
   };
@@ -272,12 +291,18 @@ export function DjangoReviewer() {
 
   const statusIcon = (status: ProjectSlot['status']) => {
     switch (status) {
-      case 'queued': return '⏳';
-      case 'extracting': return '📦';
-      case 'analyzing': return '🔍';
-      case 'fixing': return '🔧';
-      case 'done': return '✅';
-      case 'error': return '❌';
+      case 'queued':
+        return '⏳';
+      case 'extracting':
+        return '📦';
+      case 'analyzing':
+        return '🔍';
+      case 'fixing':
+        return '🔧';
+      case 'done':
+        return '✅';
+      case 'error':
+        return '❌';
     }
   };
 
@@ -380,7 +405,9 @@ export function DjangoReviewer() {
                   🔧 Fixed {selected.fixReport.fixesApplied} issues
                 </div>
                 {selected.fixReport.issuesFixed.map((fix, i) => (
-                  <div key={i} className="dr-fix-item">✅ {fix}</div>
+                  <div key={i} className="dr-fix-item">
+                    ✅ {fix}
+                  </div>
                 ))}
               </div>
             )}
@@ -425,8 +452,8 @@ export function DjangoReviewer() {
           <div className="dr-empty-icon">✦</div>
           <div className="dr-empty-title">Django Project Reviewer</div>
           <div className="dr-empty-text">
-            Upload your Django project zips to get automated code review,
-            connectivity checks, auto-fixes, and working downloads.
+            Upload your Django project zips to get automated code review, connectivity checks,
+            auto-fixes, and working downloads.
           </div>
         </div>
       )}

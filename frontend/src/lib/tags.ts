@@ -33,7 +33,10 @@ export function mentionAliases(t: MentionTerminal): string[] {
  * Case-insensitive; matches longest alias first so `@terminal-7 · ttys011`
  * doesn't partially match `terminal-7`.
  */
-export function parseMentions(text: string, terminals: MentionTerminal[]): { targets: MentionTarget[]; clean: string } {
+export function parseMentions(
+  text: string,
+  terminals: MentionTerminal[],
+): { targets: MentionTarget[]; clean: string } {
   if (!text.includes('@')) return { targets: [], clean: text };
 
   const aliasIndex: { alias: string; t: MentionTerminal }[] = [];

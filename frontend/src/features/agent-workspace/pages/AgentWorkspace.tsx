@@ -24,32 +24,43 @@ export function AgentWorkspace() {
     setActiveAgentId(id);
   }, []);
 
-  const handleNewSession = useCallback(async (agentId: string) => {
-    const s = await createSession({ agentId });
-    setActiveSessionId(s.id);
-  }, [createSession]);
-
-  const handleDeleteSession = useCallback((id: string) => {
-    deleteSession(id);
-    if (activeSessionId === id) {
-      setActiveSessionId(sessions.find((s) => s.id !== id)?.id ?? null);
-    }
-  }, [activeSessionId, deleteSession, sessions]);
-
-  const handleSend = useCallback(async (message: string) => {
-    if (!activeSessionId) {
-      // Create a new session if none active
-      const s = await createSession({ agentId: activeAgentId });
+  const handleNewSession = useCallback(
+    async (agentId: string) => {
+      const s = await createSession({ agentId });
       setActiveSessionId(s.id);
-      // NOTE: useAgentSession.sendMessage signature is (content, sessionId).
-      await sendMessage(message, s.id);
-    } else {
-      await sendMessage(message, activeSessionId);
-    }
-  }, [activeSessionId, activeAgentId, createSession, sendMessage]);
+    },
+    [createSession],
+  );
+
+  const handleDeleteSession = useCallback(
+    (id: string) => {
+      deleteSession(id);
+      if (activeSessionId === id) {
+        setActiveSessionId(sessions.find((s) => s.id !== id)?.id ?? null);
+      }
+    },
+    [activeSessionId, deleteSession, sessions],
+  );
+
+  const handleSend = useCallback(
+    async (message: string) => {
+      if (!activeSessionId) {
+        // Create a new session if none active
+        const s = await createSession({ agentId: activeAgentId });
+        setActiveSessionId(s.id);
+        // NOTE: useAgentSession.sendMessage signature is (content, sessionId).
+        await sendMessage(message, s.id);
+      } else {
+        await sendMessage(message, activeSessionId);
+      }
+    },
+    [activeSessionId, activeAgentId, createSession, sendMessage],
+  );
 
   // Build agent lookup map
-  const agentMap = new Map(agents.map((a) => [a.id, { name: a.name, color: a.color, icon: a.icon }]));
+  const agentMap = new Map(
+    agents.map((a) => [a.id, { name: a.name, color: a.color, icon: a.icon }]),
+  );
 
   return (
     <div className="aw-container">
@@ -84,18 +95,20 @@ export function AgentWorkspace() {
               <span className="aw-mac-dot aw-mac-dot--minimize"></span>
               <span className="aw-mac-dot aw-mac-dot--maximize"></span>
             </div>
-            <span className="aw-header-title">
-              {session?.title || 'Agent Workspace'}
-            </span>
+            <span className="aw-header-title">{session?.title || 'Agent Workspace'}</span>
             {session && (
               <span
                 className={`aw-status-badge aw-status-${session.status}`}
                 role="status"
                 aria-label={`Session status: ${session.status}`}
               >
-                {session.status === 'running' ? 'Running' :
-                 session.status === 'completed' ? 'Done' :
-                 session.status === 'error' ? 'Error' : 'Idle'}
+                {session.status === 'running'
+                  ? 'Running'
+                  : session.status === 'completed'
+                    ? 'Done'
+                    : session.status === 'error'
+                      ? 'Error'
+                      : 'Idle'}
               </span>
             )}
           </div>
@@ -125,11 +138,11 @@ export function AgentWorkspace() {
               </>
             ) : (
               <div className="aw-empty">
-                <div className="aw-empty-icon" aria-hidden="true">$</div>
-                <div className="aw-empty-title">Agent Workspace</div>
-                <div className="aw-empty-hint">
-                  Select an agent and start a conversation
+                <div className="aw-empty-icon" aria-hidden="true">
+                  $
                 </div>
+                <div className="aw-empty-title">Agent Workspace</div>
+                <div className="aw-empty-hint">Select an agent and start a conversation</div>
                 <button className="aw-start-btn" onClick={() => handleNewSession('main')}>
                   Start New Session
                 </button>

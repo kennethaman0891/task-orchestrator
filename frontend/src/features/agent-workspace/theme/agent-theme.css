@@ -6,67 +6,67 @@
 
 .aw-container {
   /* ── Surface & background ─────────────────────────────────────────────── */
-  --agent-bg:              #080c0b;
-  --agent-surface:         #0c1412;
-  --agent-surface-hover:   #111e1b;
-  --agent-surface-active:  #162623;
-  --agent-elevated:        #0f1917;
-  --agent-code-bg:         #050a09;
-  --agent-selection:       rgba(42, 161, 152, 0.22);
+  --agent-bg: #080c0b;
+  --agent-surface: #0c1412;
+  --agent-surface-hover: #111e1b;
+  --agent-surface-active: #162623;
+  --agent-elevated: #0f1917;
+  --agent-code-bg: #050a09;
+  --agent-selection: rgba(42, 161, 152, 0.22);
 
   /* ── Borders ──────────────────────────────────────────────────────────── */
-  --agent-border:          #1a2824;
-  --agent-border-subtle:   #121e1b;
-  --agent-border-accent:   rgba(42, 161, 152, 0.35);
+  --agent-border: #1a2824;
+  --agent-border-subtle: #121e1b;
+  --agent-border-accent: rgba(42, 161, 152, 0.35);
 
   /* ── Text ─────────────────────────────────────────────────────────────── */
-  --agent-text:            #c2d1cc;
-  --agent-text-bright:     #e0ebe8;
-  --agent-text-muted:      #5a756e;
-  --agent-text-dim:        #3d544e;
+  --agent-text: #c2d1cc;
+  --agent-text-bright: #e0ebe8;
+  --agent-text-muted: #5a756e;
+  --agent-text-dim: #3d544e;
 
   /* ── Solarized semantic palette ────────────────────────────────────────── */
-  --agent-cyan:            #2aa198;
-  --agent-cyan-bright:     #5ec4b8;
-  --agent-blue:            #268bd2;
-  --agent-green:           #7a9e00;
-  --agent-green-bright:    #99b517;
-  --agent-yellow:          #b58900;
-  --agent-orange:          #cb4b16;
-  --agent-red:             #dc322f;
-  --agent-red-muted:       rgba(220, 50, 47, 0.15);
-  --agent-magenta:         #d33682;
-  --agent-violet:          #6c71c4;
+  --agent-cyan: #2aa198;
+  --agent-cyan-bright: #5ec4b8;
+  --agent-blue: #268bd2;
+  --agent-green: #7a9e00;
+  --agent-green-bright: #99b517;
+  --agent-yellow: #b58900;
+  --agent-orange: #cb4b16;
+  --agent-red: #dc322f;
+  --agent-red-muted: rgba(220, 50, 47, 0.15);
+  --agent-magenta: #d33682;
+  --agent-violet: #6c71c4;
 
   /* ── Semantic aliases (success / warning / error / accent) ─────────────── */
-  --agent-accent:          var(--agent-cyan);
-  --agent-accent-hover:    var(--agent-cyan-bright);
-  --agent-success:         var(--agent-green);
-  --agent-warning:         var(--agent-yellow);
-  --agent-error:           var(--agent-red);
+  --agent-accent: var(--agent-cyan);
+  --agent-accent-hover: var(--agent-cyan-bright);
+  --agent-success: var(--agent-green);
+  --agent-warning: var(--agent-yellow);
+  --agent-error: var(--agent-red);
 
   /* ── Typography ────────────────────────────────────────────────────────── */
-  --agent-mono:            "SF Mono", ui-monospace, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
-  --agent-mono-xs:         9px;
-  --agent-mono-sm:         10px;
-  --agent-mono-base:       11.5px;
-  --agent-mono-md:         13px;
-  --agent-line-height:     1.45;
+  --agent-mono: 'SF Mono', ui-monospace, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  --agent-mono-xs: 9px;
+  --agent-mono-sm: 10px;
+  --agent-mono-base: 11.5px;
+  --agent-mono-md: 13px;
+  --agent-line-height: 1.45;
 
   /* ── Spacing scale ─────────────────────────────────────────────────────── */
-  --agent-sp-xs:           2px;
-  --agent-sp-sm:           4px;
-  --agent-sp-md:           8px;
-  --agent-sp-lg:           12px;
-  --agent-sp-xl:           16px;
+  --agent-sp-xs: 2px;
+  --agent-sp-sm: 4px;
+  --agent-sp-md: 8px;
+  --agent-sp-lg: 12px;
+  --agent-sp-xl: 16px;
 
   /* ── Radii ─────────────────────────────────────────────────────────────── */
-  --agent-radius-sm:       4px;
-  --agent-radius-md:       6px;
-  --agent-radius-lg:       8px;
+  --agent-radius-sm: 4px;
+  --agent-radius-md: 6px;
+  --agent-radius-lg: 8px;
 
   /* ── Transitions ───────────────────────────────────────────────────────── */
-  --agent-transition:      120ms ease;
+  --agent-transition: 120ms ease;
 
   /* ── Override the global vars locally ──────────────────────────────────── */
   background: var(--agent-bg);
@@ -100,7 +100,7 @@
   user-select: none;
 }
 .aw-sec::before {
-  content: "$";
+  content: '$';
   color: var(--agent-accent);
   font-weight: 700;
   opacity: 0.7;
@@ -123,10 +123,18 @@
   opacity: 0.75;
   transition: opacity var(--agent-transition);
 }
-.aw-mac-dot:hover { opacity: 1; }
-.aw-mac-dot--close    { background: var(--agent-red); }
-.aw-mac-dot--minimize { background: var(--agent-yellow); }
-.aw-mac-dot--maximize { background: var(--agent-green); }
+.aw-mac-dot:hover {
+  opacity: 1;
+}
+.aw-mac-dot--close {
+  background: var(--agent-red);
+}
+.aw-mac-dot--minimize {
+  background: var(--agent-yellow);
+}
+.aw-mac-dot--maximize {
+  background: var(--agent-green);
+}
 
 /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
    FOCUS & ACCESSIBILITY

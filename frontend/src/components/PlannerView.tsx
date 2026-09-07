@@ -45,11 +45,7 @@ export function PlannerView({ workspaces, activeId, terminals, onToast }: Props)
             onToast={onToast}
           />
         ) : (
-          <WorkspaceMemory
-            workspaces={workspaces}
-            activeId={activeId}
-            onToast={onToast}
-          />
+          <WorkspaceMemory workspaces={workspaces} activeId={activeId} onToast={onToast} />
         )}
       </div>
     </div>

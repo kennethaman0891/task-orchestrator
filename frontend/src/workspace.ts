@@ -31,10 +31,14 @@ export interface GridMins {
  */
 export function gridMins(mode: GridMode): GridMins {
   switch (mode) {
-    case 'compact': return { minW: 260, minH: 160 };
-    case 'large':   return { minW: 480, minH: 300 };
-    case 'grid':    return { minW: MIN_PANE_W, minH: MIN_PANE_H };
-    default:        return { minW: 320, minH: 220 };
+    case 'compact':
+      return { minW: 260, minH: 160 };
+    case 'large':
+      return { minW: 480, minH: 300 };
+    case 'grid':
+      return { minW: MIN_PANE_W, minH: MIN_PANE_H };
+    default:
+      return { minW: 320, minH: 220 };
   }
 }
 
@@ -111,7 +115,16 @@ export function templateLabel(t: number): string {
   return TEMPLATES[t as TemplateKey]?.label ?? `Custom (${t})`;
 }
 
-export const TAB_COLORS = ['#4a9eff', '#4ade80', '#facc15', '#f87171', '#c084fc', '#ff4fd8', '#00e5ff', '#ffa500'];
+export const TAB_COLORS = [
+  '#4a9eff',
+  '#4ade80',
+  '#facc15',
+  '#f87171',
+  '#c084fc',
+  '#ff4fd8',
+  '#00e5ff',
+  '#ffa500',
+];
 
 export interface ThemeDef {
   name: string;
@@ -120,13 +133,118 @@ export interface ThemeDef {
 }
 
 export const THEMES: ThemeDef[] = [
-  { name: 'Void', dark: true, colors: { '--bg': '#000000', '--panel': '#0a0a0a', '--border': '#1e1e1e', '--text': '#e8e8e8', '--muted': '#a0a0a0', '--accent': '#4a9eff', '--green': '#4ade80', '--yellow': '#facc15', '--red': '#f87171', '--purple': '#c084fc' } },
-  { name: 'Neon Tokyo', dark: true, colors: { '--bg': '#0d0221', '--panel': '#150a33', '--border': '#3b1f6e', '--text': '#f0eaff', '--muted': '#a99ec7', '--accent': '#00e5ff', '--green': '#00ff88', '--yellow': '#ffe600', '--red': '#ff2e88', '--purple': '#b56bff' } },
-  { name: 'Synthwave', dark: true, colors: { '--bg': '#120d2b', '--panel': '#1a1233', '--border': '#3a2a6a', '--text': '#ffe8ff', '--muted': '#b0a0c8', '--accent': '#ff4fd8', '--green': '#2dff9a', '--yellow': '#ffe66d', '--red': '#ff3860', '--purple': '#7f5af0' } },
-  { name: 'Dracula', dark: true, colors: { '--bg': '#282a36', '--panel': '#21222c', '--border': '#44475a', '--text': '#f8f8f2', '--muted': '#a9a9c4', '--accent': '#6272a4', '--green': '#50fa7b', '--yellow': '#f1fa8c', '--red': '#ff5555', '--purple': '#bd93f9' } },
-  { name: 'Carbon', dark: true, colors: { '--bg': '#1c1c1c', '--panel': '#232323', '--border': '#3a3a3a', '--text': '#f0f0f0', '--muted': '#9a9a9a', '--accent': '#ff6c5c', '--green': '#5ff28e', '--yellow': '#ffd60a', '--red': '#ff3b30', '--purple': '#bf5af2' } },
-  { name: 'Obsidian', dark: true, colors: { '--bg': '#1a1b26', '--panel': '#1f2130', '--border': '#3b4261', '--text': '#c0caf5', '--muted': '#7aa2f7', '--accent': '#89b4fa', '--green': '#9ece6a', '--yellow': '#e0af68', '--red': '#f7768e', '--purple': '#bb9af7' } },
-  { name: 'Paper', dark: false, colors: { '--bg': '#ffffff', '--panel': '#f6f6f4', '--border': '#e0e0dd', '--text': '#1a1a1a', '--muted': '#666664', '--accent': '#2563eb', '--green': '#16a34a', '--yellow': '#d97706', '--red': '#dc2626', '--purple': '#7c3aed' } },
+  {
+    name: 'Void',
+    dark: true,
+    colors: {
+      '--bg': '#000000',
+      '--panel': '#0a0a0a',
+      '--border': '#1e1e1e',
+      '--text': '#e8e8e8',
+      '--muted': '#a0a0a0',
+      '--accent': '#4a9eff',
+      '--green': '#4ade80',
+      '--yellow': '#facc15',
+      '--red': '#f87171',
+      '--purple': '#c084fc',
+    },
+  },
+  {
+    name: 'Neon Tokyo',
+    dark: true,
+    colors: {
+      '--bg': '#0d0221',
+      '--panel': '#150a33',
+      '--border': '#3b1f6e',
+      '--text': '#f0eaff',
+      '--muted': '#a99ec7',
+      '--accent': '#00e5ff',
+      '--green': '#00ff88',
+      '--yellow': '#ffe600',
+      '--red': '#ff2e88',
+      '--purple': '#b56bff',
+    },
+  },
+  {
+    name: 'Synthwave',
+    dark: true,
+    colors: {
+      '--bg': '#120d2b',
+      '--panel': '#1a1233',
+      '--border': '#3a2a6a',
+      '--text': '#ffe8ff',
+      '--muted': '#b0a0c8',
+      '--accent': '#ff4fd8',
+      '--green': '#2dff9a',
+      '--yellow': '#ffe66d',
+      '--red': '#ff3860',
+      '--purple': '#7f5af0',
+    },
+  },
+  {
+    name: 'Dracula',
+    dark: true,
+    colors: {
+      '--bg': '#282a36',
+      '--panel': '#21222c',
+      '--border': '#44475a',
+      '--text': '#f8f8f2',
+      '--muted': '#a9a9c4',
+      '--accent': '#6272a4',
+      '--green': '#50fa7b',
+      '--yellow': '#f1fa8c',
+      '--red': '#ff5555',
+      '--purple': '#bd93f9',
+    },
+  },
+  {
+    name: 'Carbon',
+    dark: true,
+    colors: {
+      '--bg': '#1c1c1c',
+      '--panel': '#232323',
+      '--border': '#3a3a3a',
+      '--text': '#f0f0f0',
+      '--muted': '#9a9a9a',
+      '--accent': '#ff6c5c',
+      '--green': '#5ff28e',
+      '--yellow': '#ffd60a',
+      '--red': '#ff3b30',
+      '--purple': '#bf5af2',
+    },
+  },
+  {
+    name: 'Obsidian',
+    dark: true,
+    colors: {
+      '--bg': '#1a1b26',
+      '--panel': '#1f2130',
+      '--border': '#3b4261',
+      '--text': '#c0caf5',
+      '--muted': '#7aa2f7',
+      '--accent': '#89b4fa',
+      '--green': '#9ece6a',
+      '--yellow': '#e0af68',
+      '--red': '#f7768e',
+      '--purple': '#bb9af7',
+    },
+  },
+  {
+    name: 'Paper',
+    dark: false,
+    colors: {
+      '--bg': '#ffffff',
+      '--panel': '#f6f6f4',
+      '--border': '#e0e0dd',
+      '--text': '#1a1a1a',
+      '--muted': '#666664',
+      '--accent': '#2563eb',
+      '--green': '#16a34a',
+      '--yellow': '#d97706',
+      '--red': '#dc2626',
+      '--purple': '#7c3aed',
+    },
+  },
 ];
 
 const WS_KEY = 'tto-workspaces';
@@ -248,9 +366,7 @@ export function computeGridLayout(
   // Clamp columns to the workspace's maxColumns setting (0 = auto).
   // When clamped, extra columns become rows — the grid scrolls vertically
   // instead of compressing panes horizontally.
-  const cols = (maxColumns && maxColumns > 0)
-    ? Math.min(templateCols, maxColumns)
-    : templateCols;
+  const cols = maxColumns && maxColumns > 0 ? Math.min(templateCols, maxColumns) : templateCols;
 
   const rows = Math.max(1, Math.ceil(templateSize / cols));
 
@@ -295,10 +411,7 @@ export interface ResponsiveLayoutOpts {
  *   grid    → legacy template-designed columns (backward compat)
  */
 export function computeResponsiveLayout(opts: ResponsiveLayoutOpts): ResponsiveLayout {
-  const {
-    count, mode, gap,
-    maxColumns = 0, templateCols = 4,
-  } = opts;
+  const { count, mode, gap, maxColumns = 0, templateCols = 4 } = opts;
   const width = opts.width > 0 ? opts.width : window.innerWidth;
 
   if (mode === 'grid') {

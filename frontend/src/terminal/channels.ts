@@ -117,5 +117,7 @@ export function exitChannel(onExit: () => void): Channel<unknown> {
 
 /** Listen to a Rust-emitted event (e.g. terminal-updated). */
 export function listenEvent<T>(name: string, cb: (payload: T) => void): Promise<() => void> {
-  return import('@tauri-apps/api/event').then(({ listen }) => listen<T>(name, (e) => cb(e.payload)));
+  return import('@tauri-apps/api/event').then(({ listen }) =>
+    listen<T>(name, (e) => cb(e.payload)),
+  );
 }

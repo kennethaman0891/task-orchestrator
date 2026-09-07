@@ -25,16 +25,31 @@ const CLI_SUGGESTIONS = ['opencode', 'claude', 'codex', 'gemini', 'aider', 'curs
 function IconFolder() {
   return (
     <svg className="wz2-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M3 7a2 2 0 0 1 2-2h3.5l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
-        stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+      <path
+        d="M3 7a2 2 0 0 1 2-2h3.5l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
 function IconFolderOpen() {
   return (
     <svg className="wz2-ico" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M4 6.5a1 1 0 0 1 1-1h3.2l2 2H18a1 1 0 0 1 1 1V11" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M3 11h17.1a1 1 0 0 1 .97 1.25l-1.4 5.5A1 1 0 0 1 18.7 18.5H5a1 1 0 0 1-1-1V11Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+      <path
+        d="M4 6.5a1 1 0 0 1 1-1h3.2l2 2H18a1 1 0 0 1 1 1V11"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M3 11h17.1a1 1 0 0 1 .97 1.25l-1.4 5.5A1 1 0 0 1 18.7 18.5H5a1 1 0 0 1-1-1V11Z"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }
@@ -42,11 +57,15 @@ function IconFolderOpen() {
 // HOME_DIR is resolved asynchronously once the Tauri app is ready.
 let HOME_DIR = ''; // empty = unknown — expandTilde falls through to raw path
 if (isTauri()) {
-  import('@tauri-apps/api/core').then(({ invoke }) => {
-    invoke<string | null>('get_home_dir').then((h) => {
-      if (h) HOME_DIR = h;
-    }).catch(() => {});
-  }).catch(() => {});
+  import('@tauri-apps/api/core')
+    .then(({ invoke }) => {
+      invoke<string | null>('get_home_dir')
+        .then((h) => {
+          if (h) HOME_DIR = h;
+        })
+        .catch(() => {});
+    })
+    .catch(() => {});
 }
 
 /** Expand ~ to the actual home directory path (client-side). */
@@ -57,9 +76,8 @@ function expandTilde(p: string): string {
   const sep = HOME_DIR.includes('\\') ? '\\' : '/';
   if (p.startsWith(`~${sep}`)) return HOME_DIR + p.slice(1);
   if (p.startsWith('~')) return HOME_DIR + p.slice(1);
-   return p;
+  return p;
 }
-
 
 /**
  * Recently used project paths, harvested from persisted workspaces.
@@ -74,9 +92,10 @@ function loadRecentPaths(): string[] {
     const seen = new Set<string>();
     const out: string[] = [];
     for (const w of parsed) {
-      const p = typeof (w as { projectPath?: unknown })?.projectPath === 'string'
-        ? ((w as { projectPath: string }).projectPath).trim()
-        : '';
+      const p =
+        typeof (w as { projectPath?: unknown })?.projectPath === 'string'
+          ? (w as { projectPath: string }).projectPath.trim()
+          : '';
       if (p && !seen.has(p)) {
         seen.add(p);
         out.push(p);
@@ -108,7 +127,9 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
   const recentPaths = useMemo(loadRecentPaths, []);
 
   // Focus the path input on open — ready to type immediately.
-  useEffect(() => { pathRef.current?.focus(); }, []);
+  useEffect(() => {
+    pathRef.current?.focus();
+  }, []);
 
   // Populate project path from the app's launch working directory when available.
   // This ensures new workspaces get a sensible default instead of an empty path
@@ -116,12 +137,15 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
   const [launchCwdReady, setLaunchCwdReady] = useState(false);
   useEffect(() => {
     if (!isTauri() || launchCwdReady) return;
-    tauri.getLaunchCwd().then((cwd) => {
-      if (cwd) setProjectPath(cwd);
-      setLaunchCwdReady(true);
-    }).catch(() => {
-      setLaunchCwdReady(true);
-    });
+    tauri
+      .getLaunchCwd()
+      .then((cwd) => {
+        if (cwd) setProjectPath(cwd);
+        setLaunchCwdReady(true);
+      })
+      .catch(() => {
+        setLaunchCwdReady(true);
+      });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const submit = () =>
     onCreate({ projectPath: expandTilde(projectPath.trim()), command: command.trim(), template });
@@ -130,7 +154,10 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
   // focused buttons already fire their own click on Enter).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { onClose(); return; }
+      if (e.key === 'Escape') {
+        onClose();
+        return;
+      }
       if (e.key === 'Enter') {
         const el = document.activeElement;
         if (el && el.tagName === 'BUTTON') return;
@@ -173,12 +200,16 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
     baseName(expandedPath) || 'Blank',
     `${template} terminal${template === 1 ? '' : 's'}`,
     command.trim() ? `launch "${command.trim()}"` : '',
-  ].filter(Boolean).join(' · ');
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <div
       className="wz2-overlay"
-      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="wz2-modal" role="dialog" aria-modal="true" aria-label="New Workspace">
         {/* ── Header ── */}
@@ -187,13 +218,17 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
             <h2 className="wz2-title">New Workspace</h2>
             <p className="wz2-sub">Spin up an AI terminal grid for a project</p>
           </div>
-          <button className="wz2-close" onClick={onClose} title="Close (Esc)" aria-label="Close">×</button>
+          <button className="wz2-close" onClick={onClose} title="Close (Esc)" aria-label="Close">
+            ×
+          </button>
         </header>
 
         <div className="wz2-body">
           {/* ── Project Path ── */}
           <section className="wz2-sec">
-            <label className="wz2-label" htmlFor="wz2-path">Project Path</label>
+            <label className="wz2-label" htmlFor="wz2-path">
+              Project Path
+            </label>
             <div className="wz2-pathrow">
               <input
                 id="wz2-path"
@@ -213,7 +248,13 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
               <div className="wz2-chosen" title={projectPath}>
                 <IconFolderOpen />
                 <span className="wz2-chosen-text">{expandTilde(projectPath)}</span>
-                <button onClick={() => setProjectPath('')} title="Clear path" aria-label="Clear path">✕</button>
+                <button
+                  onClick={() => setProjectPath('')}
+                  title="Clear path"
+                  aria-label="Clear path"
+                >
+                  ✕
+                </button>
               </div>
             )}
 
@@ -225,7 +266,10 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
                     key={p}
                     className="wz2-chip wz2-mono"
                     title={p}
-                    onClick={() => { setProjectPath(p); setError(''); }}
+                    onClick={() => {
+                      setProjectPath(p);
+                      setError('');
+                    }}
                   >
                     {baseName(p)}
                   </button>
@@ -238,9 +282,12 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
 
           {/* ── Launch Command ── */}
           <section className="wz2-sec">
-            <label className="wz2-label" htmlFor="wz2-cmd">Launch Command</label>
+            <label className="wz2-label" htmlFor="wz2-cmd">
+              Launch Command
+            </label>
             <p className="wz2-hint">
-              Runs in every terminal the moment it opens — pick an AI CLI below, or leave blank for plain shells.
+              Runs in every terminal the moment it opens — pick an AI CLI below, or leave blank for
+              plain shells.
             </p>
             <input
               id="wz2-cmd"
@@ -253,7 +300,9 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
             {visibleSuggestions.length > 0 && (
               <div className="wz2-sugg">
                 {visibleSuggestions.map((s) => (
-                  <button key={s} className="wz2-chip wz2-mono" onClick={() => setCommand(s)}>{s}</button>
+                  <button key={s} className="wz2-chip wz2-mono" onClick={() => setCommand(s)}>
+                    {s}
+                  </button>
                 ))}
               </div>
             )}
@@ -262,7 +311,9 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
           {/* ── Terminal Layout ── */}
           <section className="wz2-sec">
             <div className="wz2-labelrow">
-              <label className="wz2-label" id="wz2-grid-label">Terminal Layout</label>
+              <label className="wz2-label" id="wz2-grid-label">
+                Terminal Layout
+              </label>
               <span className="wz2-count">
                 {activeCount} terminal{activeCount === 1 ? '' : 's'} · {rows} × {cols}
               </span>
@@ -278,7 +329,10 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
                   key={n}
                   className={`wz2-cell ${n <= activeCount ? 'on' : ''}`}
                   onMouseEnter={() => setHoverCell(n)}
-                  onClick={() => { setTemplate(n); setError(''); }}
+                  onClick={() => {
+                    setTemplate(n);
+                    setError('');
+                  }}
                   aria-label={`${n} terminal${n === 1 ? '' : 's'}`}
                   aria-pressed={n <= template}
                 >
@@ -291,7 +345,9 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
 
         {/* ── Footer ── */}
         <footer className="wz2-foot">
-          <span className="wz2-summary" title={summary}>{summary}</span>
+          <span className="wz2-summary" title={summary}>
+            {summary}
+          </span>
           <button className="wz2-create" onClick={submit}>
             Create Workspace
           </button>

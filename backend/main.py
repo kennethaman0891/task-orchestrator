@@ -2,16 +2,19 @@
 """tto-web backend - FastAPI + WebSocket server for Terminal Task Orchestrator."""
 import asyncio
 import io
+import ipaddress
 import json
 import os
 import signal
 import re
 import shlex
+import socket
 import struct
 import subprocess
 import sys
 import time
 import urllib.request
+from urllib.parse import urlparse, urljoin, quote
 import httpx
 import uuid
 from datetime import datetime, timezone
@@ -52,7 +55,7 @@ def _kill_pid(pid: int, force: bool = False):
             pass
 
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request, UploadFile, File, Query
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request, UploadFile, File, Query, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -216,6 +219,255 @@ async def send_notification(payload: dict):
     except Exception as exc:
         print(f"[notify] WhatsApp push failed: {exc}", flush=True)
     return JSONResponse({"ok": sent})
+
+
+# --- /api/browse: frame-busting-header-stripping proxy --------------------
+# The embedded browser iframe loads real sites through this proxy so that
+# X-Frame-Options and Content-Security-Policy frame-ancestors directives
+# are stripped before the response reaches the webview.
+
+def _is_ip_private(ip_str: str) -> bool:
+    """Return True if *ip_str* is a private / reserved / loopback address."""
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return addr.is_private or addr.is_loopback or addr.is_link_local
+
+
+def _validate_browse_url(raw_url: str) -> str:
+    """Validate and normalise a /api/browse target URL.
+
+    Raises ValueError with a user-facing message on any rejection.
+    Returns the absolute URL string on success.
+    """
+    parsed = urlparse(raw_url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Only http/https URLs are allowed")
+
+    hostname = parsed.hostname or ""
+    if not hostname:
+        raise ValueError("Missing hostname")
+
+    # Block obvious loopback / private hostnames before DNS resolution.
+    if hostname in ("localhost", "169.254.169.254"):
+        raise ValueError("Access to internal/loopback hosts is forbidden")
+    # Handle 172.16-31.x.x range
+    if hostname.startswith("172."):
+        try:
+            second = int(hostname.split(".")[1])
+            if 16 <= second <= 31:
+                raise ValueError("Access to internal/loopback hosts is forbidden")
+        except (IndexError, ValueError):
+            pass
+    for prefix in ("127.", "10.", "192.168.", "169.254."):
+        if hostname.startswith(prefix):
+            raise ValueError("Access to internal/loopback hosts is forbidden")
+
+    # Resolve the hostname and verify the IP isn't private (DNS rebinding guard).
+    try:
+        resolved = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        for family, _, _, _, sockaddr in resolved:
+            if _is_ip_private(sockaddr[0]):
+                raise ValueError("Target resolves to a private/internal address")
+    except ValueError:
+        raise
+    except Exception:
+        raise ValueError("DNS resolution failed for the target hostname")
+
+    return parsed.geturl()
+
+
+# --- Navigation rewriting for proxied HTML --------------------------------
+# Every page served through /api/browse runs these rewrites so that clicking
+# a link or submitting a form INSIDE the proxied page stays inside the proxy:
+# raw absolute URLs (which would send their own frame-blockers and blank the
+# iframe) become /api/browse?url=<abs> — the exact URL form the frontend uses
+# as the iframe src.  When that rewritten URL is later requested, it flows
+# back through this endpoint and _validate_browse_url runs again, so the
+# existing SSRF validation still guards every hop; there is no new hole.
+
+# Schemes / link types that must never be proxied (left untouched).
+_BROWSE_SKIP_PREFIXES = (
+    "mailto:", "tel:", "javascript:", "data:", "ftp:", "file:", "about:",
+)
+
+# Matches a full <a>/<area>/<form> open tag (quote-aware so `>` inside an
+# attribute value can't truncate the match).  Only these NAVIGATION tags are
+# rewritten — <link>/<base>/<img> asset hrefs stay as-is and keep resolving
+# against the injected <base href>.
+_NAV_TAG_RE = re.compile(
+    r"""<(?P<tag>a|area|form)\b(?P<attrs>(?:"[^"]*"|'[^']*'|[^"'>])*)>""",
+    re.IGNORECASE,
+)
+
+# Matches href=/action= with a double-quoted, single-quoted or unquoted value.
+_NAV_ATTR_RE = re.compile(
+    r"""(?P<name>href|action)\s*=\s*(?P<value>"[^"]*"|'[^']*'|[^\s"'>]+)""",
+    re.IGNORECASE,
+)
+
+
+def _document_base(url: str) -> str:
+    """Directory-style <base href> for a document URL.
+
+    A document at https://site/a/b (no trailing slash) lives in the
+    https://site/a/ directory; a document at https://site/a/b/ already has a
+    directory URL and root URLs stay as-is.  Query/fragment are dropped:
+    <base> takes a directory, not a full URL.
+    """
+    parsed = urlparse(url)
+    path = parsed.path or "/"
+    if not path.endswith("/"):
+        head, _sep, _tail = path.rpartition("/")
+        path = head + "/"
+    return parsed._replace(path=path, params="", query="", fragment="").geturl()
+
+
+def _proxy_link_url(href: str, final_url: str) -> str:
+    """Rewrite a navigation href so it stays inside the proxy.
+
+    - Absolute http(s) URLs (https://en.wikipedia.org/...) become
+      /api/browse?url=<urlencoded absolute>.
+    - Relative URLs (/wiki/Foo, ../foo, //cdn.example/x) are first resolved
+      against the FINAL post-redirect URL, then proxied the same way.
+    - '#fragments', '', and non-http schemes (mailto:/tel:/javascript:/data:/)
+      are left untouched — fragments stay same-page, special schemes must
+      reach the browser directly.
+    Returns the original value when no rewrite applies.
+    """
+    href = href.strip()
+    if not href or href.startswith("#"):
+        return href
+    if href.lower().startswith(_BROWSE_SKIP_PREFIXES):
+        return href
+    absolute = urljoin(final_url, href)
+    parsed = urlparse(absolute)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return href
+    return "/api/browse?url=" + quote(absolute, safe="")
+
+
+def _rewrite_attrs_in_tag(tag: str, final_url: str) -> str:
+    """Rewrite href/action attribute values inside one <a>/<area>/<form> tag."""
+    def _rewrite_attr(m: re.Match) -> str:
+        name = m.group("name")
+        raw = m.group("value")
+        if raw[0] in "\"'":
+            value = raw[1:-1]
+            new = _proxy_link_url(value, final_url)
+            if new != value:
+                return f'{name}="{new}"'
+        else:
+            new = _proxy_link_url(raw, final_url)
+            if new != raw:
+                return f"{name}={new}"
+        return m.group(0)
+
+    return _NAV_ATTR_RE.sub(_rewrite_attr, tag)
+
+
+def _rewrite_navigation(html: str, final_url: str) -> str:
+    """Rewrite every <a href>/<area href>/<form action> in proxied HTML.
+
+    Regex-based (no HTML parser dependency): scans only navigation tags, so
+    the injected <base> and asset <link>/<img> hrefs are never touched.
+    """
+    def _rewrite_tag(m: re.Match) -> str:
+        return _rewrite_attrs_in_tag(m.group(0), final_url)
+
+    return _NAV_TAG_RE.sub(_rewrite_tag, html)
+
+
+@app.get("/api/browse")
+async def browse_proxy(url: str = ""):
+    """Proxy a URL for embedding in the app iframe.
+
+    Strips X-Frame-Options and Content-Security-Policy headers so the page
+    can render inside the sidecar's iframe.  For HTML responses, injects a
+    ``<base>`` tag (pointing at the FINAL post-redirect URL) so relative
+    asset URLs resolve against the real site, and rewrites anchor hrefs and
+    form actions so ALL navigation stays inside the proxy.
+    """
+    if not url or not url.strip():
+        return JSONResponse({"error": "Missing url parameter"}, status_code=400)
+
+    # ── Validate (scheme + SSRF) ──
+    try:
+        target_url = _validate_browse_url(url.strip())
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+    # ── Fetch ──
+    try:
+        async with httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=httpx.Timeout(15.0),
+            verify=True,
+        ) as client:
+            resp = await client.get(
+                target_url,
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/120.0.0.0 Safari/537.36"
+                    ),
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+            )
+    except Exception as exc:
+        return JSONResponse({"error": f"Failed to fetch target: {exc}"}, status_code=502)
+
+    # ── Build response headers (strip frame-busters) ──
+    resp_headers: Dict[str, str] = {}
+    for key, value in resp.headers.items():
+        lower = key.lower()
+        if lower in ("x-frame-options", "content-security-policy"):
+            continue
+        # httpx auto-decompresses response bodies, so the upstream
+        # content-encoding/length no longer describe the bytes we serve.
+        if lower in ("content-encoding", "content-length"):
+            continue
+        resp_headers[key] = value
+
+    # ── Body: inject <base> (final URL) + rewrite navigation for HTML ──
+    body = resp.content
+    content_type = resp.headers.get("content-type", "")
+    if "text/html" in content_type:
+        # Use the FINAL url (after server-side redirects) as the base so
+        # relative CSS/JS/images resolve; navigation links are separately
+        # rewritten (see _rewrite_navigation) so clicks stay proxied.  The
+        # rewritten /api/browse?url=... links re-enter this endpoint and
+        # hit _validate_browse_url again, so the SSRF guard holds for every
+        # hop users can take from the proxied page.
+        final_url = str(resp.url)
+        base_tag = f'<base href="{_document_base(final_url)}">'
+        try:
+            charset = resp.encoding or "utf-8"
+            html = body.decode(charset, errors="replace")
+            if "<head" in html.lower():
+                html = re.sub(
+                    r"(<head[^>]*>)",
+                    rf"\1\n{base_tag}",
+                    html,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+            else:
+                html = base_tag + "\n" + html
+            html = _rewrite_navigation(html, final_url)
+            body = html.encode(charset, errors="replace")
+        except Exception:
+            pass  # Non-decodable HTML — serve as-is
+
+    return StreamingResponse(
+        io.BytesIO(body),
+        status_code=resp.status_code,
+        media_type=content_type,
+        headers=resp_headers,
+    )
 
 
 # --- Native session links (pushed by the desktop app) ----------------------
@@ -4162,6 +4414,32 @@ def _run_git(git_root: Path, args: list) -> tuple[int, str, str]:
         return 1, "", str(e)
 
 
+def _repo_root(workspace: str = "") -> Optional[Path]:
+    """Locate the git repo the given workspace path belongs to.
+
+    Git operations must run against the OPEN WORKSPACE repo, not $HOME.  Falls
+    back to the home directory only when no workspace path is supplied.
+    """
+    target = _safe_path(workspace) if (workspace or "").strip() else Path.home()
+    return _find_git_root(target)
+
+
+def _to_repo_relative(repo: Path, file_path: str) -> str:
+    """Normalize a file spec to a path relative to the repo root.
+
+    Accepts both absolute paths and paths already relative to the repo root
+    (the format /api/git/status returns).  Handles the common case where the
+    open workspace IS the repo root.
+    """
+    p = Path(file_path)
+    if not p.is_absolute():
+        return file_path
+    try:
+        return os.path.relpath(p.resolve(), repo.resolve())
+    except ValueError:
+        return file_path
+
+
 @app.get("/api/git/status")
 async def get_git_status(path: str = ""):
     """Return git status info for the given path (relative to home).
@@ -4184,6 +4462,10 @@ async def get_git_status(path: str = ""):
             line = line.strip()
             if not line:
                 continue
+            # `--branch` prepends metadata lines starting with '#' (e.g. the
+            # "## main...upstream" header) — never treat those as file entries.
+            if line.startswith("#"):
+                continue
             # Porcelain format: "XY filename" or "XY filename -> destination"
             code = line[:2]
             rest = line[3:].strip()
@@ -4204,7 +4486,9 @@ async def get_git_status(path: str = ""):
                 " ": "unknown",
             }
             display_status = status_map.get(status, status)
-            staged = staged_code != " "
+            # Properly staged = index column (X) shows a real change letter.
+            # Untracked ('??') and ignored ('!!') rows must NOT count as staged.
+            staged = staged_code in ("A", "M", "D", "R", "C")
             # Clean the filename (remove leading space for renamed/copied)
             file_path = rest.split("->")[0].strip()
             files.append({"path": file_path, "status": display_status, "staged": staged})
@@ -4252,54 +4536,85 @@ async def start_watcher(path: str = ""):
 # --- Git diff, stage, unstage endpoints ---
 
 @app.get("/api/git/diff")
-async def get_git_diff(path: str = ""):
-    """Return git diff for a specific file."""
+async def get_git_diff(path: str = "", workspace: str = ""):
+    """Return git diff for a specific file in the open workspace's repo.
+
+    `path` is the file as reported by /api/git/status (repo-relative) or an
+    absolute path.  `workspace` is the open workspace root used to locate the
+    repo — otherwise the file is resolved against the home directory.
+    """
     try:
-        target = _safe_path(path) if path else Path.home()
-        git_root = _find_git_root(target)
+        base = _safe_path(workspace) if (workspace or "").strip() else None
+        cand = Path(path)
+        if not cand.is_absolute():
+            cand = (base or Path.home()) / path
+        git_root = _find_git_root(cand)
         if not git_root:
             return {"diff": None, "error": "Not a git repo"}
-        rc, stdout, stderr = _run_git(git_root, ["diff", "HEAD", "--", path])
+        rel = _to_repo_relative(git_root, str(cand))
+        rc, stdout, stderr = _run_git(git_root, ["diff", "HEAD", "--", rel])
         if rc == 0:
             return {"diff": stdout if stdout.strip() else None}
         return {"diff": None, "error": stderr.strip() or "No changes"}
+    except HTTPException:
+        raise
     except Exception as e:
         return {"diff": None, "error": str(e)}
 
 
 @app.post("/api/git/stage")
-async def stage_files(paths: str = ""):
-    """Stage files for commit."""
+async def stage_files(payload: dict = Body(default={})):
+    """Stage files for commit in the OPEN WORKSPACE repo (not $HOME).
+
+    Body: {paths: "a,b" | "", workspace: "/abs/ws"}.  Empty `paths` = stage all.
+    """
     try:
-        target = Path.home()
-        git_root = _find_git_root(target)
+        workspace = str(payload.get("workspace") or "")
+        paths = str(payload.get("paths") or "")
+        git_root = _repo_root(workspace)
         if not git_root:
-            raise HTTPException(400, "Not a git repo")
+            raise HTTPException(400, "Not a git repo — open a folder that contains .git")
         if not paths:
             # Stage all
-            rc, _, _ = _run_git(git_root, ["add", "."])
+            rc, _, stderr = _run_git(git_root, ["add", "."])
+            if rc != 0:
+                raise HTTPException(500, stderr.strip() or "git add failed")
         else:
-            files = [p.strip() for p in paths.split(",") if p.strip()]
-            rc, _, _ = _run_git(git_root, ["add"] + files)
-        return {"ok": rc == 0}
+            files = [_to_repo_relative(git_root, p.strip()) for p in paths.split(",") if p.strip()]
+            rc, _, stderr = _run_git(git_root, ["add", "--"] + files)
+            if rc != 0:
+                raise HTTPException(500, stderr.strip() or "git add failed")
+        return {"ok": True}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(500, str(e))
 
 
 @app.post("/api/git/unstage")
-async def unstage_files(paths: str = ""):
-    """Unstage files (reset index)."""
+async def unstage_files(payload: dict = Body(default={})):
+    """Unstage files (reset index) in the OPEN WORKSPACE repo.
+
+    Body: {paths: "a,b" | "", workspace: "/abs/ws"}.  Empty `paths` = unstage all.
+    """
     try:
-        target = Path.home()
-        git_root = _find_git_root(target)
+        workspace = str(payload.get("workspace") or "")
+        paths = str(payload.get("paths") or "")
+        git_root = _repo_root(workspace)
         if not git_root:
-            raise HTTPException(400, "Not a git repo")
+            raise HTTPException(400, "Not a git repo — open a folder that contains .git")
         if not paths:
-            rc, _, _ = _run_git(git_root, ["reset"])
+            rc, _, stderr = _run_git(git_root, ["reset"])
+            if rc != 0:
+                raise HTTPException(500, stderr.strip() or "git reset failed")
         else:
-            files = [p.strip() for p in paths.split(",") if p.strip()]
-            rc, _, _ = _run_git(git_root, ["reset"] + files)
-        return {"ok": rc == 0}
+            files = [_to_repo_relative(git_root, p.strip()) for p in paths.split(",") if p.strip()]
+            rc, _, stderr = _run_git(git_root, ["reset", "--"] + files)
+            if rc != 0:
+                raise HTTPException(500, stderr.strip() or "git reset failed")
+        return {"ok": True}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(500, str(e))
 
@@ -4337,9 +4652,14 @@ async def search_files(query: str = "", path: str = "", max_results: int = 100):
             ".pdf", ".woff", ".woff2", ".ttf",
         }
         scanned = 0
-        max_files = 500
-        max_depth = 5
-        
+        # Scoped to a real workspace: scan generously (many projects nest deeper
+        # than 5 levels / exceed 500 files, which made search silently return
+        # nothing).  Un-scoped (whole-home) searches stay shallow + small so
+        # they cannot walk the entire home tree.
+        is_scoped = bool((path or "").strip())
+        max_files = 5000 if is_scoped else 500
+        max_depth = 12 if is_scoped else 5
+
         # os.walk with topdown=True lets us MUTATE dirnames in-place so the
         # walker never descends into excluded dirs — far cheaper than rglob
         # walking the whole tree and checking each file after the fact.
@@ -4421,21 +4741,29 @@ async def search_files(query: str = "", path: str = "", max_results: int = 100):
 
 
 @app.post("/api/git/commit")
-async def commit_changes(message: str = ""):
-    """Create a git commit with the given message."""
+async def commit_changes(payload: dict = Body(default={})):
+    """Create a git commit in the OPEN WORKSPACE repo with the given message.
+
+    Body: {message: "...", workspace: "/abs/ws"}.  Committing $HOME's repo
+    (the old behaviour) silently committed the wrong project whenever the open
+    workspace differed from the home directory.
+    """
     try:
-        if not message or not message.strip():
+        message = str(payload.get("message") or "").strip()
+        workspace = str(payload.get("workspace") or "")
+        if not message:
             raise HTTPException(400, "Commit message required")
-        target = Path.home()
-        git_root = _find_git_root(target)
+        git_root = _repo_root(workspace)
         if not git_root:
-            raise HTTPException(400, "Not a git repo")
-        rc, stdout, stderr = _run_git(git_root, ["commit", "-m", message])
+            raise HTTPException(400, "Not a git repo — open a folder that contains .git")
+        rc, _, stderr = _run_git(git_root, ["commit", "-m", message])
         if rc != 0:
             raise HTTPException(500, stderr.strip() or "Commit failed")
         return {"ok": True, "message": "Committed successfully"}
     except HTTPException:
         raise
+    except Exception as e:
+        raise HTTPException(500, str(e))
     except Exception as e:
         raise HTTPException(500, str(e))
 

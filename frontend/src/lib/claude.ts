@@ -17,8 +17,18 @@
 // Runners that can launch a CLI binary, where the launched tool is determined
 // by the first non-runner argument (e.g. `npx claude`, `bunx claude`).
 const CLAUDE_RUNNERS = new Set([
-  'npx', 'npx.cmd', 'npmx', 'bunx', 'bun', 'npm', 'yarn', 'pnpm',
-  'node', 'deno', 'bunx.cmd', 'npx-cli',
+  'npx',
+  'npx.cmd',
+  'npmx',
+  'bunx',
+  'bun',
+  'npm',
+  'yarn',
+  'pnpm',
+  'node',
+  'deno',
+  'bunx.cmd',
+  'npx-cli',
 ]);
 
 // Flags that cause Claude Code to resume / fork an existing session. These are

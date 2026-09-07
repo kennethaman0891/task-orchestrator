@@ -16,7 +16,13 @@ interface CreateItemModalProps {
  * CreateItemModal — a clean, accessible modal for creating new files/folders.
  * Replaces the basic window.prompt() with a proper dialog that matches the app's design.
  */
-export function CreateItemModal({ isOpen, type, currentPath, onClose, onConfirm }: CreateItemModalProps) {
+export function CreateItemModal({
+  isOpen,
+  type,
+  currentPath,
+  onClose,
+  onConfirm,
+}: CreateItemModalProps) {
   const [name, setName] = useState('');
   const [pickedPath, setPickedPath] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -99,14 +105,11 @@ export function CreateItemModal({ isOpen, type, currentPath, onClose, onConfirm 
       <form className="cim-modal" onSubmit={handleSubmit}>
         {/* Header */}
         <div className="cim-header">
-          <span className="cim-icon" aria-hidden="true">{icon}</span>
+          <span className="cim-icon" aria-hidden="true">
+            {icon}
+          </span>
           <h2 className="cim-title">{title}</h2>
-          <button
-            type="button"
-            className="cim-close"
-            onClick={onClose}
-            aria-label="Close"
-          >
+          <button type="button" className="cim-close" onClick={onClose} aria-label="Close">
             ×
           </button>
         </div>
@@ -137,7 +140,9 @@ export function CreateItemModal({ isOpen, type, currentPath, onClose, onConfirm 
 
         {/* Input field */}
         <div className="cim-input-wrapper">
-          <label htmlFor="cim-name" className="cim-label">{type === 'file' ? 'File name' : 'Folder name'}</label>
+          <label htmlFor="cim-name" className="cim-label">
+            {type === 'file' ? 'File name' : 'Folder name'}
+          </label>
           <input
             ref={inputRef}
             id="cim-name"
@@ -166,6 +171,6 @@ export function CreateItemModal({ isOpen, type, currentPath, onClose, onConfirm 
         </div>
       </form>
     </div>,
-    document.body
+    document.body,
   );
 }

@@ -19,11 +19,11 @@ export function useFileWatcher(
       try {
         const result = await listFiles(rootPath);
         const currentFiles = new Map<string, number>();
-        
+
         for (const entry of result.files || []) {
           const fullPath = rootPath ? `${rootPath}/${entry.name}` : entry.name;
           currentFiles.set(fullPath, entry.mtime || 0);
-          
+
           const oldMtime = cacheRef.current.get(fullPath);
           if (oldMtime === undefined) {
             // New file
@@ -33,14 +33,14 @@ export function useFileWatcher(
             onChange(fullPath, 'modified');
           }
         }
-        
+
         // Check for deleted files
         for (const [path] of cacheRef.current.entries()) {
           if (!currentFiles.has(path)) {
             onChange(path, 'deleted');
           }
         }
-        
+
         cacheRef.current = currentFiles;
       } catch {
         // Ignore polling errors

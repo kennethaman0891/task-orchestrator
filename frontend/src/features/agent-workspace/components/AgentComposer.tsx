@@ -10,7 +10,14 @@ interface Props {
   onAgentChange?: (id: string) => void;
 }
 
-export function AgentComposer({ onSend, onStop, isStreaming, model, agents, activeAgentId }: Props) {
+export function AgentComposer({
+  onSend,
+  onStop,
+  isStreaming,
+  model,
+  agents,
+  activeAgentId,
+}: Props) {
   const [value, setValue] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -24,12 +31,15 @@ export function AgentComposer({ onSend, onStop, isStreaming, model, agents, acti
     }
   }, [value, onSend]);
 
-  const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
-      handleSubmit();
-    }
-  }, [handleSubmit]);
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        handleSubmit();
+      }
+    },
+    [handleSubmit],
+  );
 
   const handleInput = useCallback(() => {
     const el = textareaRef.current;
@@ -56,7 +66,9 @@ export function AgentComposer({ onSend, onStop, isStreaming, model, agents, acti
         </div>
       </div>
       <div className="aw-composer-body">
-        <span className="aw-composer-prompt" aria-hidden="true">&gt;</span>
+        <span className="aw-composer-prompt" aria-hidden="true">
+          &gt;
+        </span>
         <textarea
           ref={textareaRef}
           className="aw-composer-input"

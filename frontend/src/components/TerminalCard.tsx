@@ -1,8 +1,16 @@
 import { useState } from 'react';
 import type { TerminalEntry, UnifiedTerminal } from '../types';
 import {
-  addTask, completeTask, launchCli, updateContext, updateSessionContext, updateSessionName,
-  suggestTask, acceptSuggestion, dismissSuggestion, generateSessionSummary
+  addTask,
+  completeTask,
+  launchCli,
+  updateContext,
+  updateSessionContext,
+  updateSessionName,
+  suggestTask,
+  acceptSuggestion,
+  dismissSuggestion,
+  generateSessionSummary,
 } from '../api/client';
 import { formatTokens, formatTime, cleanModel, isClosed } from '../lib/format';
 import { StatusBadge } from './StatusBadge';
@@ -20,7 +28,13 @@ export function TerminalCard({ tty, t, onToast }: TerminalCardProps) {
   const next = t.next_task;
   const queue = t.queue || [];
   const history = t.history || [];
-  const tok = t.tokens || { tokens_input: 0, tokens_output: 0, cost: 0, model: '', session_title: '' };
+  const tok = t.tokens || {
+    tokens_input: 0,
+    tokens_output: 0,
+    cost: 0,
+    model: '',
+    session_title: '',
+  };
   const tokIn = tok.tokens_input || 0;
   const tokOut = tok.tokens_output || 0;
   const model = tok.model ? cleanModel(tok.model) : '';
@@ -144,7 +158,9 @@ export function TerminalCard({ tty, t, onToast }: TerminalCardProps) {
   };
 
   return (
-    <div className={`terminal-card ${closed ? 'closed' : ''} ${t.pending_cli ? 'cli-pending' : ''}`}>
+    <div
+      className={`terminal-card ${closed ? 'closed' : ''} ${t.pending_cli ? 'cli-pending' : ''}`}
+    >
       <div className="card-header">
         <div className="card-title-block">
           <span
@@ -155,9 +171,15 @@ export function TerminalCard({ tty, t, onToast }: TerminalCardProps) {
               onToast(`Copied ${tty}`);
             }}
           >
-            {(t as UnifiedTerminal).session_id ? `${(t as UnifiedTerminal).session_id} · ${tty}` : tty}
+            {(t as UnifiedTerminal).session_id
+              ? `${(t as UnifiedTerminal).session_id} · ${tty}`
+              : tty}
           </span>
-          {t.cwd && <span className="card-cwd" title={t.cwd}>{t.cwd}</span>}
+          {t.cwd && (
+            <span className="card-cwd" title={t.cwd}>
+              {t.cwd}
+            </span>
+          )}
         </div>
         <div className="card-meta">
           {t.agent && <span className="agent-badge">{t.agent}</span>}
@@ -170,7 +192,8 @@ export function TerminalCard({ tty, t, onToast }: TerminalCardProps) {
           <div className="task-section cli-launch">
             <div className="task-label">Launch CLI in this terminal</div>
             <div className="cli-hint">
-              Type an AI CLI name — <b>opencode</b>, <b>claude</b>, <b>codex</b>, <b>gemini</b> — it opens here.
+              Type an AI CLI name — <b>opencode</b>, <b>claude</b>, <b>codex</b>, <b>gemini</b> — it
+              opens here.
             </div>
             <TaskInput
               placeholder="Type CLI name (opencode, claude, codex, gemini...) and press Enter"
@@ -180,7 +203,9 @@ export function TerminalCard({ tty, t, onToast }: TerminalCardProps) {
           </div>
         )}
         <div className="session-row">
-          <span className="session-tag">Session: {(t as UnifiedTerminal).session_id || t.session_name || '—'}</span>
+          <span className="session-tag">
+            Session: {(t as UnifiedTerminal).session_id || t.session_name || '—'}
+          </span>
           <span className="session-tag">Window: {t.window_name || '—'}</span>
           {t.pane_title && <span className="session-tag">Pane: {t.pane_title}</span>}
           <input
@@ -210,24 +235,45 @@ export function TerminalCard({ tty, t, onToast }: TerminalCardProps) {
               : 'No tokens yet'}
           </span>
           {model && <span className="token-model">{model}</span>}
-          {t.model && t.model !== tok.model && <span className="token-model" style={{ background: 'rgba(139,92,246,0.15)', color: '#a78bfa' }} title="Model assigned by orchestrator/task center">🎯 {cleanModel(t.model)}</span>}
+          {t.model && t.model !== tok.model && (
+            <span
+              className="token-model"
+              style={{ background: 'rgba(139,92,246,0.15)', color: '#a78bfa' }}
+              title="Model assigned by orchestrator/task center"
+            >
+              🎯 {cleanModel(t.model)}
+            </span>
+          )}
         </div>
 
         <div className="task-section">
           <div className="task-label">
             Session Context
-            <button className="mini-btn" onClick={handleGenSummary} disabled={suggesting} title="Generate a one-line summary of what was done in this session">⚡</button>
+            <button
+              className="mini-btn"
+              onClick={handleGenSummary}
+              disabled={suggesting}
+              title="Generate a one-line summary of what was done in this session"
+            >
+              ⚡
+            </button>
           </div>
           <div className="task session-context">
             {suggesting ? (
-              <div className="task suggestion"><span className="sugg-spinner">⟳</span> Summarizing session…</div>
+              <div className="task suggestion">
+                <span className="sugg-spinner">⟳</span> Summarizing session…
+              </div>
             ) : t.session_summary ? (
-              <div className="session-summary" title={t.session_summary}>💼 {t.session_summary}</div>
+              <div className="session-summary" title={t.session_summary}>
+                💼 {t.session_summary}
+              </div>
             ) : null}
             {t.session_context ? (
               <div className="context">📌 {t.session_context}</div>
             ) : (
-              <div className="empty">No session context — add context that persists across tasks</div>
+              <div className="empty">
+                No session context — add context that persists across tasks
+              </div>
             )}
             <TaskInput
               className="sctx-input"
@@ -242,18 +288,40 @@ export function TerminalCard({ tty, t, onToast }: TerminalCardProps) {
           <div className="task-label">
             Suggested Next Task
             {!t.suggested_task && !suggesting && (
-              <button className="mini-btn" onClick={handleSuggest} title="Generate a next-task suggestion from session context">⚡</button>
+              <button
+                className="mini-btn"
+                onClick={handleSuggest}
+                title="Generate a next-task suggestion from session context"
+              >
+                ⚡
+              </button>
             )}
           </div>
           {suggesting ? (
-            <div className="task suggestion"><span className="sugg-spinner">⟳</span> Generating from context…</div>
+            <div className="task suggestion">
+              <span className="sugg-spinner">⟳</span> Generating from context…
+            </div>
           ) : t.suggested_task ? (
             <div className="task suggestion">
               <div className="context">💡 {t.suggested_task}</div>
               <div className="sugg-actions">
-                <button className="mini-btn accept" onClick={handleAcceptSuggestion} disabled={suggesting}>Accept</button>
-                <button className="mini-btn" onClick={handleSuggest} disabled={suggesting}>Regenerate</button>
-                <button className="mini-btn" onClick={handleDismissSuggestion} disabled={suggesting}>Dismiss</button>
+                <button
+                  className="mini-btn accept"
+                  onClick={handleAcceptSuggestion}
+                  disabled={suggesting}
+                >
+                  Accept
+                </button>
+                <button className="mini-btn" onClick={handleSuggest} disabled={suggesting}>
+                  Regenerate
+                </button>
+                <button
+                  className="mini-btn"
+                  onClick={handleDismissSuggestion}
+                  disabled={suggesting}
+                >
+                  Dismiss
+                </button>
               </div>
             </div>
           ) : (
@@ -270,9 +338,14 @@ export function TerminalCard({ tty, t, onToast }: TerminalCardProps) {
           {cur ? (
             <>
               <div className="task">
-                <StatusBadge status={cur.status} />{cur.description}
+                <StatusBadge status={cur.status} />
+                {cur.description}
                 {cur.context && <div className="context">📌 {cur.context}</div>}
-                {cur.output && <div className="output" title="Live terminal output">{cur.output}</div>}
+                {cur.output && (
+                  <div className="output" title="Live terminal output">
+                    {cur.output}
+                  </div>
+                )}
                 {cur.summary && <div className="summary">✓ {cur.summary}</div>}
               </div>
               <TaskInput
@@ -292,7 +365,9 @@ export function TerminalCard({ tty, t, onToast }: TerminalCardProps) {
             <div className="task-label">
               Live Output <span className="live-dot live">●</span>
             </div>
-            <pre className="live-output" title="Real-time terminal output (updates every 1s)">{t.live_output}</pre>
+            <pre className="live-output" title="Real-time terminal output (updates every 1s)">
+              {t.live_output}
+            </pre>
           </div>
         )}
 
@@ -300,7 +375,8 @@ export function TerminalCard({ tty, t, onToast }: TerminalCardProps) {
           <div className="task-label">Next Task</div>
           {next ? (
             <div className="task">
-              <StatusBadge status={next.status} />{next.description}
+              <StatusBadge status={next.status} />
+              {next.description}
               {next.context && <div className="context">📌 {next.context}</div>}
             </div>
           ) : (
@@ -313,13 +389,18 @@ export function TerminalCard({ tty, t, onToast }: TerminalCardProps) {
             <div className="task-label">Queue ({queue.length})</div>
             {queue.map((q) => (
               <div className="task" key={q.id}>
-                <StatusBadge status={q.status} />{q.description}
+                <StatusBadge status={q.status} />
+                {q.description}
               </div>
             ))}
           </div>
         )}
 
-        <TaskInput placeholder="Assign new task (Enter to send)..." buttonLabel="Add" onEnter={handleAddTask} />
+        <TaskInput
+          placeholder="Assign new task (Enter to send)..."
+          buttonLabel="Add"
+          onEnter={handleAddTask}
+        />
 
         {cur && (
           <button className="btn done-btn small done-btn-full" onClick={handleComplete}>

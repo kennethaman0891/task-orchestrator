@@ -22,7 +22,21 @@ export function RemoteControlPanel({ onToast, onClose }: Props) {
   const refresh = useCallback(() => {
     fetchRemoteStatus()
       .then(setStatus)
-      .catch(() => setStatus((s) => s || { enabled: false, openwa_connected: false, whatsapp_session: '', paired: false, qr_available: false, last_command: '', last_activity: 0, last_error: '' }));
+      .catch(() =>
+        setStatus(
+          (s) =>
+            s || {
+              enabled: false,
+              openwa_connected: false,
+              whatsapp_session: '',
+              paired: false,
+              qr_available: false,
+              last_command: '',
+              last_activity: 0,
+              last_error: '',
+            },
+        ),
+      );
   }, []);
 
   useEffect(() => {
@@ -50,7 +64,12 @@ export function RemoteControlPanel({ onToast, onClose }: Props) {
       const r = await remoteConnect();
       setQr(r.qr || null);
       if (r.qr) {
-        onToast(r.webhook ? 'WhatsApp session started — scan the QR with your phone' : 'Session started, but webhook registration failed', !r.webhook);
+        onToast(
+          r.webhook
+            ? 'WhatsApp session started — scan the QR with your phone'
+            : 'Session started, but webhook registration failed',
+          !r.webhook,
+        );
       } else {
         onToast(r.error || 'No QR available yet — start the OpenWA session first', true);
       }
@@ -72,7 +91,9 @@ export function RemoteControlPanel({ onToast, onClose }: Props) {
     <div className="remote-panel">
       <div className="remote-panel-head">
         <span className="remote-panel-title">🛰️ Remote Control</span>
-        <button className="remote-panel-close" onClick={onClose} title="Close">✕</button>
+        <button className="remote-panel-close" onClick={onClose} title="Close">
+          ✕
+        </button>
       </div>
 
       <div className="remote-panel-body">
@@ -91,12 +112,17 @@ export function RemoteControlPanel({ onToast, onClose }: Props) {
         {status?.whatsapp_session && (
           <div className="remote-row">
             <span className="remote-label">WhatsApp session</span>
-            <span className="remote-val">{status.whatsapp_session} {status.paired ? '· paired' : status.qr_available ? '· waiting for QR' : ''}</span>
+            <span className="remote-val">
+              {status.whatsapp_session}{' '}
+              {status.paired ? '· paired' : status.qr_available ? '· waiting for QR' : ''}
+            </span>
           </div>
         )}
         <div className="remote-row">
           <span className="remote-label">Authorized senders</span>
-          <span className="remote-val">{(cfg?.allowed_phone_numbers?.length || 0) + (cfg?.allowed_chat_ids?.length || 0)}</span>
+          <span className="remote-val">
+            {(cfg?.allowed_phone_numbers?.length || 0) + (cfg?.allowed_chat_ids?.length || 0)}
+          </span>
         </div>
 
         {notif && (
@@ -109,7 +135,9 @@ export function RemoteControlPanel({ onToast, onClose }: Props) {
                 notif.agent_waiting && '✓ Agent waiting',
                 notif.terminal_crash && '✓ Terminal crash',
                 notif.system_error && '✓ System error',
-              ].filter(Boolean).join(' · ') || '—'}
+              ]
+                .filter(Boolean)
+                .join(' · ') || '—'}
             </span>
           </div>
         )}
@@ -121,7 +149,11 @@ export function RemoteControlPanel({ onToast, onClose }: Props) {
         <div className="remote-row">
           <span className="remote-label">Last activity</span>
           <span className="remote-val">
-            {lastActivity === null ? '—' : lastActivity < 60 ? `${lastActivity}s ago` : `${Math.round(lastActivity / 60)}m ago`}
+            {lastActivity === null
+              ? '—'
+              : lastActivity < 60
+                ? `${lastActivity}s ago`
+                : `${Math.round(lastActivity / 60)}m ago`}
           </span>
         </div>
         {status?.last_error && (
@@ -137,10 +169,23 @@ export function RemoteControlPanel({ onToast, onClose }: Props) {
           <button className="btn small" onClick={test} disabled={busy || !status?.enabled}>
             {busy ? '…' : 'Test Connection'}
           </button>
-          <button className="btn small primary" onClick={showQr} disabled={busy || !status?.enabled} title="Start the WhatsApp session and show the pairing QR">
+          <button
+            className="btn small primary"
+            onClick={showQr}
+            disabled={busy || !status?.enabled}
+            title="Start the WhatsApp session and show the pairing QR"
+          >
             {status?.paired ? 'Reconnect WhatsApp' : 'Connect WhatsApp'}
           </button>
-          <button className="btn small" onClick={() => { remoteRefresh().then(setStatus).catch(() => {}); }} disabled={busy}>
+          <button
+            className="btn small"
+            onClick={() => {
+              remoteRefresh()
+                .then(setStatus)
+                .catch(() => {});
+            }}
+            disabled={busy}
+          >
             Refresh
           </button>
         </div>

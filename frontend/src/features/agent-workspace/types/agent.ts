@@ -6,20 +6,20 @@
  * This decoupling lets us swap agent engines later.
  */
 export type AgentEventType =
-  | 'message'       // User or agent text
-  | 'thinking'      // Agent reasoning/thinking tokens
-  | 'tool_call'     // Agent calling a tool (bash, read, write, etc.)
-  | 'tool_result'   // Result of a tool call
-  | 'file_read'     // File being read
-  | 'file_write'    // File being written
-  | 'diff'          // Diff preview
-  | 'permission'    // Permission request
-  | 'todo_update'   // Todo/progress list update
-  | 'error'         // Error state
-  | 'handoff'       // Agent-to-agent handoff
-  | 'completed'     // Session completed
-  | 'started'       // Session started
-  | 'streaming';    // Streaming token (intermediate)
+  | 'message' // User or agent text
+  | 'thinking' // Agent reasoning/thinking tokens
+  | 'tool_call' // Agent calling a tool (bash, read, write, etc.)
+  | 'tool_result' // Result of a tool call
+  | 'file_read' // File being read
+  | 'file_write' // File being written
+  | 'diff' // Diff preview
+  | 'permission' // Permission request
+  | 'todo_update' // Todo/progress list update
+  | 'error' // Error state
+  | 'handoff' // Agent-to-agent handoff
+  | 'completed' // Session completed
+  | 'started' // Session started
+  | 'streaming'; // Streaming token (intermediate)
 
 export interface AgentEvent {
   id: string;

@@ -27,10 +27,16 @@ function sanitizePath(path: string): string {
 const FETCH_TIMEOUT_MS = 10000;
 
 /** Fetch wrapper with automatic timeout via AbortController. */
-function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = FETCH_TIMEOUT_MS): Promise<Response> {
+function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs = FETCH_TIMEOUT_MS,
+): Promise<Response> {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
-  const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
+  const signal = init.signal
+    ? AbortSignal.any([init.signal, controller.signal])
+    : controller.signal;
   return fetch(input, { ...init, signal }).finally(() => clearTimeout(id));
 }
 
@@ -44,7 +50,7 @@ export interface FileEntry {
 export interface GitStatus {
   in_repo: boolean;
   branch: string | null;
-  files: Array<{ path: string; status: string }>;
+  files: Array<{ path: string; status: string; staged?: boolean }>;
 }
 
 export function getGitStatus(workspacePath = ''): Promise<GitStatus> {
@@ -58,24 +64,46 @@ export interface GitDiffResponse {
   error?: string;
 }
 
-export function getGitDiff(filepath: string): Promise<GitDiffResponse> {
-  return fetchWithTimeout(api(`/api/git/diff?path=${encodeURIComponent(sanitizePath(filepath))}`)).then((res) => handle<GitDiffResponse>(res));
+export function getGitDiff(filepath: string, workspace = ''): Promise<GitDiffResponse> {
+  const q = workspace
+    ? `path=${encodeURIComponent(sanitizePath(filepath))}&workspace=${encodeURIComponent(workspace)}`
+    : `path=${encodeURIComponent(sanitizePath(filepath))}`;
+  return fetchWithTimeout(api(`/api/git/diff?${q}`)).then((res) => handle<GitDiffResponse>(res));
 }
 
-export function stageFiles(paths: string): Promise<{ ok: boolean }> {
+/** Stage one or more files (comma-separated) in the OPEN WORKSPACE repo.
+ *  Empty `paths` = stage all.  The workspace root must accompany every call so
+ *  git never operates on $HOME's repo instead of the project the user opened. */
+export function stageFiles(paths: string, workspace = ''): Promise<{ ok: boolean }> {
   return fetchWithTimeout(api('/api/git/stage'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ paths }),
+    body: JSON.stringify({ paths, workspace }),
   }).then((res) => handle<{ ok: boolean }>(res));
 }
 
-export function unstageFiles(paths: string): Promise<{ ok: boolean }> {
+export function unstageFiles(paths: string, workspace = ''): Promise<{ ok: boolean }> {
   return fetchWithTimeout(api('/api/git/unstage'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ paths }),
+    body: JSON.stringify({ paths, workspace }),
   }).then((res) => handle<{ ok: boolean }>(res));
+}
+
+export interface GitCommitResult {
+  ok: boolean;
+  message?: string;
+  error?: string;
+  detail?: string;
+}
+
+/** Commit staged changes in the OPEN WORKSPACE repo. */
+export function commitGit(message: string, workspace = ''): Promise<GitCommitResult> {
+  return fetchWithTimeout(api('/api/git/commit'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message, workspace }),
+  }).then((res) => handle<GitCommitResult>(res));
 }
 
 export interface SearchResult {
@@ -86,8 +114,12 @@ export interface SearchResult {
 }
 
 export function searchFiles(query: string, searchPath = ''): Promise<{ results: SearchResult[] }> {
-  const q = searchPath ? `?query=${encodeURIComponent(query)}&path=${encodeURIComponent(searchPath)}&max_results=100` : `?query=${encodeURIComponent(query)}&max_results=100`;
-  return fetchWithTimeout(api(`/api/search${q}`)).then((res) => handle<{ results: SearchResult[] }>(res));
+  const q = searchPath
+    ? `?query=${encodeURIComponent(query)}&path=${encodeURIComponent(searchPath)}&max_results=100`
+    : `?query=${encodeURIComponent(query)}&max_results=100`;
+  return fetchWithTimeout(api(`/api/search${q}`)).then((res) =>
+    handle<{ results: SearchResult[] }>(res),
+  );
 }
 
 export interface FileList {
@@ -133,14 +165,17 @@ export function getTerminals(): Promise<TerminalsResponse> {
  *
  *  Returns true when opencode runs with a pid different from `oldPid` (or any
  *  pid when `oldPid` is 0 = nothing was running before). */
-export async function waitForOpencodeBoot(tty: string, oldPid: number, timeoutMs = 30000): Promise<boolean> {
+export async function waitForOpencodeBoot(
+  tty: string,
+  oldPid: number,
+  timeoutMs = 30000,
+): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
       const d = await getTerminals();
       const t = d.terminals[tty] as
-        | (TerminalEntry & { opencode_running?: boolean; opencode_pid?: number })
-        | undefined;
+        (TerminalEntry & { opencode_running?: boolean; opencode_pid?: number }) | undefined;
       if (t?.opencode_running) {
         const pid = t.opencode_pid || 0;
         if (oldPid === 0 || (pid !== 0 && pid !== oldPid)) return true;
@@ -157,41 +192,57 @@ export function openTerminal(cwd = ''): Promise<{ ok: boolean; tty: string }> {
   return fetchWithTimeout(api('/api/terminal/open'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ cwd })
+    body: JSON.stringify({ cwd }),
   }).then((res) => handle<{ ok: boolean; tty: string }>(res));
 }
 
-export function createTermPane(): Promise<{ ok: boolean; pane_id: string; session_name: string; window_id: string | null }> {
+export function createTermPane(): Promise<{
+  ok: boolean;
+  pane_id: string;
+  session_name: string;
+  window_id: string | null;
+}> {
   return fetch(api('/api/term-panes'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({})
-  }).then((res) => handle<{ ok: boolean; pane_id: string; session_name: string; window_id: string | null }>(res));
+    body: JSON.stringify({}),
+  }).then((res) =>
+    handle<{ ok: boolean; pane_id: string; session_name: string; window_id: string | null }>(res),
+  );
 }
 
 export function deleteTermPane(paneId: string): Promise<{ ok: boolean }> {
   return fetch(api(`/api/term-panes/${paneId}`), {
-    method: 'DELETE'
+    method: 'DELETE',
   }).then((res) => handle<{ ok: boolean }>(res));
 }
 
-export function attachTermPane(tty: string): Promise<{ ok: boolean; pane_id: string; session_name: string }> {
+export function attachTermPane(
+  tty: string,
+): Promise<{ ok: boolean; pane_id: string; session_name: string }> {
   return fetch(api('/api/term-panes/attach'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ tty })
+    body: JSON.stringify({ tty }),
   }).then((res) => handle<{ ok: boolean; pane_id: string; session_name: string }>(res));
 }
 
-export function launchCli(tty: string, command: string): Promise<{ ok: boolean; tty: string; command: string }> {
+export function launchCli(
+  tty: string,
+  command: string,
+): Promise<{ ok: boolean; tty: string; command: string }> {
   return fetch(api(`/api/terminals/${tty}/launch`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ command })
+    body: JSON.stringify({ command }),
   }).then((res) => handle<{ ok: boolean; tty: string; command: string }>(res));
 }
 
-export function addTask(tty: string, description: string, model = ''): Promise<{ ok: boolean; task: Task }> {
+export function addTask(
+  tty: string,
+  description: string,
+  model = '',
+): Promise<{ ok: boolean; task: Task }> {
   return fetch(api(`/api/terminals/${tty}/tasks`), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -199,26 +250,32 @@ export function addTask(tty: string, description: string, model = ''): Promise<{
       description,
       status: 'pending',
       ...(model ? { model } : {}),
-    })
+    }),
   }).then((res) => handle<{ ok: boolean; task: Task }>(res));
 }
 
 export function completeTask(tty: string, taskId: string, summary = ''): Promise<{ ok: boolean }> {
-  return fetch(api(`/api/terminals/${tty}/tasks/${taskId}/complete?summary=${encodeURIComponent(summary)}`), {
-    method: 'POST'
-  }).then((res) => handle<{ ok: boolean }>(res));
+  return fetch(
+    api(`/api/terminals/${tty}/tasks/${taskId}/complete?summary=${encodeURIComponent(summary)}`),
+    {
+      method: 'POST',
+    },
+  ).then((res) => handle<{ ok: boolean }>(res));
 }
 
 export function updateContext(tty: string, context: string): Promise<{ ok: boolean }> {
   return fetch(api(`/api/terminals/${tty}/context?context=${encodeURIComponent(context)}`), {
-    method: 'PATCH'
+    method: 'PATCH',
   }).then((res) => handle<{ ok: boolean }>(res));
 }
 
 export function updateSessionContext(tty: string, context: string): Promise<{ ok: boolean }> {
-  return fetch(api(`/api/terminals/${tty}/session-context?context=${encodeURIComponent(context)}`), {
-    method: 'PATCH'
-  }).then((res) => handle<{ ok: boolean }>(res));
+  return fetch(
+    api(`/api/terminals/${tty}/session-context?context=${encodeURIComponent(context)}`),
+    {
+      method: 'PATCH',
+    },
+  ).then((res) => handle<{ ok: boolean }>(res));
 }
 
 // --- Remote / mobile sync --------------------------------------------------
@@ -236,8 +293,10 @@ export function pushSessions(sessions: RemoteSessionLink[]): Promise<{ ok: boole
   return fetch(api('/api/sessions'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(sessions)
-  }).then((res) => handle<{ ok: boolean }>(res)).catch(() => ({ ok: false }));
+    body: JSON.stringify(sessions),
+  })
+    .then((res) => handle<{ ok: boolean }>(res))
+    .catch(() => ({ ok: false }));
 }
 
 export async function fetchRemoteSessions(): Promise<RemoteSessionLink[]> {
@@ -250,8 +309,10 @@ export function pushWorkspaces(workspaces: unknown[]): Promise<{ ok: boolean }> 
   return fetch(api('/api/workspaces'), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(workspaces)
-  }).then((res) => handle<{ ok: boolean }>(res)).catch(() => ({ ok: false }));
+    body: JSON.stringify(workspaces),
+  })
+    .then((res) => handle<{ ok: boolean }>(res))
+    .catch(() => ({ ok: false }));
 }
 
 export async function fetchRemoteWorkspaces(): Promise<unknown[]> {
@@ -285,8 +346,10 @@ export async function fetchModels(): Promise<ModelsResponse> {
 
 export function setTerminalModel(tty: string, model: string): Promise<{ ok: boolean }> {
   return fetch(api(`/api/terminals/${tty}/model?model=${encodeURIComponent(model)}`), {
-    method: 'PATCH'
-  }).then((res) => handle<{ ok: boolean }>(res)).catch(() => ({ ok: false }));
+    method: 'PATCH',
+  })
+    .then((res) => handle<{ ok: boolean }>(res))
+    .catch(() => ({ ok: false }));
 }
 
 /** Persist the model the agent was ACTUALLY (re)launched with — the watcher
@@ -297,7 +360,9 @@ export function setTerminalAppliedModel(tty: string, model: string): Promise<{ o
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ model }),
-  }).then((res) => handle<{ ok: boolean }>(res)).catch(() => ({ ok: false }));
+  })
+    .then((res) => handle<{ ok: boolean }>(res))
+    .catch(() => ({ ok: false }));
 }
 
 /** Clear ALL task state on the sidecar — the desktop app calls this once on
@@ -306,7 +371,9 @@ export function setTerminalAppliedModel(tty: string, model: string): Promise<{ o
 export function resetTerminalTasks(): Promise<{ ok: boolean }> {
   return fetch(api('/api/terminals/reset-tasks'), {
     method: 'POST',
-  }).then((res) => handle<{ ok: boolean }>(res)).catch(() => ({ ok: false }));
+  })
+    .then((res) => handle<{ ok: boolean }>(res))
+    .catch(() => ({ ok: false }));
 }
 
 // --- Model limits + emergency to-do → fitted prompt -------------------------
@@ -364,7 +431,7 @@ export interface TodoCompileResponse {
 export function compileTodo(
   todoText: string,
   model: string,
-  context: TodoContext
+  context: TodoContext,
 ): Promise<TodoCompileResponse> {
   return fetch(api('/api/todo/compile'), {
     method: 'POST',
@@ -391,11 +458,21 @@ export function runOrchestrator(
   return fetch(api('/api/orchestrator/run'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ task, workspace_id: workspaceId, workspace_name: workspaceName, terminals, model, memory_context: memoryContext, agent_enabled: agentEnabled }),
+    body: JSON.stringify({
+      task,
+      workspace_id: workspaceId,
+      workspace_name: workspaceName,
+      terminals,
+      model,
+      memory_context: memoryContext,
+      agent_enabled: agentEnabled,
+    }),
   }).then((res) => handle<{ ok: boolean; run: import('../types').OrchestratorRun }>(res));
 }
 
-export function getOrchestratorRuns(workspaceId = ''): Promise<{ runs: import('../types').OrchestratorRun[] }> {
+export function getOrchestratorRuns(
+  workspaceId = '',
+): Promise<{ runs: import('../types').OrchestratorRun[] }> {
   const q = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : '';
   return fetch(api(`/api/orchestrator/runs${q}`)).then((res) =>
     handle<{ runs: import('../types').OrchestratorRun[] }>(res),
@@ -445,16 +522,26 @@ export function fetchRemoteStatus(): Promise<RemoteStatus> {
   return fetch(api('/api/remote/status')).then((res) => handle<RemoteStatus>(res));
 }
 
-export function remoteTestConnection(): Promise<{ ok: boolean; message: string; whatsapp?: unknown }> {
-  return fetch(api('/api/remote/test'), { method: 'POST' }).then((res) => handle<{ ok: boolean; message: string; whatsapp?: unknown }>(res));
+export function remoteTestConnection(): Promise<{
+  ok: boolean;
+  message: string;
+  whatsapp?: unknown;
+}> {
+  return fetch(api('/api/remote/test'), { method: 'POST' }).then((res) =>
+    handle<{ ok: boolean; message: string; whatsapp?: unknown }>(res),
+  );
 }
 
 export function remoteRefresh(): Promise<RemoteStatus> {
-  return fetch(api('/api/remote/refresh'), { method: 'POST' }).then((res) => handle<RemoteStatus>(res));
+  return fetch(api('/api/remote/refresh'), { method: 'POST' }).then((res) =>
+    handle<RemoteStatus>(res),
+  );
 }
 
 export function remoteGetQR(): Promise<{ ok: boolean; qr: string | null }> {
-  return fetch(api('/api/remote/qr')).then((res) => handle<{ ok: boolean; qr: string | null }>(res));
+  return fetch(api('/api/remote/qr')).then((res) =>
+    handle<{ ok: boolean; qr: string | null }>(res),
+  );
 }
 
 export interface RemoteConnectResult {
@@ -469,12 +556,14 @@ export interface RemoteConnectResult {
 /** One-shot pairing: ensure the session exists, start QR login, register the
  *  webhook, and return the QR data-URL. */
 export function remoteConnect(): Promise<RemoteConnectResult> {
-  return fetch(api('/api/remote/connect'), { method: 'POST' }).then((res) => handle<RemoteConnectResult>(res));
+  return fetch(api('/api/remote/connect'), { method: 'POST' }).then((res) =>
+    handle<RemoteConnectResult>(res),
+  );
 }
 
 export function generateSessionSummary(tty: string): Promise<{ ok: boolean; summary: string }> {
   return fetch(api(`/api/terminals/${tty}/session-summary/generate`), {
-    method: 'POST'
+    method: 'POST',
   }).then((res) => handle<{ ok: boolean; summary: string }>(res));
 }
 
@@ -482,61 +571,72 @@ export function updateSessionSummary(tty: string, summary: string): Promise<{ ok
   return fetch(api(`/api/terminals/${tty}/session-summary`), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ summary })
+    body: JSON.stringify({ summary }),
   }).then((res) => handle<{ ok: boolean }>(res));
 }
 
 export function updateSessionName(tty: string, sessionName: string): Promise<{ ok: boolean }> {
-  return fetch(api(`/api/terminals/${tty}/session-name?session_name=${encodeURIComponent(sessionName)}`), {
-    method: 'PATCH'
-  }).then((res) => handle<{ ok: boolean }>(res));
+  return fetch(
+    api(`/api/terminals/${tty}/session-name?session_name=${encodeURIComponent(sessionName)}`),
+    {
+      method: 'PATCH',
+    },
+  ).then((res) => handle<{ ok: boolean }>(res));
 }
 
 export function getTokenUsage(): Promise<TokenUsage> {
   return fetch(api('/api/token-usage')).then((res) => handle<TokenUsage>(res));
 }
 
-export function updateTokenLimit(key: string, limit: number | null, label?: string): Promise<TokenUsage> {
+export function updateTokenLimit(
+  key: string,
+  limit: number | null,
+  label?: string,
+): Promise<TokenUsage> {
   const body: Record<string, unknown> = { key, limit };
   if (label !== undefined) body.label = label;
   return fetch(api('/api/token-usage/limits'), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
   }).then((res) => handle<TokenUsage>(res));
 }
 
 export function suggestTask(tty: string): Promise<{ ok: boolean; suggestion: string }> {
   return fetch(api(`/api/terminals/${tty}/suggest-task`), { method: 'POST' }).then((res) =>
-    handle<{ ok: boolean; suggestion: string }>(res)
+    handle<{ ok: boolean; suggestion: string }>(res),
   );
 }
 
 export function acceptSuggestion(tty: string): Promise<{ ok: boolean; task: Task }> {
   return fetch(api(`/api/terminals/${tty}/suggest-task/accept`), { method: 'POST' }).then((res) =>
-    handle<{ ok: boolean; task: Task }>(res)
+    handle<{ ok: boolean; task: Task }>(res),
   );
 }
 
 export function dismissSuggestion(tty: string): Promise<{ ok: boolean }> {
   return fetch(api(`/api/terminals/${tty}/suggest-task/dismiss`), { method: 'POST' }).then((res) =>
-    handle<{ ok: boolean }>(res)
+    handle<{ ok: boolean }>(res),
   );
 }
 
 export function listFiles(path = ''): Promise<FileList> {
-  return fetchWithTimeout(api(`/api/files?path=${encodeURIComponent(sanitizePath(path))}`)).then((res) => handle<FileList>(res));
+  return fetchWithTimeout(api(`/api/files?path=${encodeURIComponent(sanitizePath(path))}`)).then(
+    (res) => handle<FileList>(res),
+  );
 }
 
 export function getFile(path: string): Promise<FileContent> {
-  return fetchWithTimeout(api(`/api/file?path=${encodeURIComponent(sanitizePath(path))}`)).then((res) => handle<FileContent>(res));
+  return fetchWithTimeout(api(`/api/file?path=${encodeURIComponent(sanitizePath(path))}`)).then(
+    (res) => handle<FileContent>(res),
+  );
 }
 
 export function putFile(path: string, content: string): Promise<{ ok: boolean }> {
   return fetchWithTimeout(api('/api/file'), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path, content })
+    body: JSON.stringify({ path, content }),
   }).then((res) => handle<{ ok: boolean }>(res));
 }
 
@@ -544,10 +644,14 @@ export function putFile(path: string, content: string): Promise<{ ok: boolean }>
 export function uploadProject(file: File): Promise<{ ok: boolean; path: string; name: string }> {
   const form = new FormData();
   form.append('file', file);
-  return fetchWithTimeout(api('/api/project/upload'), {
-    method: 'POST',
-    body: form,
-  }, 30000).then((res) => handle<{ ok: boolean; path: string; name: string }>(res));
+  return fetchWithTimeout(
+    api('/api/project/upload'),
+    {
+      method: 'POST',
+      body: form,
+    },
+    30000,
+  ).then((res) => handle<{ ok: boolean; path: string; name: string }>(res));
 }
 
 export function sendNotification(category: string, message: string): Promise<{ ok: boolean }> {
@@ -610,7 +714,9 @@ export function fetchAgentConfig(): Promise<AgentConfig> {
   return fetch(api('/api/orchestrator/agent/config')).then((res) => handle<AgentConfig>(res));
 }
 
-export function updateAgentConfig(config: Partial<AgentConfig>): Promise<{ ok: boolean; config: AgentConfig }> {
+export function updateAgentConfig(
+  config: Partial<AgentConfig>,
+): Promise<{ ok: boolean; config: AgentConfig }> {
   return fetch(api('/api/orchestrator/agent/config'), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -622,24 +728,32 @@ export function fetchAgentStatus(): Promise<AgentStatus> {
   return fetch(api('/api/orchestrator/agent/status')).then((res) => handle<AgentStatus>(res));
 }
 
-export function toggleRunAgent(runId: string, enabled: boolean): Promise<{ ok: boolean; agent_enabled: boolean }> {
+export function toggleRunAgent(
+  runId: string,
+  enabled: boolean,
+): Promise<{ ok: boolean; agent_enabled: boolean }> {
   return fetch(api(`/api/orchestrator/run/${runId}/agent?enabled=${enabled}`), {
     method: 'PATCH',
   }).then((res) => handle<{ ok: boolean; agent_enabled: boolean }>(res));
 }
 
-export function getRunActions(runId: string, limit = 50): Promise<{ run_id: string; actions: import('../types').AgentAction[]; total: number }> {
+export function getRunActions(
+  runId: string,
+  limit = 50,
+): Promise<{ run_id: string; actions: import('../types').AgentAction[]; total: number }> {
   return fetch(api(`/api/orchestrator/run/${runId}/actions?limit=${limit}`)).then((res) =>
     handle<{ run_id: string; actions: import('../types').AgentAction[]; total: number }>(res),
   );
 }
 
 export function startAgentLoop(): Promise<{ ok: boolean; running: boolean }> {
-  return fetch(api('/api/orchestrator/agent/start'), { method: 'POST' })
-    .then((res) => handle<{ ok: boolean; running: boolean }>(res));
+  return fetch(api('/api/orchestrator/agent/start'), { method: 'POST' }).then((res) =>
+    handle<{ ok: boolean; running: boolean }>(res),
+  );
 }
 
 export function stopAgentLoop(): Promise<{ ok: boolean; running: boolean }> {
-  return fetch(api('/api/orchestrator/agent/stop'), { method: 'POST' })
-    .then((res) => handle<{ ok: boolean; running: boolean }>(res));
+  return fetch(api('/api/orchestrator/agent/stop'), { method: 'POST' }).then((res) =>
+    handle<{ ok: boolean; running: boolean }>(res),
+  );
 }

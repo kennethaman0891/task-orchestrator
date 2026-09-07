@@ -1,5 +1,11 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
-import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightSpecialChars } from '@codemirror/view';
+import {
+  EditorView,
+  keymap,
+  lineNumbers,
+  highlightActiveLine,
+  highlightSpecialChars,
+} from '@codemirror/view';
 import { EditorState } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { javascript } from '@codemirror/lang-javascript';
@@ -57,16 +63,43 @@ function jumpToLine(view: EditorView, line: number) {
 export function fileIcon(name: string): string {
   const ext = name.split('.').pop()?.toLowerCase() || '';
   const map: Record<string, string> = {
-    ts: '💻', tsx: '💻', js: '💻', jsx: '💻', mjs: '💻', cjs: '💻',
-    py: '✦', pyi: '✦',
-    html: '📄', htm: '📄', vue: '📄', svelte: '📄',
-    css: '🎨', scss: '🎨', less: '🎨',
-    json: '📋', jsonc: '📋',
-    rs: '🦀', go: '🔷', rb: '💎', sh: '⚙️', bash: '⚙️',
-    yaml: '⚙️', yml: '⚙️', toml: '⚙️', cfg: '⚙️', ini: '⚙️', env: '⚙️',
-    md: '📝', mdx: '📝',
-    svg: '🖼', png: '🖼', jpg: '🖼', jpeg: '🖼', gif: '🖼',
-    sql: '🗃', sqlite: '🗃',
+    ts: '💻',
+    tsx: '💻',
+    js: '💻',
+    jsx: '💻',
+    mjs: '💻',
+    cjs: '💻',
+    py: '✦',
+    pyi: '✦',
+    html: '📄',
+    htm: '📄',
+    vue: '📄',
+    svelte: '📄',
+    css: '🎨',
+    scss: '🎨',
+    less: '🎨',
+    json: '📋',
+    jsonc: '📋',
+    rs: '🦀',
+    go: '🔷',
+    rb: '💎',
+    sh: '⚙️',
+    bash: '⚙️',
+    yaml: '⚙️',
+    yml: '⚙️',
+    toml: '⚙️',
+    cfg: '⚙️',
+    ini: '⚙️',
+    env: '⚙️',
+    md: '📝',
+    mdx: '📝',
+    svg: '🖼',
+    png: '🖼',
+    jpg: '🖼',
+    jpeg: '🖼',
+    gif: '🖼',
+    sql: '🗃',
+    sqlite: '🗃',
     gitignore: '🔒',
   };
   return map[ext] ?? '📄';
@@ -114,7 +147,11 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
 
   // ── Auto-save ──────────────────────────────────────────────────────────
   const [autoSave, setAutoSave] = useState(() => {
-    try { return localStorage.getItem('autoSave') !== 'false'; } catch { return true; }
+    try {
+      return localStorage.getItem('autoSave') !== 'false';
+    } catch {
+      return true;
+    }
   });
   // Live copy of the toggle for the (stale-closure-prone) update listener.
   const autoSaveRef = useRef(autoSave);
@@ -122,14 +159,20 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
   const toggleAutoSave = useCallback(() => {
     setAutoSave((prev) => {
       const next = !prev;
-      try { localStorage.setItem('autoSave', String(next)); } catch {}
+      try {
+        localStorage.setItem('autoSave', String(next));
+      } catch {}
       return next;
     });
   }, []);
 
   // ── Lint indicator (placeholder) ───────────────────────────────────────
   const [lintEnabled, setLintEnabled] = useState(() => {
-    try { return localStorage.getItem('lintEnabled') === 'true'; } catch { return false; }
+    try {
+      return localStorage.getItem('lintEnabled') === 'true';
+    } catch {
+      return false;
+    }
   });
 
   // ── Load editor ────────────────────────────────────────────────────────
@@ -141,68 +184,71 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
     if (creatingRef.current) return; // another view is mid-creation for this host
     creatingRef.current = true;
 
-    getFile(path).then(({ content }) => {
-      if (cancelled) return;
-      const state = EditorState.create({
-        doc: content,
-        extensions: [
-          lineNumbers(),
-          highlightActiveLine(),
-          highlightSpecialChars(),
-          history(),
-          autocompletion(),
-          closeBrackets(),
-          highlightSelectionMatches(),
-          keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
-          detectLang(name),
-          oneDark,
-          EditorView.lineWrapping,
-          // Lint gutter always visible; linter runs only when enabled
-          lintGutter(),
-          ...(lintEnabled ? [simpleLinter] : []),
-          // Minimap — proper implementation with content
-          showMinimap.of({
-            create: () => {
-              const dom = document.createElement('div');
-              dom.className = 'cm-minimap';
-              return { dom };
-            },
-            displayText: 'blocks',
-            showOverlay: 'mouse-over',
-          }),
-          EditorView.updateListener.of((update) => {
-            if (update.selectionSet || update.docChanged) {
-              // Live Ln/Col readout: 1-based line/column of the cursor head.
-              const head = update.state.selection.main.head;
-              const lineObj = update.state.doc.lineAt(head);
-              onCursorRef.current?.(lineObj.number, head - lineObj.from + 1);
-            }
-            if (update.docChanged) {
-              hasChangesRef.current = true;
-              onChange?.(true);
-              if (autoSaveRef.current) {
-                clearTimeout(saveTimerRef.current);
-                saveTimerRef.current = window.setTimeout(() => {
-                  if (hasChangesRef.current && autoSaveRef.current && viewRef.current) {
-                    doSave(viewRef.current, path, name, onToast, () => {
-                      hasChangesRef.current = false;
-                      onChange?.(false);
-                    });
-                  }
-                }, 2000);
+    getFile(path)
+      .then(({ content }) => {
+        if (cancelled) return;
+        const state = EditorState.create({
+          doc: content,
+          extensions: [
+            lineNumbers(),
+            highlightActiveLine(),
+            highlightSpecialChars(),
+            history(),
+            autocompletion(),
+            closeBrackets(),
+            highlightSelectionMatches(),
+            keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+            detectLang(name),
+            oneDark,
+            EditorView.lineWrapping,
+            // Lint gutter always visible; linter runs only when enabled
+            lintGutter(),
+            ...(lintEnabled ? [simpleLinter] : []),
+            // Minimap — proper implementation with content
+            showMinimap.of({
+              create: () => {
+                const dom = document.createElement('div');
+                dom.className = 'cm-minimap';
+                return { dom };
+              },
+              displayText: 'blocks',
+              showOverlay: 'mouse-over',
+            }),
+            EditorView.updateListener.of((update) => {
+              if (update.selectionSet || update.docChanged) {
+                // Live Ln/Col readout: 1-based line/column of the cursor head.
+                const head = update.state.selection.main.head;
+                const lineObj = update.state.doc.lineAt(head);
+                onCursorRef.current?.(lineObj.number, head - lineObj.from + 1);
               }
-            }
-          }),
-        ],
+              if (update.docChanged) {
+                hasChangesRef.current = true;
+                onChange?.(true);
+                if (autoSaveRef.current) {
+                  clearTimeout(saveTimerRef.current);
+                  saveTimerRef.current = window.setTimeout(() => {
+                    if (hasChangesRef.current && autoSaveRef.current && viewRef.current) {
+                      doSave(viewRef.current, path, name, onToast, () => {
+                        hasChangesRef.current = false;
+                        onChange?.(false);
+                      });
+                    }
+                  }, 2000);
+                }
+              }
+            }),
+          ],
+        });
+        const view = new EditorView({ state, parent: host });
+        viewRef.current = view;
+        if (gotoLine) jumpToLine(view, gotoLine);
+      })
+      .catch(() => {
+        if (!cancelled) onToast(`Failed to load ${path}`, true);
+      })
+      .finally(() => {
+        if (!cancelled) creatingRef.current = false;
       });
-      const view = new EditorView({ state, parent: host });
-      viewRef.current = view;
-      if (gotoLine) jumpToLine(view, gotoLine);
-    }).catch(() => {
-      if (!cancelled) onToast(`Failed to load ${path}`, true);
-    }).finally(() => {
-      if (!cancelled) creatingRef.current = false;
-    });
 
     return () => {
       cancelled = true;
@@ -218,7 +264,9 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
           // pending autosave timer). Capture the doc BEFORE destroying.
           const content = view.state.doc.toString();
           hasChangesRef.current = false;
-          void putFile(path, content).then(() => onChange?.(false)).catch(() => {});
+          void putFile(path, content)
+            .then(() => onChange?.(false))
+            .catch(() => {});
         }
       }
       viewRef.current?.destroy();
@@ -319,7 +367,7 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
       hasChangesRef.current = false;
       onChange?.(false);
     });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, name, onToast]);
 
   useEffect(() => {
@@ -345,7 +393,9 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
         <div className="editor-header">
           <div className="editor-actions">
             <span className="editor-image-badge">🖼 Image Preview</span>
-            <button className="mini-btn" onClick={onClose} title="Close">×</button>
+            <button className="mini-btn" onClick={onClose} title="Close">
+              ×
+            </button>
           </div>
         </div>
         <div className="editor-image-preview">
@@ -380,21 +430,27 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
     <div className="editor-panel">
       <div className="editor-header">
         <div className="editor-actions">
-           {/* Lint dot — clickable button for keyboard accessibility */}
-           <button
-             type="button"
-             className={`lint-dot ${lintEnabled ? 'lint-ok' : 'lint-off'}`}
-             title={lintEnabled ? 'Linting enabled — syntax checking active' : 'Linting disabled — click to enable'}
-             aria-pressed={lintEnabled}
-             aria-label={lintEnabled ? 'Linting enabled' : 'Linting disabled'}
-             onClick={() => {
-               const next = !lintEnabled;
-               try { localStorage.setItem('lintEnabled', String(next)); } catch {}
-               setLintEnabled(next);
-             }}
-           >
-             ●
-           </button>
+          {/* Lint dot — clickable button for keyboard accessibility */}
+          <button
+            type="button"
+            className={`lint-dot ${lintEnabled ? 'lint-ok' : 'lint-off'}`}
+            title={
+              lintEnabled
+                ? 'Linting enabled — syntax checking active'
+                : 'Linting disabled — click to enable'
+            }
+            aria-pressed={lintEnabled}
+            aria-label={lintEnabled ? 'Linting enabled' : 'Linting disabled'}
+            onClick={() => {
+              const next = !lintEnabled;
+              try {
+                localStorage.setItem('lintEnabled', String(next));
+              } catch {}
+              setLintEnabled(next);
+            }}
+          >
+            ●
+          </button>
           {/* Auto-save toggle */}
           <button
             className={`mini-btn autosave-btn${autoSave ? ' autosave-on' : ''}`}
@@ -403,8 +459,12 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
           >
             {autoSave ? '⟳ Auto' : '⟳'}
           </button>
-          <button className="mini-btn" onClick={handleSave} title="Save (Ctrl/Cmd+S)">Save</button>
-          <button className="mini-btn" onClick={onClose} title="Close">×</button>
+          <button className="mini-btn" onClick={handleSave} title="Save (Ctrl/Cmd+S)">
+            Save
+          </button>
+          <button className="mini-btn" onClick={onClose} title="Close">
+            ×
+          </button>
         </div>
       </div>
       <div className="editor-host" ref={hostRef} />
