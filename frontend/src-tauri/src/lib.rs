@@ -4,12 +4,15 @@
 //! scheduler and workspace session index. The Python FastAPI server remains a
 //! local sidecar for tasks / token usage / file browser / LLM suggestions.
 
+mod gateway;
 mod ipc;
 mod relay;
 mod sidecar;
 mod terminal;
 mod workspace;
 mod django;
+
+pub use gateway::ipc as gateway_ipc;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -49,6 +52,10 @@ pub struct AppState {
     pub workspaces: workspace::WorkspaceIndex,
     /// The Python sidecar child — only `Some` when WE spawned it.
     pub backend: Mutex<Option<std::process::Child>>,
+    /// Gateway connection client (outbound WSS to the TTO gateway).
+    pub gateway: Arc<gateway::GatewayClient>,
+    /// Device identity (id + keypair + credential). Shared with the worker.
+    pub gateway_identity: Arc<Mutex<gateway::identity::DeviceIdentity>>,
 }
 
 /// Install a non-aborting global panic hook.
@@ -154,6 +161,20 @@ pub fn run() {
             // Sidecar command relay: lets the Python backend forward task
             // commands for Rust PTY sessions (it cannot inject into them).
             relay::spawn(app.handle().clone(), manager.clone());
+
+            // Gateway client: device identity + outbound WSS worker. The worker
+            // runs even when the UI is closed so the device stays ONLINE (and
+            // remote terminal/file access keeps working).
+            let gateway_client = Arc::new(gateway::GatewayClient::new());
+            let gateway_identity = Arc::new(Mutex::new(
+                gateway::identity::load_or_create(&gateway::identity::default_device_name()),
+            ));
+            tauri::async_runtime::spawn(gateway::run_connection(
+                app.handle().clone(),
+                manager.clone(),
+                gateway_client.clone(),
+                gateway_identity.clone(),
+            ));
 // Set the window title-bar icon to match the app icon.
             if let Some(window) = app.get_webview_window("main") {
                 let icon_bytes = include_bytes!("../icons/icon.png");
@@ -169,6 +190,8 @@ pub fn run() {
                 manager: manager.clone(),
                 workspaces: Default::default(),
                 backend: Mutex::new(backend_child),
+                gateway: gateway_client,
+                gateway_identity,
             }));
             // Diagnostic: log page load events to a file so we can see what the webview does.
             {
@@ -209,6 +232,12 @@ pub fn run() {
             ipc::workspace_index_set,
             ipc::workspace_index_get,
             ipc::sidecar_status,
+            gateway_ipc::gateway_status,
+            gateway_ipc::gateway_pair,
+            gateway_ipc::gateway_pair_status,
+            gateway_ipc::gateway_pair_claim,
+            gateway_ipc::gateway_set_url,
+            gateway_ipc::gateway_identity,
             ipc::pick_folder,
             ipc::get_home_dir,
             ipc::get_launch_cwd,

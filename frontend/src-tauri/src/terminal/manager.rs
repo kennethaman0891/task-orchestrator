@@ -514,13 +514,16 @@ impl TerminalManager {
                 let _ = session.pty.lock().child.try_wait();
                 session.meta.lock().status = "exited".to_string();
             }
-            if !chunk.data.is_empty()
-                && recovery::send_chunk(session, chunk.data)
-            {
-                session
-                    .chunks_sent
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                forwarded += 1;
+            if !chunk.data.is_empty() {
+                // Rust-side taps (gateway bridge) get a copy BEFORE the JS
+                // fan-out so remote streaming never competes with renderers.
+                session.publish_rust_taps(&chunk.data);
+                if recovery::send_chunk(session, chunk.data) {
+                    session
+                        .chunks_sent
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    forwarded += 1;
+                }
             }
             if chunk.eof {
                 recovery::notify_exit(session);

@@ -635,6 +635,14 @@ export function findDjangoRoot(path: string): Promise<{ root: string | null; fou
   ).then((res) => handle<{ root: string | null; found: boolean }>(res));
 }
 
+export function initGitRepo(path: string): Promise<{ ok: boolean; message?: string }> {
+  return fetchWithTimeout(api('/api/git/init'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+  }).then((res) => handle<{ ok: boolean; message?: string }>(res));
+}
+
 export function getFile(path: string): Promise<FileContent> {
   return fetchWithTimeout(api(`/api/file?path=${encodeURIComponent(sanitizePath(path))}`)).then(
     (res) => handle<FileContent>(res),

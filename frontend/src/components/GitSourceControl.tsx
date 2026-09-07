@@ -5,6 +5,7 @@ import {
   stageFiles,
   unstageFiles,
   commitGit,
+  initGitRepo,
   type GitStatus,
 } from '../api/client';
 import { fileIcon } from './CodeEditor';
@@ -105,6 +106,29 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
     }
   };
 
+  const [isInitializing, setIsInitializing] = useState(false);
+
+  const handleInitRepo = async () => {
+    if (!workspacePath) {
+      onToast?.('No workspace folder selected', true);
+      return;
+    }
+    setIsInitializing(true);
+    try {
+      const res = await initGitRepo(workspacePath);
+      if (res.ok) {
+        onToast?.(res.message || 'Repository initialized');
+        await refreshStatus();
+      } else {
+        onToast?.(res.message || 'Failed to initialize repository', true);
+      }
+    } catch (e: any) {
+      onToast?.(e.message || 'Failed to initialize repository', true);
+    } finally {
+      setIsInitializing(false);
+    }
+  };
+
   if (!gitStatus?.in_repo) {
     return (
       <div className="git-panel">
@@ -112,7 +136,17 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
           <span className="git-icon">⎇</span>
           <span>Source Control</span>
         </div>
-        <div className="git-empty">Not a git repository</div>
+        <div className="git-empty">
+          <div>This folder is not a git repository yet.</div>
+          <button
+            className="git-init-btn"
+            onClick={handleInitRepo}
+            disabled={isInitializing || !workspacePath}
+            title={workspacePath ? `Initialize git in ${workspacePath}` : 'No workspace folder'}
+          >
+            {isInitializing ? 'Initializing…' : '+ Initialize Repository'}
+          </button>
+        </div>
       </div>
     );
   }

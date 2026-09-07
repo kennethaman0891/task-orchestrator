@@ -1,20 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { apiBase } from '../api/base';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
 interface SettingsState {
   editorFontSize: number;
+  editorFontFamily: string;
   editorTabSize: number;
   editorWordWrap: boolean;
   minimapEnabled: boolean;
+  autoSave: boolean;
+  cursorBlink: boolean;
+  smoothScrolling: boolean;
   theme: string;
+  accentColor: string;
+  uiDensity: 'comfortable' | 'compact';
   terminalFontSize: number;
   terminalFontFamily: string;
+  terminalCursor: 'block' | 'line' | 'underline';
+  terminalScrollback: number;
   terminalBgColor: string;
   terminalOpacity: number;
   language: string;
   githubUsername: string;
   apikey: string;
+  displayName: string;
+  opencodeUrl: string;
+  telemetryEnabled: boolean;
   shortcuts: Record<string, string>;
   buildInfo: string;
 }
@@ -44,6 +56,15 @@ const THEMES = [
   { id: 'paper', name: 'Paper', desc: 'Light theme' },
 ];
 
+const ACCENTS = [
+  { id: '#4f8cff', name: 'Blue' },
+  { id: '#f27863', name: 'Coral' },
+  { id: '#4ade80', name: 'Green' },
+  { id: '#a78bfa', name: 'Violet' },
+  { id: '#fbbf24', name: 'Amber' },
+  { id: '#22d3ee', name: 'Cyan' },
+];
+
 const LANGUAGES = [
   { code: 'en', label: 'English' },
   { code: 'hi', label: 'हिन्दी (Hindi)' },
@@ -71,7 +92,14 @@ const FONT_FAMILIES = [
 ];
 
 type CategoryId =
-  'editor' | 'terminal' | 'appearance' | 'language' | 'account' | 'shortcuts' | 'about';
+  | 'editor'
+  | 'terminal'
+  | 'appearance'
+  | 'language'
+  | 'account'
+  | 'integrations'
+  | 'shortcuts'
+  | 'about';
 
 interface Category {
   id: CategoryId;
@@ -85,19 +113,19 @@ const CATEGORIES: Category[] = [
     id: 'editor',
     label: 'Editor',
     icon: '⌨',
-    searchTags: ['font', 'size', 'tab', 'wrap', 'minimap', 'indent'],
+    searchTags: ['font', 'size', 'tab', 'wrap', 'minimap', 'indent', 'cursor', 'save'],
   },
   {
     id: 'terminal',
     label: 'Terminal',
     icon: '▸',
-    searchTags: ['term', 'tty', 'console', 'shell', 'command', 'font'],
+    searchTags: ['term', 'tty', 'console', 'shell', 'command', 'font', 'cursor', 'scroll'],
   },
   {
     id: 'appearance',
     label: 'Appearance',
     icon: '◐',
-    searchTags: ['theme', 'color', 'dark', 'light', 'ui'],
+    searchTags: ['theme', 'color', 'accent', 'density', 'dark', 'light', 'ui'],
   },
   {
     id: 'language',
@@ -109,7 +137,13 @@ const CATEGORIES: Category[] = [
     id: 'account',
     label: 'Account',
     icon: '👤',
-    searchTags: ['user', 'profile', 'github', 'login', 'apikey', 'auth'],
+    searchTags: ['user', 'profile', 'github', 'login', 'apikey', 'auth', 'name'],
+  },
+  {
+    id: 'integrations',
+    label: 'Integrations',
+    icon: '🔌',
+    searchTags: ['opencode', 'server', 'agent', 'api', 'connect', 'health'],
   },
   {
     id: 'shortcuts',
@@ -121,7 +155,7 @@ const CATEGORIES: Category[] = [
     id: 'about',
     label: 'About',
     icon: 'ℹ',
-    searchTags: ['version', 'info', 'build', 'docs', 'help'],
+    searchTags: ['version', 'info', 'build', 'docs', 'help', 'privacy'],
   },
 ];
 
@@ -157,17 +191,28 @@ function getBuildInfo(): string {
 function loadAllSettings(): SettingsState {
   return {
     editorFontSize: loadSetting('editorFontSize', 14),
+    editorFontFamily: loadSetting('editorFontFamily', 'SF Mono'),
     editorTabSize: loadSetting('editorTabSize', 2),
     editorWordWrap: loadSetting('editorWordWrap', true) as boolean,
     minimapEnabled: loadSetting('minimapEnabled', true) as boolean,
+    autoSave: loadSetting('autoSave', true) as boolean,
+    cursorBlink: loadSetting('cursorBlink', true) as boolean,
+    smoothScrolling: loadSetting('smoothScrolling', true) as boolean,
     theme: loadSetting('tto-theme', 'void'),
+    accentColor: loadSetting('accentColor', '#4f8cff'),
+    uiDensity: loadSetting('uiDensity', 'comfortable') as SettingsState['uiDensity'],
     terminalFontSize: loadSetting('terminalFontSize', 11),
     terminalFontFamily: loadSetting('terminalFontFamily', 'SF Mono'),
+    terminalCursor: loadSetting('terminalCursor', 'block') as SettingsState['terminalCursor'],
+    terminalScrollback: loadSetting('terminalScrollback', 5000),
     terminalBgColor: loadSetting('terminalBgColor', '#000000'),
     terminalOpacity: loadSetting('terminalOpacity', 1),
     language: loadSetting('tto-language', 'en'),
     githubUsername: loadSetting('github-username', ''),
     apikey: loadSetting('api-key', ''),
+    displayName: loadSetting('display-name', ''),
+    opencodeUrl: loadSetting('opencode-url', 'http://127.0.0.1:4096'),
+    telemetryEnabled: loadSetting('telemetry-enabled', false) as boolean,
     shortcuts: loadSetting('keybindings', DEFAULT_SHORTCUTS),
     buildInfo: getBuildInfo(),
   };
@@ -183,6 +228,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     show: false,
     msg: '',
   });
+  const [opencodeStatus, setOpencodeStatus] = useState<'idle' | 'checking' | 'ok' | 'error'>(
+    'idle',
+  );
   const searchRef = useRef<HTMLInputElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
 
@@ -210,17 +258,28 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const handleSave = useCallback(() => {
     try {
       saveSetting('editorFontSize', settings.editorFontSize);
+      saveSetting('editorFontFamily', settings.editorFontFamily);
       saveSetting('editorTabSize', settings.editorTabSize);
       saveSetting('editorWordWrap', settings.editorWordWrap);
       saveSetting('minimapEnabled', settings.minimapEnabled);
+      saveSetting('autoSave', settings.autoSave);
+      saveSetting('cursorBlink', settings.cursorBlink);
+      saveSetting('smoothScrolling', settings.smoothScrolling);
       saveSetting('tto-theme', settings.theme);
+      saveSetting('accentColor', settings.accentColor);
+      saveSetting('uiDensity', settings.uiDensity);
       saveSetting('terminalFontSize', settings.terminalFontSize);
       saveSetting('terminalFontFamily', settings.terminalFontFamily);
+      saveSetting('terminalCursor', settings.terminalCursor);
+      saveSetting('terminalScrollback', settings.terminalScrollback);
       saveSetting('terminalBgColor', settings.terminalBgColor);
       saveSetting('terminalOpacity', settings.terminalOpacity);
       saveSetting('tto-language', settings.language);
       saveSetting('github-username', settings.githubUsername);
       saveSetting('api-key', settings.apikey);
+      saveSetting('display-name', settings.displayName);
+      saveSetting('opencode-url', settings.opencodeUrl);
+      saveSetting('telemetry-enabled', settings.telemetryEnabled);
       saveSetting('keybindings', settings.shortcuts);
     } catch {}
 
@@ -246,118 +305,236 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     return { background: map[id] ?? map.void };
   };
 
+  /** Test the OpenCode server connection (used by Integrations tab). */
+  const testOpencode = useCallback(async () => {
+    setOpencodeStatus('checking');
+    try {
+      const res = await fetch(`${apiBase()}/api/opencode/health`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      const data = await res.json().catch(() => ({}));
+      setOpencodeStatus(res.ok && (data?.healthy ?? true) ? 'ok' : 'error');
+    } catch {
+      setOpencodeStatus('error');
+    }
+  }, []);
+
   // ── Section renderers ────────────────────────────────────────────────────
 
   const renderEditor = () => (
     <>
-      <div className="setting-row">
-        <label htmlFor="editor-font-size">Font Size</label>
-        <input
-          id="editor-font-size"
-          type="number"
-          min={10}
-          max={24}
-          value={settings.editorFontSize}
-          onChange={(e) => update('editorFontSize', parseInt(e.target.value) || 14)}
-          className="setting-input"
-        />
+      <div className="setting-group">
+        <div className="setting-group-title">Typography</div>
+        <div className="setting-row">
+          <label htmlFor="editor-font-size">Font Size</label>
+          <input
+            id="editor-font-size"
+            type="number"
+            min={10}
+            max={24}
+            value={settings.editorFontSize}
+            onChange={(e) => update('editorFontSize', parseInt(e.target.value) || 14)}
+            className="setting-input"
+          />
+        </div>
+        <div className="setting-row">
+          <label htmlFor="editor-font-family">Font Family</label>
+          <select
+            id="editor-font-family"
+            value={settings.editorFontFamily}
+            onChange={(e) => update('editorFontFamily', e.target.value)}
+            className="setting-select"
+            style={{ fontFamily: `${settings.editorFontFamily}, monospace` }}
+          >
+            {FONT_FAMILIES.map((f) => (
+              <option key={f} value={f}>
+                {f}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="setting-row">
+          <label htmlFor="editor-tab-size">Tab Size</label>
+          <select
+            id="editor-tab-size"
+            value={settings.editorTabSize}
+            onChange={(e) => update('editorTabSize', parseInt(e.target.value))}
+            className="setting-select"
+          >
+            <option value={2}>2 spaces</option>
+            <option value={4}>4 spaces</option>
+            <option value={8}>8 spaces (tabs)</option>
+          </select>
+        </div>
       </div>
-      <div className="setting-row">
-        <label htmlFor="editor-tab-size">Tab Size</label>
-        <select
-          id="editor-tab-size"
-          value={settings.editorTabSize}
-          onChange={(e) => update('editorTabSize', parseInt(e.target.value))}
-          className="setting-select"
-        >
-          <option value={2}>2 spaces</option>
-          <option value={4}>4 spaces</option>
-          <option value={8}>8 spaces (tabs)</option>
-        </select>
-      </div>
-      <div className="setting-row">
-        <label htmlFor="editor-wordwrap">Word Wrap</label>
-        <input
-          id="editor-wordwrap"
-          type="checkbox"
-          checked={settings.editorWordWrap}
-          onChange={(e) => update('editorWordWrap', e.target.checked)}
-          className="setting-checkbox"
-        />
-      </div>
-      <div className="setting-row">
-        <label htmlFor="minimap-toggle">Minimap</label>
-        <input
-          id="minimap-toggle"
-          type="checkbox"
-          checked={settings.minimapEnabled}
-          onChange={(e) => update('minimapEnabled', e.target.checked)}
-          className="setting-checkbox"
-        />
+
+      <div className="setting-group">
+        <div className="setting-group-title">Behavior</div>
+        <div className="setting-row">
+          <label htmlFor="editor-wordwrap">Word Wrap</label>
+          <button
+            id="editor-wordwrap"
+            role="switch"
+            aria-checked={settings.editorWordWrap}
+            className={`setting-toggle${settings.editorWordWrap ? ' on' : ''}`}
+            onClick={() => update('editorWordWrap', !settings.editorWordWrap)}
+          >
+            <span className="setting-toggle-knob" />
+          </button>
+        </div>
+        <div className="setting-row">
+          <label htmlFor="minimap-toggle">Minimap</label>
+          <button
+            id="minimap-toggle"
+            role="switch"
+            aria-checked={settings.minimapEnabled}
+            className={`setting-toggle${settings.minimapEnabled ? ' on' : ''}`}
+            onClick={() => update('minimapEnabled', !settings.minimapEnabled)}
+          >
+            <span className="setting-toggle-knob" />
+          </button>
+        </div>
+        <div className="setting-row">
+          <label htmlFor="autosave-toggle">Auto Save</label>
+          <button
+            id="autosave-toggle"
+            role="switch"
+            aria-checked={settings.autoSave}
+            className={`setting-toggle${settings.autoSave ? ' on' : ''}`}
+            onClick={() => update('autoSave', !settings.autoSave)}
+          >
+            <span className="setting-toggle-knob" />
+          </button>
+        </div>
+        <div className="setting-row">
+          <label htmlFor="cursor-blink">Cursor Blink</label>
+          <button
+            id="cursor-blink"
+            role="switch"
+            aria-checked={settings.cursorBlink}
+            className={`setting-toggle${settings.cursorBlink ? ' on' : ''}`}
+            onClick={() => update('cursorBlink', !settings.cursorBlink)}
+          >
+            <span className="setting-toggle-knob" />
+          </button>
+        </div>
+        <div className="setting-row">
+          <label htmlFor="smooth-scroll">Smooth Scrolling</label>
+          <button
+            id="smooth-scroll"
+            role="switch"
+            aria-checked={settings.smoothScrolling}
+            className={`setting-toggle${settings.smoothScrolling ? ' on' : ''}`}
+            onClick={() => update('smoothScrolling', !settings.smoothScrolling)}
+          >
+            <span className="setting-toggle-knob" />
+          </button>
+        </div>
       </div>
     </>
   );
 
   const renderTerminal = () => (
     <>
-      <div className="setting-row">
-        <label htmlFor="term-font-size">Font Size</label>
-        <input
-          id="term-font-size"
-          type="number"
-          min={8}
-          max={20}
-          value={settings.terminalFontSize}
-          onChange={(e) => update('terminalFontSize', parseInt(e.target.value) || 11)}
-          className="setting-input"
-        />
-        <span className="setting-hint">Refresh terminals to apply</span>
-      </div>
-      <div className="setting-row">
-        <label htmlFor="term-font-family">Font Family</label>
-        <select
-          id="term-font-family"
-          value={settings.terminalFontFamily}
-          onChange={(e) => update('terminalFontFamily', e.target.value)}
-          className="setting-select"
-          style={{ fontFamily: `${settings.terminalFontFamily}, monospace` }}
-        >
-          {FONT_FAMILIES.map((f) => (
-            <option key={f} value={f}>
-              {f}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div className="setting-row">
-        <label htmlFor="term-bg-color">Background Color</label>
-        <div className="color-picker-row">
+      <div className="setting-group">
+        <div className="setting-group-title">Font</div>
+        <div className="setting-row">
+          <label htmlFor="term-font-size">Font Size</label>
           <input
-            id="term-bg-color"
-            type="color"
-            value={settings.terminalBgColor}
-            onChange={(e) => update('terminalBgColor', e.target.value)}
-            className="color-input"
+            id="term-font-size"
+            type="number"
+            min={8}
+            max={20}
+            value={settings.terminalFontSize}
+            onChange={(e) => update('terminalFontSize', parseInt(e.target.value) || 11)}
+            className="setting-input"
           />
-          <span className="color-hex">{settings.terminalBgColor}</span>
+          <span className="setting-hint">Refresh terminals to apply</span>
+        </div>
+        <div className="setting-row">
+          <label htmlFor="term-font-family">Font Family</label>
+          <select
+            id="term-font-family"
+            value={settings.terminalFontFamily}
+            onChange={(e) => update('terminalFontFamily', e.target.value)}
+            className="setting-select"
+            style={{ fontFamily: `${settings.terminalFontFamily}, monospace` }}
+          >
+            {FONT_FAMILIES.map((f) => (
+              <option key={f} value={f}>
+                {f}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
-      <div className="setting-row setting-row-slider">
-        <label htmlFor="term-opacity">Opacity</label>
-        <div className="slider-group">
-          <input
-            id="term-opacity"
-            type="range"
-            min={0.3}
-            max={1}
-            step={0.05}
-            value={settings.terminalOpacity}
-            onChange={(e) => update('terminalOpacity', parseFloat(e.target.value))}
-            className="setting-range"
-          />
-          <span className="slider-value">{Math.round(settings.terminalOpacity * 100)}%</span>
+
+      <div className="setting-group">
+        <div className="setting-group-title">Cursor & History</div>
+        <div className="setting-row">
+          <label htmlFor="term-cursor">Cursor Style</label>
+          <select
+            id="term-cursor"
+            value={settings.terminalCursor}
+            onChange={(e) =>
+              update('terminalCursor', e.target.value as SettingsState['terminalCursor'])
+            }
+            className="setting-select"
+          >
+            <option value="block">Block</option>
+            <option value="line">Line</option>
+            <option value="underline">Underline</option>
+          </select>
+        </div>
+        <div className="setting-row">
+          <label htmlFor="term-scrollback">Scrollback (lines)</label>
+          <select
+            id="term-scrollback"
+            value={settings.terminalScrollback}
+            onChange={(e) => update('terminalScrollback', parseInt(e.target.value))}
+            className="setting-select"
+          >
+            <option value={1000}>1,000</option>
+            <option value={5000}>5,000</option>
+            <option value={10000}>10,000</option>
+            <option value={50000}>50,000</option>
+          </select>
         </div>
       </div>
+
+      <div className="setting-group">
+        <div className="setting-group-title">Appearance</div>
+        <div className="setting-row">
+          <label htmlFor="term-bg-color">Background Color</label>
+          <div className="color-picker-row">
+            <input
+              id="term-bg-color"
+              type="color"
+              value={settings.terminalBgColor}
+              onChange={(e) => update('terminalBgColor', e.target.value)}
+              className="color-input"
+            />
+            <span className="color-hex">{settings.terminalBgColor}</span>
+          </div>
+        </div>
+        <div className="setting-row setting-row-slider">
+          <label htmlFor="term-opacity">Opacity</label>
+          <div className="slider-group">
+            <input
+              id="term-opacity"
+              type="range"
+              min={0.3}
+              max={1}
+              step={0.05}
+              value={settings.terminalOpacity}
+              onChange={(e) => update('terminalOpacity', parseFloat(e.target.value))}
+              className="setting-range"
+            />
+            <span className="slider-value">{Math.round(settings.terminalOpacity * 100)}%</span>
+          </div>
+        </div>
+      </div>
+
       {/* Live preview */}
       <div
         className="term-preview-card"
@@ -384,22 +561,59 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   );
 
   const renderAppearance = () => (
-    <div className="theme-grid">
-      {THEMES.map((t) => (
-        <button
-          key={t.id}
-          className={`theme-btn ${settings.theme === t.id ? 'active' : ''}`}
-          onClick={() => update('theme', t.id)}
-          aria-pressed={settings.theme === t.id}
-        >
-          <div className="theme-swatch" style={themeSwatchStyle(t.id)} />
-          <div className="theme-info">
-            <div className="theme-name">{t.name}</div>
-            <div className="theme-desc">{t.desc}</div>
-          </div>
-        </button>
-      ))}
-    </div>
+    <>
+      <div className="setting-group">
+        <div className="setting-group-title">Theme</div>
+        <div className="theme-grid">
+          {THEMES.map((t) => (
+            <button
+              key={t.id}
+              className={`theme-btn ${settings.theme === t.id ? 'active' : ''}`}
+              onClick={() => update('theme', t.id)}
+              aria-pressed={settings.theme === t.id}
+            >
+              <div className="theme-swatch" style={themeSwatchStyle(t.id)} />
+              <div className="theme-info">
+                <div className="theme-name">{t.name}</div>
+                <div className="theme-desc">{t.desc}</div>
+              </div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="setting-group">
+        <div className="setting-group-title">Accent Color</div>
+        <div className="accent-row">
+          {ACCENTS.map((a) => (
+            <button
+              key={a.id}
+              className={`accent-swatch${settings.accentColor === a.id ? ' active' : ''}`}
+              style={{ background: a.id }}
+              onClick={() => update('accentColor', a.id)}
+              title={a.name}
+              aria-label={`Accent color: ${a.name}`}
+            />
+          ))}
+        </div>
+      </div>
+
+      <div className="setting-group">
+        <div className="setting-group-title">Layout</div>
+        <div className="setting-row">
+          <label htmlFor="ui-density">Interface Density</label>
+          <select
+            id="ui-density"
+            value={settings.uiDensity}
+            onChange={(e) => update('uiDensity', e.target.value as SettingsState['uiDensity'])}
+            className="setting-select"
+          >
+            <option value="comfortable">Comfortable</option>
+            <option value="compact">Compact</option>
+          </select>
+        </div>
+      </div>
+    </>
   );
 
   const renderLanguage = () => (
@@ -429,10 +643,12 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     <>
       <div className="account-profile-card">
         <div className="account-avatar">
-          {settings.githubUsername ? settings.githubUsername.charAt(0).toUpperCase() : '?'}
+          {(settings.displayName || settings.githubUsername || '?').charAt(0).toUpperCase()}
         </div>
         <div className="account-profile-info">
-          <div className="account-profile-name">{settings.githubUsername || 'Not signed in'}</div>
+          <div className="account-profile-name">
+            {settings.displayName || settings.githubUsername || 'Not signed in'}
+          </div>
           <div className="account-profile-sub">
             {settings.githubUsername ? `@${settings.githubUsername}` : 'Sign in to sync settings'}
           </div>
@@ -449,6 +665,21 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           </svg>
           {settings.githubUsername ? 'Change Account' : 'Sign in with GitHub'}
         </button>
+      </div>
+
+      <div className="setting-group">
+        <div className="setting-group-title">Profile</div>
+        <div className="setting-row">
+          <label htmlFor="display-name">Display Name</label>
+          <input
+            id="display-name"
+            type="text"
+            placeholder="How you appear in the IDE"
+            value={settings.displayName}
+            onChange={(e) => update('displayName', e.target.value)}
+            className="setting-input"
+          />
+        </div>
       </div>
 
       <div className="setting-divider" />
@@ -468,6 +699,61 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         API keys are stored in localStorage on your device. They are never transmitted to third
         parties.
       </p>
+    </>
+  );
+
+  const renderIntegrations = () => (
+    <>
+      <div className="setting-group">
+        <div className="setting-group-title">OpenCode Agent Server</div>
+        <div className="setting-row">
+          <label htmlFor="opencode-url">Server URL</label>
+          <input
+            id="opencode-url"
+            type="text"
+            placeholder="http://127.0.0.1:4096"
+            value={settings.opencodeUrl}
+            onChange={(e) => update('opencodeUrl', e.target.value)}
+            className="setting-input"
+          />
+        </div>
+        <div className="setting-row">
+          <span className="setting-hint">
+            Used by the Agent Workspace. The backend auto-discovers the server password from the
+            running process when needed.
+          </span>
+        </div>
+        <div className="setting-row">
+          <button
+            className="btn secondary"
+            onClick={testOpencode}
+            disabled={opencodeStatus === 'checking'}
+          >
+            {opencodeStatus === 'checking' ? 'Checking…' : '🔌 Test Connection'}
+          </button>
+          {opencodeStatus === 'ok' && <span className="conn-badge ok">● Connected</span>}
+          {opencodeStatus === 'error' && <span className="conn-badge err">● Unreachable</span>}
+        </div>
+      </div>
+
+      <div className="setting-divider" />
+
+      <div className="setting-group">
+        <div className="setting-group-title">Privacy</div>
+        <div className="setting-row">
+          <label htmlFor="telemetry-toggle">Anonymous Telemetry</label>
+          <button
+            id="telemetry-toggle"
+            role="switch"
+            aria-checked={settings.telemetryEnabled}
+            className={`setting-toggle${settings.telemetryEnabled ? ' on' : ''}`}
+            onClick={() => update('telemetryEnabled', !settings.telemetryEnabled)}
+          >
+            <span className="setting-toggle-knob" />
+          </button>
+        </div>
+        <p className="setting-note">No telemetry is collected today — this is off by default.</p>
+      </div>
     </>
   );
 
@@ -553,6 +839,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         return renderLanguage();
       case 'account':
         return renderAccount();
+      case 'integrations':
+        return renderIntegrations();
       case 'shortcuts':
         return renderShortcuts();
       case 'about':
@@ -578,7 +866,12 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       <div className="settings-modal">
         {/* Header */}
         <div className="settings-header">
-          <h2>Settings</h2>
+          <div className="settings-header-title">
+            <span className="settings-header-icon" aria-hidden="true">
+              ⚙
+            </span>
+            <h2>Settings</h2>
+          </div>
           <button className="settings-close" onClick={onClose} aria-label="Close settings">
             <span aria-hidden="true">×</span>
           </button>

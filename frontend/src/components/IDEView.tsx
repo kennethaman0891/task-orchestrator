@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { CodeEditor, fileIcon } from './CodeEditor';
 import { SearchPanel } from './SearchPanel';
 import { GitSourceControl } from './GitSourceControl';
@@ -130,6 +130,59 @@ export function IDEView({
   const [terminalCommand, setTerminalCommand] = useState('');
   const [commandSending, setCommandSending] = useState(false);
   const commandInputRef = useRef<HTMLInputElement>(null);
+
+  // ── Voice-to-terminal (Web Speech API; works in the Tauri webview too) ──
+  const [listening, setListening] = useState(false);
+  const recognitionRef = useRef<any>(null);
+
+  const stopListening = useCallback(() => {
+    try {
+      recognitionRef.current?.stop?.();
+    } catch {
+      /* noop */
+    }
+    recognitionRef.current = null;
+    setListening(false);
+  }, []);
+
+  const toggleVoice = useCallback(() => {
+    if (listening) {
+      stopListening();
+      return;
+    }
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      onToast?.('Voice input is not supported in this browser', true);
+      return;
+    }
+    try {
+      const rec = new SR();
+      rec.lang = 'en-US';
+      rec.interimResults = true;
+      rec.continuous = true;
+      rec.onresult = (e: any) => {
+        let text = '';
+        for (let i = 0; i < e.results.length; i++) {
+          text += e.results[i][0]?.transcript ?? '';
+        }
+        if (text) setTerminalCommand(text.trim());
+      };
+      rec.onend = () => setListening(false);
+      rec.onerror = () => setListening(false);
+      recognitionRef.current = rec;
+      rec.start();
+      setListening(true);
+      onToast?.('Listening… speak your command');
+    } catch {
+      onToast?.('Could not start voice input', true);
+    }
+  }, [listening, onToast, stopListening]);
+
+  // Stop listening when the input unmounts.
+  useEffect(() => {
+    return () => stopListening();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Derive the active workspace
   const activeWs = workspaces?.find((w) => w.id === activeId) || workspaces?.[0];
@@ -915,6 +968,14 @@ export function IDEView({
                     onKeyDown={handleCommandKeyDown}
                     disabled={commandSending}
                   />
+                  <button
+                    className={`ide-voice-btn${listening ? ' listening' : ''}`}
+                    onClick={toggleVoice}
+                    title={listening ? 'Stop voice input' : 'Speak a command instead of typing'}
+                    aria-label={listening ? 'Stop voice input' : 'Voice command input'}
+                  >
+                    {listening ? '🔴' : '🎤'}
+                  </button>
                   <button
                     className="ide-send-btn ide-terminal-send-btn"
                     disabled={!selectedTty || !terminalCommand.trim() || commandSending}

@@ -63,6 +63,10 @@ pub struct TerminalSession {
     /// so the Space view can watch a PTY without owning the primary channel.
     /// Keyed by a frontend-chosen u64 id for idempotent subscribe/unsubscribe.
     pub subscribers: Mutex<Vec<(u64, Channel<Vec<u8>>)>>,
+    /// Rust-side output taps (e.g. the gateway bridge). Each subscriber
+    /// receives a COPY of every output chunk, so a remote client can stream
+    /// terminal output without owning a JS renderer channel.
+    pub rust_taps: Mutex<Vec<tokio::sync::mpsc::Sender<Vec<u8>>>>,
     /// Full persistent scrollback for the session (spec §30 FIX).
     ///
     /// Every chunk of PTY output is appended here regardless of whether a
@@ -93,6 +97,7 @@ impl TerminalSession {
             channel: Mutex::new(None),
             exit_channel: Mutex::new(None),
             subscribers: Mutex::new(Vec::new()),
+            rust_taps: Mutex::new(Vec::new()),
             scrollback: Mutex::new(Vec::new()),
             focused: AtomicBool::new(false),
             visible: AtomicBool::new(true),
@@ -145,6 +150,35 @@ impl TerminalSession {
     /// Clear the persistent scrollback (e.g. the user restarts the session).
     pub fn reset_scrollback(&self) {
         self.scrollback.lock().clear();
+    }
+
+    /// Publish a chunk to all Rust-side taps (gateway bridge). Best-effort:
+    /// a full/dropped tap is removed so it never blocks the terminal.
+    pub fn publish_rust_taps(&self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        let mut taps = self.rust_taps.lock();
+        let mut stale: Vec<usize> = Vec::new();
+        for (i, tx) in taps.iter().enumerate() {
+            if tx.try_send(data.to_vec()).is_err() {
+                stale.push(i);
+            }
+        }
+        if !stale.is_empty() {
+            for &i in stale.iter().rev() {
+                taps.remove(i);
+            }
+        }
+    }
+
+    /// Add a Rust-side tap; returns the id to unregister later.
+    pub fn add_rust_tap(&self, tx: tokio::sync::mpsc::Sender<Vec<u8>>) {
+        self.rust_taps.lock().push(tx);
+    }
+
+    pub fn remove_rust_taps(&self) {
+        self.rust_taps.lock().clear();
     }
 
     /// Write a full command line (text + Enter) into the PTY.

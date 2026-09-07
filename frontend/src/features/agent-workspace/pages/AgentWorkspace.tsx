@@ -11,7 +11,9 @@ export function AgentWorkspace() {
   const { agents } = useAgents();
   const { sessions, createSession, deleteSession } = useAgentSessions();
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [activeAgentId, setActiveAgentId] = useState<string>('main');
+  // 'build' is opencode's default agent; 'main' is NOT a real opencode agent
+  // and makes every message fail with 400.
+  const [activeAgentId, setActiveAgentId] = useState<string>('build');
   const [showRightPanel, setShowRightPanel] = useState(false);
 
   const { session, isStreaming, sendMessage, stopStreaming } = useAgentSession(activeSessionId);

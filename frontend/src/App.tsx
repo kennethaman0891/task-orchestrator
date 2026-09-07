@@ -25,6 +25,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { InspectorOverlay } from './components/InspectorOverlay';
 import { InspectorPanel } from './components/InspectorPanel';
 import { TerminalHost, TerminalAnchor } from './components/TerminalHost';
+import { TerminalInput } from './terminal/TerminalInput';
 import { DjangoReviewer } from './components/DjangoReviewer';
 import { AgentWorkspace } from './features/agent-workspace/pages/AgentWorkspace';
 
@@ -2557,6 +2558,11 @@ export default function App() {
                                  vim, htop) render with too few rows → wrapped /
                                  compressed banner lines. */}
                             <TerminalAnchor sessionId={sessionId} />
+                            {isTauri() && (
+                              <div className="ws-pane-input-bar">
+                                <TerminalInput sessionId={sessionId} />
+                              </div>
+                            )}
                             {isSelected && (
                               <div
                                 className="ws-resize-handle"

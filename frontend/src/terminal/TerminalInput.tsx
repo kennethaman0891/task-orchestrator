@@ -24,10 +24,65 @@ function shellQuote(p: string): string {
  * focus. Also accepts file drops: dragging a file from the File Browser (or
  * the OS) onto this field types its shell-quoted path into the line so the
  * user can see/adjust it before pressing Enter (it does NOT auto-execute).
+ *
+ * A 🎤 voice button (Web Speech API) lets you dictate the command instead of
+ * typing it — the transcript lands in the field and you press Enter to send.
  */
 export function TerminalInput({ sessionId }: { sessionId: string }) {
   const [val, setVal] = useState('');
   const ref = useRef<HTMLInputElement>(null);
+
+  // ── Voice input (Web Speech API; works in the Tauri webview too) ──
+  const [listening, setListening] = useState(false);
+  const recognitionRef = useRef<any>(null);
+
+  const stopListening = useCallback(() => {
+    try {
+      recognitionRef.current?.stop?.();
+    } catch {
+      /* noop */
+    }
+    recognitionRef.current = null;
+    setListening(false);
+  }, []);
+
+  const toggleVoice = useCallback(() => {
+    if (listening) {
+      stopListening();
+      return;
+    }
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      window.alert('Voice input is not supported in this browser');
+      return;
+    }
+    try {
+      const rec = new SR();
+      rec.lang = 'en-US';
+      rec.interimResults = true;
+      rec.continuous = true;
+      rec.onresult = (e: any) => {
+        let text = '';
+        for (let i = 0; i < e.results.length; i++) {
+          text += e.results[i][0]?.transcript ?? '';
+        }
+        if (text) setVal(text.trim());
+      };
+      rec.onend = () => setListening(false);
+      rec.onerror = () => setListening(false);
+      recognitionRef.current = rec;
+      rec.start();
+      setListening(true);
+    } catch {
+      setListening(false);
+    }
+  }, [listening, stopListening]);
+
+  // Stop listening when the input unmounts.
+  useEffect(() => {
+    return () => stopListening();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const send = useCallback(() => {
     if (!val || !isTauri()) return;
@@ -105,7 +160,7 @@ export function TerminalInput({ sessionId }: { sessionId: string }) {
 
   return (
     <form
-      className="ws-input"
+      className={`ws-input${listening ? ' listening' : ''}`}
       onSubmit={(e) => {
         e.preventDefault();
         send();
@@ -120,10 +175,21 @@ export function TerminalInput({ sessionId }: { sessionId: string }) {
         className="ws-input-field"
         value={val}
         onChange={(e) => setVal(e.target.value)}
-        placeholder="type a command… (or drop a file in)"
+        placeholder={
+          listening ? 'Listening… speak your command' : 'type a command… (or drop a file in)'
+        }
         spellCheck={false}
         autoComplete="off"
       />
+      <button
+        type="button"
+        className={`ws-input-voice${listening ? ' listening' : ''}`}
+        onClick={toggleVoice}
+        title={listening ? 'Stop voice input' : 'Speak a command instead of typing'}
+        aria-label={listening ? 'Stop voice input' : 'Voice command input'}
+      >
+        {listening ? '🔴' : '🎤'}
+      </button>
     </form>
   );
 }

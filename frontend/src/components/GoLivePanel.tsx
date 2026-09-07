@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { apiBase } from '../api/base';
+import { findDjangoRoot } from '../api/client';
 
 interface Props {
   /** The active file's directory (for choosing what to serve) */
@@ -71,10 +72,20 @@ export function GoLivePanel({
     setError('');
     setLoading(true);
     try {
+      // Serve the real project folder: a Django project often lives in a
+      // subdirectory (e.g. dd/ecommerce) — serving the workspace root would
+      // show a bare directory listing instead of the app.
+      let servePath = projectPath;
+      try {
+        const dj = await findDjangoRoot(projectPath);
+        if (dj.found && dj.root) servePath = dj.root;
+      } catch {
+        /* keep projectPath */
+      }
       const res = await fetch(`${base}/api/serve/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: projectPath, port }),
+        body: JSON.stringify({ path: servePath, port }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));

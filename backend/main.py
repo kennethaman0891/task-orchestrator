@@ -4559,6 +4559,40 @@ async def get_git_status(path: str = ""):
         raise HTTPException(500, str(e))
 
 
+@app.post("/api/git/init")
+async def git_init(req: Request):
+    """Initialize a git repository in the given workspace path.
+
+    The Git panel shows an empty state when the workspace is not a repo — this
+    lets the user bootstrap one without leaving the IDE. Refuses when a repo
+    already exists (use status instead).
+
+    Accepts the path as a `?path=` query param or as a JSON `{"path": …}`
+    body (the frontend sends the body form).
+    """
+    path = ""
+    try:
+        body = await req.json()
+        path = (body or {}).get("path", "")
+    except Exception:
+        path = req.query_params.get("path", "")
+    if not path:
+        path = req.query_params.get("path", "")
+    if not path or not path.strip():
+        raise HTTPException(400, "Path is required")
+    target = _safe_path(path)
+    if not target.exists():
+        raise HTTPException(404, "Path not found")
+    if not target.is_dir():
+        raise HTTPException(400, "Path is not a directory")
+    if _find_git_root(target) is not None:
+        return {"ok": False, "message": "Already a git repository"}
+    rc, out, err = _run_git(target, ["init"])
+    if rc != 0:
+        raise HTTPException(500, err or "git init failed")
+    return {"ok": True, "message": "Repository initialized"}
+
+
 @app.get("/api/git/branch")
 async def get_git_branch(path: str = ""):
     """Return current branch name."""
@@ -5714,15 +5748,6 @@ async def serve_status():
     return {"servers": running}
 
 
-if __name__ == "__main__":
-    import uvicorn
-    # Bind to localhost only by default (secure).  Set TTO_HOST=0.0.0.0 for LAN access.
-    host = os.environ.get("TTO_HOST", "127.0.0.1")
-    port = int(os.environ.get("TTO_PORT", "8765"))
-    uvicorn.run(app, host=host, port=port)
-
-
-
 # ── OpenCode Server Proxy ───────────────────────────────────────────────────
 # Proxies requests from the frontend (via sidecar :8765) to the local
 # OpenCode server (:4096). This avoids CORS issues since the browser
@@ -5730,6 +5755,64 @@ if __name__ == "__main__":
 
 _OPENCODE_URL = "http://127.0.0.1:4096"
 _opencode_pw = os.environ.get("OPENCODE_SERVER_PASSWORD", "")
+
+# If `opencode serve` was launched from a terminal with OPENCODE_SERVER_PASSWORD
+# set, the password lives ONLY in that process's environment — the tto sidecar
+# (spawned separately) cannot see it, so every proxied call would 401. Discover
+# the password lazily from the running server process (same user) and cache it.
+_opencode_pw_source = "env" if _opencode_pw else ""
+_opencode_pw_cache_time = 0.0
+
+
+def _discover_opencode_pw() -> str:
+    """Best-effort: find the OpenCode server's password.
+
+    Order: our own environment → stored config → the running `opencode serve`
+    process environment (readable for the same user via `ps eww`).  Re-checks
+    periodically so a server started AFTER the sidecar is picked up too.
+    """
+    global _opencode_pw, _opencode_pw_source, _opencode_pw_cache_time
+
+    if _opencode_pw_source == "env":
+        return _opencode_pw
+
+    # Re-discover at most once per 30 s (cheap `ps` call, but no need to spam).
+    now = time.time()
+    if _opencode_pw and now - _opencode_pw_cache_time < 30:
+        return _opencode_pw
+
+    # 1. Persisted in ~/.tto-web/opencode-password (written by a launcher).
+    try:
+        pw_file = STATE_DIR / "opencode-password"
+        if pw_file.is_file():
+            pw = pw_file.read_text().strip()
+            if pw:
+                _opencode_pw = pw
+                _opencode_pw_source = "file"
+                _opencode_pw_cache_time = now
+                return pw
+    except Exception:
+        pass
+
+    # 2. Read it from the running opencode server's own environment.
+    try:
+        out = subprocess.run(
+            ["ps", "eww", "-A"], capture_output=True, text=True, timeout=5
+        ).stdout
+        for line in out.splitlines():
+            if "opencode serve" not in line:
+                continue
+            m = re.search(r"OPENCODE_SERVER_PASSWORD=(\S+)", line)
+            if m:
+                _opencode_pw = m.group(1)
+                _opencode_pw_source = "proc"
+                _opencode_pw_cache_time = now
+                return _opencode_pw
+    except Exception:
+        pass
+
+    _opencode_pw_cache_time = now
+    return _opencode_pw
 
 # ── Nara → OmniRoute fallback ──────────────────────────────────────────────
 # When the Nara Router (nararoute/*) is down/slow, automatically shift the
@@ -5756,9 +5839,10 @@ def _effective_model(session_id: str, requested: str) -> str:
 
 def _opencode_auth():
     """Return basic auth header value if password is set."""
-    if _opencode_pw:
+    pw = _discover_opencode_pw()
+    if pw:
         import base64
-        credentials = f"opencode:{_opencode_pw}"
+        credentials = f"opencode:{pw}"
         return {"Authorization": f"Basic {base64.b64encode(credentials.encode()).decode()}"}
     return {}
 
@@ -5861,15 +5945,23 @@ async def _post_opencode_message(session_id: str, body: dict, *, timeout: float 
 
 
 def _build_opencode_body(payload: OpencodeMessagePayload, use_model: str, no_retry: bool) -> dict:
-    """Build the OpenCode message body (OpenCode expects `parts`, not a flat key)."""
+    """Build the OpenCode message body (OpenCode expects `parts`, not a flat key).
+
+    Field names follow the OpenCode server API exactly: `parts`, `agent`,
+    `system`, and `noReply` (camelCase) — a snake_case key like `no_retry` is
+    rejected by the server with a 400.
+    """
     body: dict = {"parts": [{"type": "text", "text": payload.message}]}
     if use_model:
+        # The server accepts the model as a string (provider/model shorthand);
+        # an object form is also valid but the shorthand matches what the
+        # server echoes back for an unset model.
         body["model"] = use_model
     if payload.agent:
         body["agent"] = payload.agent
     if payload.system:
         body["system"] = payload.system
-    body["no_retry"] = no_retry
+    body["noReply"] = no_retry
     return body
 
 
@@ -6054,3 +6146,14 @@ async def root(path: str):
     if index.exists():
         return FileResponse(index)
     return {"message": "tto-web backend running", "docs": "/docs"}
+
+
+
+if __name__ == "__main__":
+    import uvicorn
+    # Bind to localhost only by default (secure).  Set TTO_HOST=0.0.0.0 for LAN access.
+    host = os.environ.get("TTO_HOST", "127.0.0.1")
+    port = int(os.environ.get("TTO_PORT", "8765"))
+    uvicorn.run(app, host=host, port=port)
+
+

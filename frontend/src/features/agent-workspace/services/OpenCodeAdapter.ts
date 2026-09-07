@@ -392,39 +392,42 @@ async function parsePart(part: OcPart, sessionId: string, agentId?: string): Pro
 
 // ── Agents ─────────────────────────────────────────────────────────────────
 
+// Fallback agents shown when the OpenCode server is unreachable. IDs must match
+// REAL OpenCode agent names — a fabricated id (e.g. 'main') makes the server
+// reject messages with 400 "agent not found". 'build' is opencode's default.
 const FALLBACK_AGENTS: Agent[] = [
   {
-    id: 'main',
+    id: 'build',
     name: 'Main Agent',
-    description: 'General-purpose coding assistant',
-    model: 'claude-sonnet-4-20250514',
+    description: 'General-purpose coding assistant (default opencode agent)',
+    model: '',
     icon: '🤖',
     color: '#3b9cff',
     status: 'idle',
   },
   {
-    id: 'research',
+    id: 'planner',
     name: 'Research Agent',
     description: 'Deep dive and analysis specialist',
-    model: 'claude-opus-4-20250514',
+    model: '',
     icon: '🔬',
     color: '#a78bfa',
     status: 'idle',
   },
   {
-    id: 'frontend',
+    id: 'uiux-agent',
     name: 'Frontend Agent',
     description: 'UI/UX and frontend specialist',
-    model: 'claude-sonnet-4-20250514',
+    model: '',
     icon: '🎨',
     color: '#34d399',
     status: 'idle',
   },
   {
-    id: 'backend',
+    id: 'python-backend',
     name: 'Backend Agent',
     description: 'API and infrastructure specialist',
-    model: 'claude-sonnet-4-20250514',
+    model: '',
     icon: '⚙️',
     color: '#fbbf24',
     status: 'idle',
