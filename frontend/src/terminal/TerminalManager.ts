@@ -14,6 +14,7 @@ import type { Terminal } from '@xterm/xterm';
 import { tauri, outputChannel, exitChannel } from './channels';
 import { WriteQueue } from './writeQueue';
 import { SynchronizedOutputFilter } from './synchronizedOutputFilter';
+import { normalizeClaudeFresh } from '../lib/claude';
 
 export interface RendererHandle {
   sessionId: string;
@@ -26,6 +27,10 @@ export interface RendererHandle {
   onExit: (() => void) | null;
   /** Fires on TUI (alternate-screen) transitions — used for auto-expand layout. */
   onTuiChange: ((active: boolean) => void) | null;
+  /** Unix ms of the most recent terminal→xterm write (output activity). */
+  lastOutputAt: number;
+  /** Whether the session is currently in an alternate-screen TUI. */
+  tuiActive: boolean;
 }
 
 class TerminalManagerImpl {
@@ -51,29 +56,31 @@ class TerminalManagerImpl {
     }
 
     const synchronizedOutput = new SynchronizedOutputFilter();
+    const handle = {
+      sessionId: opts.sessionId,
+      term: opts.term,
+      host: opts.host,
+      attached: false,
+      focused: false,
+      visible: true,
+      onExit: opts.onExit ?? null,
+      onTuiChange: opts.onTuiChange ?? null,
+      lastOutputAt: Date.now(),
+      tuiActive: false,
+    } as RendererHandle;
     const queue = new WriteQueue({
       deliver: (data, done) => {
         const filtered = synchronizedOutput.filter(data);
         // The filter can intentionally remove a complete ED2 sequence. xterm
         // would not call its write callback for an empty payload, so settle the
         // queue synchronously in that case.
+        handle.lastOutputAt = Date.now();
         if (filtered.byteLength === 0) done();
         else opts.term.write(filtered, done);
       },
       onStall: () => opts.onStall?.(opts.sessionId),
     });
-
-    const handle: RendererHandle = {
-      sessionId: opts.sessionId,
-      term: opts.term,
-      host: opts.host,
-      queue,
-      attached: false,
-      focused: false,
-      visible: true,
-      onExit: opts.onExit ?? null,
-      onTuiChange: opts.onTuiChange ?? null,
-    };
+    handle.queue = queue;
 
     this.renderers.set(opts.sessionId, handle);
     this.attach(handle).catch(() => {});
@@ -146,7 +153,11 @@ class TerminalManagerImpl {
   }
 
   sendCommand(sessionId: string, command: string): void {
-    tauri.sendCommand(sessionId, command).catch(() => {});
+    // Guarantee Claude Code launches a fresh session (strips resume flags).
+    // This central dispatch covers every sendCommand caller (workspace launch,
+    // quick-launch, task center) with the native Rust PTY path that bypasses
+    // the backend normalizer. Harmless & idempotent for non-claude commands.
+    tauri.sendCommand(sessionId, normalizeClaudeFresh(command)).catch(() => {});
   }
 
   resize(sessionId: string, cols: number, rows: number): void {
@@ -161,8 +172,46 @@ class TerminalManagerImpl {
     // Notify the renderer owner (App layout) on TUI transitions — used for
     // auto-expanding the pane so the CLI gets a full-workspace canvas.
     const handle = this.renderers.get(sessionId);
-    if (handle) handle.onTuiChange?.(active);
+    if (handle) {
+      handle.tuiActive = active;
+      handle.onTuiChange?.(active);
+    }
     tauri.setTui(sessionId, active).catch(() => {});
+  }
+
+  /** Whether a session is currently in an alternate-screen TUI (full-screen CLI
+   *  like opencode / vim / htop) — a key signal for "asking a question". */
+  isTui(sessionId: string): boolean {
+    return this.renderers.get(sessionId)?.tuiActive ?? false;
+  }
+
+  /** Unix ms of the last terminal output delivered to xterm (0 = unknown). */
+  outputAt(sessionId: string): number {
+    return this.renderers.get(sessionId)?.lastOutputAt ?? 0;
+  }
+
+  /** True if the session produced terminal output within the given window. */
+  recentlyActive(sessionId: string, windowMs = 4000): boolean {
+    const handle = this.renderers.get(sessionId);
+    if (!handle) return false;
+    return Date.now() - handle.lastOutputAt < windowMs;
+  }
+
+  /** Last N rendered lines of a session's active xterm buffer (for showing the
+   *  question text while a CLI awaits input). Empty when unavailable. */
+  lastLines(sessionId: string, n = 3): string[] {
+    const handle = this.renderers.get(sessionId);
+    if (!handle) return [];
+    try {
+      const buf = handle.term.buffer.active;
+      const out: string[] = [];
+      for (let i = buf.length - 1; i >= Math.max(0, buf.length - n); i--) {
+        out.unshift(buf.getLine(i)?.translateToString(true) ?? '');
+      }
+      return out.filter((l) => l.trim().length > 0);
+    } catch {
+      return [];
+    }
   }
 
   setFocus(sessionId: string, focused: boolean): void {

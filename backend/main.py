@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """tto-web backend - FastAPI + WebSocket server for Terminal Task Orchestrator."""
 import asyncio
+import io
 import json
 import os
 import signal
@@ -54,7 +55,7 @@ def _kill_pid(pid: int, force: bool = False):
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request, UploadFile, File, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 # Import file watcher
@@ -722,6 +723,10 @@ opencode_models: Dict[str, str] = {}
 # PID CHANGE after a model restart instead of mistaking a still-running old CLI
 # (swallowed /exit) for a successful relaunch.
 opencode_pids: Dict[str, int] = {}
+# tty -> pid of Claude Code running on that tty (0 = none). Used by the
+# frontend to show ASKING when the CLI pauses for a permission/question
+# inside its TUI (Claude Code stores sessions separately from opencode).
+claude_pids: Dict[str, int] = {}
 
 # Native Rust sessions pushed by the desktop app: session_id -> {tty, cwd, agent}.
 # Lets API calls that arrive with a Rust session id (e.g. from the mobile web
@@ -759,6 +764,9 @@ def terminal_payload(tty: str, t: TerminalState) -> dict:
         "opencode_running": tty in opencode_models,
         "opencode_model": opencode_models.get(tty) or "",
         "opencode_pid": opencode_pids.get(tty, 0),
+        "claude_running": tty in claude_pids,
+        "claude_pid": claude_pids.get(tty, 0),
+        "opencode_status": _opencode_live_status(tty),
         "current_task": t.current_task.model_dump() if t.current_task else None,
         "next_task": t.next_task.model_dump() if t.next_task else None,
         "queue": [tk.model_dump() for tk in t.queue],
@@ -832,11 +840,14 @@ async def shutdown():
         task.cancel()
 
 async def scanner_loop():
-    """Periodically scan for active terminals and update state."""
+    """Periodically scan for active terminals and update state.  The 1s
+    cadence keeps the frontend status badges near-instant: the opencode live
+    status is DB-derived and NOT tied to terminal output, so it needs a
+    frequent unconditional broadcast (the output loop only fires on change)."""
     while True:
         await scan_terminals()
         await broadcast_state()
-        await asyncio.sleep(3)
+        await asyncio.sleep(1)
 
 async def output_loop():
     """Capture live terminal output every 1 second for all terminals with tmux panes."""
@@ -865,12 +876,125 @@ def detect_agent(cmd: str) -> str:
     if "agent.py" in cmd_lower: return "tto-agent"
     if "opencode" in cmd_lower: return "opencode"
     if "prime-agent" in cmd_lower: return "prime-agent"
-    if "claude" in cmd_lower: return "claude"
+    if "claude" in cmd_lower:
+        # Guard against merely mentioning claude (e.g. `echo hello claude`,
+        # scripts that take a path under a claude-named dir) when it isn't an
+        # actual claude launch. Fall back to a loose match for running claude
+        # binaries (e.g. full paths) to keep dashboard labeling correct.
+        try:
+            toks = shlex.split(cmd)
+        except Exception:
+            toks = cmd.split()
+        if _is_claude_launch(toks):
+            return "claude"
+        if toks and os.path.basename(toks[0]).lower() in ("claude", "claude.exe", "claude-code"):
+            return "claude"
+        if "claude" in cmd_lower and ("claude" in os.path.basename(toks[0]).lower() if toks else False):
+            return "claude"
+        return ""
     if "codex" in cmd_lower: return "codex"
     if "gemini" in cmd_lower: return "gemini"
     if "deepcode" in cmd_lower: return "deepcode"
     if "aider" in cmd_lower: return "aider"
     return ""
+
+# Runners that can launch a CLI binary, where the launched tool is determined
+# by the first non-runner argument (e.g. `npx claude`, `bunx claude`).
+_CLAUDE_RUNNERS = {
+    "npx", "npx.cmd", "npmx", "bunx", "bun", "npm", "yarn", "pnpm",
+    "node", "deno", "bunx.cmd", "npx-cli",
+}
+
+# Flags that cause Claude Code to resume / fork an existing session. These are
+# stripped so a launch ALWAYS starts a fresh session. Flags that take a value
+# (session id / prompt) consume their following token too.
+_CLAUDE_RESUME_FLAGS = {"--continue", "-c", "--resume", "-r"}
+# Value-less resume-related flags.
+_CLAUDE_RESUME_SINGLE_FLAGS = {"--fork-session", "--append-system-prompt"}
+
+
+def _is_claude_launch(toks):
+    """Return True if the given token list (a parsed command) launches Claude
+    Code. Conservative: returns False for commands that merely mention 'claude'
+    without actually invoking the claude binary/runner."""
+    if not toks:
+        return False
+    base = os.path.basename(toks[0]).lower()
+    # Direct claude invocation, e.g. `claude`, `claude code`, `./claude`,
+    # `/usr/local/bin/claude`.
+    if base == "claude" or base == "claude.exe":
+        return True
+    if base in _CLAUDE_RUNNERS:
+        # Runner: the tool is the first non-flag, non-runner argument.
+        for arg in toks[1:]:
+            low = arg.lower()
+            # Skip runner's own flags/values conservatively.
+            if low.startswith("-"):
+                continue
+            if low in ("exec", "dlx", "run", "--", "x"):
+                continue
+            arg_base = os.path.basename(arg).lower()
+            if arg_base == "claude" or arg_base == "claude-code" or "claude" in arg_base:
+                return True
+            # First non-flag, non-runner token that isn't claude-linked =>
+            # not a claude launch.
+            if "claude" not in arg_base:
+                return False
+        return False
+    # Any other base command is not a claude launch.
+    return False
+
+
+def normalize_claude_fresh(command: str) -> str:
+    """If `command` launches Claude Code, return a version that ALWAYS starts a
+    fresh session (stripping/neutralizing any resume behavior). If the command
+    does not launch claude, return it unchanged.
+
+    Handles `claude`, `claude code`, and runner-wrapped launches such as
+    `npx @anthropic-ai/claude-code`, `bunx claude`, `npm exec claude`,
+    `yarn claude`, `pnpm claude`, `node claude.js`, etc."""
+    command = command.strip()
+    if not command:
+        return command
+
+    # Parse into tokens. shlex.split is preferred; fall back to a plain split
+    # for unusual quoting so we never crash on a user command.
+    try:
+        tokens = shlex.split(command)
+    except Exception:
+        tokens = command.split()
+    if not tokens:
+        return command
+
+    if not _is_claude_launch(tokens):
+        return command
+
+    # We are launching claude and must guarantee a fresh session.
+    out = []
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        low = tok.lower()
+        if low in _CLAUDE_RESUME_FLAGS:
+            # Resume/continue flag. Consume a following value if present and
+            # not itself a flag.
+            i += 1
+            if i < n and tokens[i] and not tokens[i].startswith("-"):
+                i += 1  # drop the session-id value
+            continue
+        if low in ("--fork-session", "--append-system-prompt"):
+            i += 1
+            continue
+        if low.startswith("--resume"):
+            # --resume=abc123 form.
+            i += 1
+            continue
+        out.append(tok)
+        i += 1
+
+    return shlex.join(out)
+
 
 def _lsof_cwd(pid: str) -> str:
     """Best-effort resolve the current working directory of a process via lsof,
@@ -928,6 +1052,7 @@ async def scan_terminals():
     # frontend delivery watcher's /exit + relaunch decision.
     opencode_models.clear()
     opencode_pids.clear()
+    claude_pids.clear()
     for tty, procs in by_tty.items():
         for p in procs:
             args = p["cmd"].split()
@@ -936,6 +1061,13 @@ async def scan_terminals():
             # Match the opencode binary itself (argv[0]) OR a runner like
             # `npx opencode` / `bunx opencode` (argv[1]).
             base0 = args[0].split("/")[-1]
+            arg1 = args[1].split("/")[-1] if len(args) >= 2 else ""
+            is_claude = base0 == "claude" or (
+                base0 in ("npx", "bunx", "npm", "yarn", "pnpm", "node", "bun", "deno")
+                and arg1 == "claude"
+            )
+            if is_claude:
+                claude_pids[tty] = p["pid"]
             if "opencode" not in base0 and (len(args) < 2 or "opencode" not in args[1]):
                 continue
             model = ""
@@ -945,7 +1077,21 @@ async def scan_terminals():
                     break
             opencode_models[tty] = model
             opencode_pids[tty] = p["pid"]
+            # Record the CLI's boot moment: a PID change (or first sighting)
+            # means THIS terminal started a fresh opencode, which created its
+            # own session — the anchor for per-terminal session attribution.
+            prev = _opencode_boot.get(tty)
+            if not prev or prev[0] != p["pid"]:
+                _opencode_boot[tty] = (p["pid"], time.time())
             break
+    # A tty whose opencode CLI exited (or restarted under a new PID) must
+    # forget its old session commitment + boot anchor so the next launch
+    # re-attributes to its own fresh session.
+    for tty in list(_opencode_boot.keys()):
+        if tty not in opencode_pids:
+            _opencode_boot.pop(tty, None)
+            _opencode_term_session.pop(tty, None)
+            _opencode_live_cache.pop(tty, None)
     
     now = time.time()
     for tty, procs in by_tty.items():
@@ -1214,6 +1360,8 @@ async def launch_cli(tty: str, payload: LaunchCommand):
     command = payload.command.strip()
     if not command:
         raise HTTPException(422, "Command is required")
+    # Guarantee Claude Code always launches a fresh session (strip resume).
+    command = normalize_claude_fresh(command)
     # Prefer tmux send-keys (reliable, works inside tmux sessions)
     pane = tmux_pane_targets.get(tty)
     if pane:
@@ -1306,6 +1454,8 @@ async def send_command_to_terminal(tty: str, payload: CommandRequest):
     command = payload.command.strip()
     if not command:
         raise HTTPException(400, "command is required")
+    # Guarantee Claude Code always launches a fresh session (strip resume).
+    command = normalize_claude_fresh(command)
     try:
         send_to_terminal_shell(tty, command)
         return {"success": True}
@@ -1776,6 +1926,252 @@ def _turn_finished(sid: str, after_s: float) -> bool:
             pass
 
 
+# ── Live opencode status (what the CLI is ACTUALLY doing right now) ────────
+# opencode persists every session in ~/.local/share/opencode/opencode.db.
+# While the agent works it continuously updates `part.time_updated` (streaming
+# text/reasoning/tool parts); when its turn completes it stops writing. So:
+#   - a part updated within the last ~12s  → 'working'
+#   - newest message completed / user turn → 'waiting' (at the prompt)
+#   - no recent session in this directory  → 'off'
+# A short TTL cache keeps the per-second broadcast cheap.
+_opencode_live_cache: Dict[str, tuple] = {}  # tty -> (ts, result)
+_OPC_LIVE_TTL_S = 0.8
+_OPC_LIVE_WORKING_MS = 12_000  # part update freshness => actively streaming
+_OPC_LIVE_SESSION_MAX_MS = 20 * 60_000  # only sessions active in last 20 min
+# ── Per-terminal session attribution ────────────────────────────────────────
+# Each terminal's opencode CLI shows ONE session.  Multiple terminals in the
+# SAME directory must NOT share a status: terminal-2 done must stay STOPPED
+# while terminal-3 works.  We therefore COMMIT each tty to a session id and
+# never re-resolve to a "directory-freshest" session (that is the leak that
+# made idle terminals follow busy ones).  A session is attributed to a tty by
+# its CLI boot moment: a fresh `opencode` TUI creates its own session right
+# after boot, so the session created around THIS terminal's boot belongs to
+# THIS terminal.  The commitment is held while the session shows any activity
+# (parts / user messages) within _OPC_SESSION_HOLD_MS, and drops when the
+# CLI's PID changes (restart → new boot → new session).
+_opencode_term_session: Dict[str, tuple] = {}   # tty -> (commit_ts, sid)
+_opencode_boot: Dict[str, tuple] = {}           # tty -> (pid, boot_epoch_s)
+_OPC_SESSION_HOLD_MS = 15 * 60_000
+
+def _commit_opencode_session(tty: str, sid: str) -> None:
+    if sid:
+        _opencode_term_session[tty] = (time.time(), sid)
+
+def _opencode_session_alive(conn, sid: str, cwd: str, now_s: float) -> bool:
+    """Committed session still usable: exists, matches the terminal's cwd,
+    and saw DB activity (parts or messages) within the hold window."""
+    try:
+        row = conn.execute(
+            "SELECT directory, time_updated, time_created FROM session WHERE id = ?",
+            (sid,),
+        ).fetchone()
+        if not row or row[0] != cwd:
+            return False
+        _, up, created = row
+        last = max(up or 0, created or 0)
+        return bool(now_s * 1000 - last < _OPC_SESSION_HOLD_MS)
+    except Exception:
+        return False
+
+def _resolve_opencode_session(conn, cwd: str, boot: tuple or None, committed_sid: str = "") -> str:
+    """Attribute a session to THIS terminal, strongly anchored so a sibling
+    terminal in the same directory can never take it over.
+
+    Resolution order (each step returns the moment it matches):
+      1. The session created at THIS terminal's CLI boot instant
+         [boot-30s, boot+60s] — a fresh TUI creates its own session right
+         then, and sibling terminals boot at different instants, so their
+         sessions fall OUTSIDE this window.
+      2. The tty's own committed session (back-port) when it still exists in
+         this directory — statuses stay stuck to their own conversation even
+         after the 15-min hold expires.
+      3. The session most recently ACTIVE just before boot (a resumed one).
+      4. The newest session in the directory — ONLY for ttys that have never
+         had a session attributed (single-terminal directories stay correct).
+    Sessions already committed to ANOTHER tty are never stolen."""
+    boot_ts = boot[1] if boot else 0.0
+    boot_ms = int(boot_ts * 1000)
+    try:
+        rows = conn.execute(
+            "SELECT id, time_created, time_updated FROM session WHERE directory = ?",
+            (cwd,),
+        ).fetchall()
+    except Exception:
+        return ""
+    taken = {
+        sid for t, (_, sid) in _opencode_term_session.items() if t != committed_sid and sid
+    }
+    if boot_ts:
+        for c in rows:
+            if c[1] and boot_ms - 30_000 <= c[1] <= boot_ms + 60_000 and c[0] not in taken:
+                return c[0]
+    if committed_sid and any(c[0] == committed_sid for c in rows):
+        return committed_sid
+    if boot_ts:
+        best = None
+        for c in rows:
+            if c[1] and c[1] <= boot_ms and c[2] and c[2] >= boot_ms - 5 * 60_000 and c[0] not in taken:
+                if best is None or c[2] > best[2]:
+                    best = c
+        if best:
+            return best[0]
+    if not committed_sid:
+        # Fresh tty that has never had a session: fall back to the newest
+        # session in the directory (single-terminal directories stay correct;
+        # the boot-anchor step above already handles the parallel case).
+        rows.sort(key=lambda c: c[2] or 0, reverse=True)
+        return rows[0][0] if rows else ""
+    # A tty with a committed session keeps its own conversation even when
+    # stale (never drifts to a sibling's session).
+    return committed_sid
+
+def _opencode_live_status(tty: str) -> dict:
+    now = time.time()
+    cached = _opencode_live_cache.get(tty)
+    if cached and now - cached[0] < _OPC_LIVE_TTL_S:
+        return cached[1]
+    result = {"state": "off", "last_update_ms": -1, "last_text": "", "session_id": ""}
+    t = terminals.get(tty)
+    cwd = t.info.cwd if t and t.info.cwd else None
+    # Only report live opencode state for terminals that actually RUN
+    # opencode (process scan) or carry an in-flight app task. Without this
+    # gate, every shell sitting in a directory with an active opencode
+    # session would wrongly report the session's state.
+    ct = t.current_task if t else None
+    known_opencode = tty in opencode_models or (ct is not None and ct.status == "running")
+    if not known_opencode:
+        _opencode_live_cache[tty] = (now, result)
+        return result
+    # Open the DB only when we have a directory to match (avoids leaking a
+    # read-only sqlite fd for bare/unknown terminals on every 1s broadcast).
+    conn = _opencode_db() if cwd else None
+    if not conn:
+        _opencode_live_cache[tty] = (now, result)
+        return result
+    try:
+        sid = ""
+        sess_ts = 0
+        # 1) App task in flight → pin to the session holding its delivered
+        #    prompt (unique per delivery) and commit it.  Correct under
+        #    parallel same-cwd sessions.  Never steal a session that another
+        #    tty already committed as its anchor (identical-prompt delivery).
+        if ct and ct.status == "running" and ct.description:
+            try:
+                sid = _session_for_task(tty, ct) or ""
+            except Exception:
+                sid = ""
+            if sid:
+                others_take = {
+                    s for t, (_, s) in _opencode_term_session.items() if t != tty and s
+                }
+                if sid in others_take:
+                    sid = ""
+            if sid:
+                _commit_opencode_session(tty, sid)
+        # 2) Otherwise the session committed to THIS terminal — used as-is
+        #    while it is still alive.  This is the isolation guarantee: a
+        #    second terminal working in the same directory never moves the
+        #    first one, because we never look at "the freshest session"
+        #    again.
+        committed_sid = ""
+        if not sid:
+            committed = _opencode_term_session.get(tty)
+            if committed:
+                committed_sid = committed[1]
+                if _opencode_session_alive(conn, committed_sid, cwd, now):
+                    sid = committed_sid
+        # 3) No task, no live commitment → attribute from THIS terminal's
+        #    boot anchor (never a sibling's), back-porting the own committed
+        #    session even when stale, and commit it.
+        if not sid:
+            boot = _opencode_boot.get(tty)
+            sid = _resolve_opencode_session(conn, cwd, boot, committed_sid)
+            if sid:
+                _commit_opencode_session(tty, sid)
+        if sid:
+            trow = conn.execute(
+                "SELECT time_updated FROM session WHERE id = ?", (sid,)
+            ).fetchone()
+            sess_ts = trow[0] if trow else 0
+        if sid and sess_ts and now * 1000 - sess_ts < _OPC_LIVE_SESSION_MAX_MS:
+            result["session_id"] = sid
+            result["last_update_ms"] = sess_ts
+            # Newest message + whether its assistant turn finished.  opencode
+            # writes ONE assistant message PER STEP: intermediate steps get
+            # time.completed at step-end (reason='tool-calls'), only the FINAL
+            # step closes with a step-finish part reason='stop'.  So a message
+            # is "at the prompt" only when its last part is step-finish/stop.
+            mrow = conn.execute(
+                """SELECT id, json_extract(data, '$.role'),
+                          json_extract(data, '$.time.completed')
+                   FROM message WHERE session_id = ?
+                   ORDER BY time_created DESC LIMIT 1""",
+                (sid,),
+            ).fetchone()
+            role = mrow[1] if mrow else None
+            completed = bool(mrow[2] if mrow and mrow[2] else None)
+            if role == "assistant" and completed and mrow:
+                lp = conn.execute(
+                    """SELECT json_extract(data, '$.type'),
+                              json_extract(data, '$.reason')
+                       FROM part WHERE message_id = ?
+                       ORDER BY time_created DESC, id DESC LIMIT 1""",
+                    (mrow[0],),
+                ).fetchone()
+                at_prompt = bool(lp and lp[0] == "step-finish" and lp[1] == "stop")
+            else:
+                at_prompt = False
+            # A fresh user message = the prompt landed = at the prompt (the
+            # agent turn starts only after this message is written).
+            if role == "user":
+                result["state"] = "waiting"
+            elif at_prompt:
+                result["state"] = "waiting"
+            else:
+                # Mid-turn (streaming parts or a completed intermediate step)
+                # → still working, unless nothing has been written for a long
+                # while.
+                prow = conn.execute(
+                    "SELECT MAX(time_updated) FROM part WHERE session_id = ?",
+                    (sid,),
+                ).fetchone()
+                last_part = prow[0] or 0
+                if last_part:
+                    result["last_update_ms"] = max(result["last_update_ms"], last_part)
+                if last_part and now * 1000 - last_part < _OPC_LIVE_WORKING_MS:
+                    result["state"] = "working"      # parts still streaming
+                else:
+                    result["state"] = "working"      # mid-turn, no completion yet
+            # Most recent NON-EMPTY assistant text — the live question/status
+            # preview. (opencode writes empty placeholder text parts while
+            # streaming; skip them, anchor on time_created.)
+            trow = conn.execute(
+                """SELECT p.data FROM part p
+                   JOIN message m ON p.message_id = m.id
+                   WHERE p.session_id = ?
+                     AND json_extract(p.data, '$.type') = 'text'
+                     AND json_extract(m.data, '$.role') = 'assistant'
+                     AND length(json_extract(p.data, '$.text')) > 1
+                   ORDER BY p.time_created DESC, p.id DESC LIMIT 1""",
+                (sid,),
+            ).fetchone()
+            if trow:
+                try:
+                    td = json.loads(trow[0])
+                    result["last_text"] = (td.get("text") or "").strip()
+                except Exception:
+                    pass
+    except Exception:
+        result = {"state": "off", "last_update_ms": -1, "last_text": "", "session_id": ""}
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    _opencode_live_cache[tty] = (now, result)
+    return result
+
+
 async def completion_loop():
     """Every 3s: auto-complete running tasks whose agent turn finished.
     Resolves each terminal's opencode session once per task (the prompt text
@@ -1925,6 +2321,10 @@ class AgentConfig(BaseModel):
     chain_mode: bool = True  # when a split completes, check for dependent work
     synthesis: bool = True  # auto-synthesize summary when all splits finish
     poll_interval: float = 15  # seconds between agent loop ticks
+    # Auto "※ recap:" block (session summary + next-step suggestion) generated
+    # in the background after a task completes. Disabled → the agent panel
+    # card stays quiet; the manual summary/suggest endpoints still work.
+    recap: bool = True
 
 agent_config = AgentConfig()
 agent_loop_task: Optional[asyncio.Task] = None  # type: ignore[assignment]
@@ -2480,6 +2880,7 @@ class AgentConfigUpdate(BaseModel):
     chain_mode: Optional[bool] = None
     synthesis: Optional[bool] = None
     poll_interval: Optional[float] = None
+    recap: Optional[bool] = None
 
 
 @app.get("/api/orchestrator/agent/config")
@@ -2735,6 +3136,9 @@ async def complete_task(tty: str, task_id: str, summary: str = ""):
     return {"ok": True}
 
 async def _background_suggestion(tty: str):
+    # "recap" off → no auto next-step suggestion (the "Next step:" recap line).
+    if not agent_config.recap:
+        return
     try:
         t = terminals.get(tty)
         if not t:
@@ -2748,6 +3152,9 @@ async def _background_suggestion(tty: str):
         pass
 
 async def _background_session_summary(tty: str):
+    # "recap" off → no auto session-summary (the "※ recap:" line).
+    if not agent_config.recap:
+        return
     try:
         t = terminals.get(tty)
         if not t:
@@ -3178,6 +3585,101 @@ async def compile_todo(req: TodoCompileRequest):
     return build_fitted_todo_prompt(req.todo_text, req.model, req.context or {}, limits)
 
 
+# --- Run command (IDE ▶ Run button) ---------------------------------------
+class RunCommandRequest(BaseModel):
+    command: str
+    cwd: str = ""
+
+_RUN_TIMEOUT_S = 90  # hard cap so a runaway command can never hang the HTTP request
+
+
+def _is_long_running(command: str) -> bool:
+    """Heuristic: commands the ▶ Run button should NOT use — dev servers that
+    block forever (runserver, --reload, anything ending in 'dev').  For those
+    the user must use the in-IDE terminal; /api/run caps them at 90s instead."""
+    c = command.strip().lower()
+    return "runserver" in c or "--reload" in c or c.endswith("dev")
+
+
+def _run_shell_capture(command: str, cwd: Optional[str]) -> dict:
+    """Run a shell command and capture stdout/stderr/exit code.  BLOCKING —
+    callers must run it via asyncio.to_thread so the event loop stays free.
+    The command is passed straight through to `bash -lc` (same trust model as
+    /api/terminals/{tty}/command): no allowlist, the user's own machine."""
+    start = time.time()
+    timed_out = False
+    stdout, stderr, exit_code = "", "", 0
+    try:
+        proc = subprocess.run(
+            ["bash", "-lc", command],
+            cwd=cwd or None,
+            capture_output=True,
+            text=True,
+            timeout=_RUN_TIMEOUT_S,
+        )
+        stdout = proc.stdout or ""
+        stderr = proc.stderr or ""
+        exit_code = proc.returncode
+    except subprocess.TimeoutExpired as exc:
+        # subprocess.run kills the child on timeout; partial output is on the
+        # exception.  exit 124 = shell convention for "killed by timeout".
+        timed_out = True
+        stdout = exc.stdout or ""
+        stderr = exc.stderr or ""
+        hint = (" (a dev server?) use the in-IDE terminal for long-running "
+                "processes — /api/run only captures completed commands"
+                if _is_long_running(command) else
+                " — use the in-IDE terminal for long-running processes")
+        if not stderr.strip():
+            stderr = f"[timed out after {_RUN_TIMEOUT_S}s{hint}]"
+        else:
+            stderr = stderr.rstrip() + f"\n[timed out after {_RUN_TIMEOUT_S}s{hint}]"
+        exit_code = 124
+    except Exception as exc:
+        stderr, exit_code = f"{exc}\n", 1
+    return {
+        "ok": True,
+        "stdout": stdout,
+        "stderr": stderr,
+        "exitCode": exit_code,
+        "exit_code": exit_code,  # snake_case mirror — CodeRunner.tsx reads data.exit_code
+        "duration_ms": int((time.time() - start) * 1000),
+        "timeout": timed_out,
+    }
+
+
+@app.post("/api/run")
+async def run_command(payload: RunCommandRequest):
+    """Run an arbitrary shell command locally and return its captured output.
+
+    Used by the IDE's ▶ Run button (web mode).  Same trust model as the
+    existing /api/terminals/{tty}/command endpoint: this server binds to
+    127.0.0.1 by default and only a local/Tauri page may call it (origin
+    guard), so the command is executed as-is via `bash -lc` with NO allowlist
+    — `python3 manage.py migrate`, `gcc`, `javac`, whatever the user runs in
+    their editor must Just Work.
+
+    Long-running commands (dev servers) are capped at 90s and the response
+    carries timeout:true so the frontend can tell the user to use the in-IDE
+    terminal instead.
+    """
+    command = (payload.command or "").strip()
+    if not command:
+        raise HTTPException(400, detail="command is required")
+
+    cwd = None
+    if payload.cwd and payload.cwd.strip():
+        try:
+            cwd = Path(payload.cwd).resolve()
+        except Exception:
+            cwd = None
+        if not cwd or not cwd.exists() or not cwd.is_dir():
+            raise HTTPException(400, detail=f"cwd is not a valid directory: {payload.cwd}")
+
+    result = await asyncio.to_thread(_run_shell_capture, command, str(cwd) if cwd else None)
+    return JSONResponse(result)
+
+
 @app.patch("/api/terminals/{tty}/model")
 async def set_terminal_model(tty: str, model: str = ""):
     """Store the selected model for a terminal (session-id aware)."""
@@ -3388,22 +3890,60 @@ class FileContent(BaseModel):
     path: str
     content: str
 
+def _allowed_roots() -> List[Path]:
+    """Home + each registered workspace project path (workspaces may live
+    outside ~, e.g. /Applications/XAMPP/xamppfiles/htdocs/...).  Roots are
+    derived from stored_workspaces, so they auto-update on workspace save
+    and persist via state.json — no new persistence needed."""
+    roots = [Path.home()]
+    for ws in stored_workspaces:
+        pp = (ws or {}).get("projectPath") or ""
+        if pp:
+            try:
+                roots.append(Path(pp).expanduser().resolve())
+            except Exception:
+                pass
+    return roots
+
 def _safe_path(p: str) -> Path:
     """Resolve a home-relative path, preventing directory traversal.
 
-    Containment is checked on path COMPONENTS (via relative_to), not a string
-    prefix: a plain startswith() would wrongly accept a sibling like
-    /Users/<home>-evil.  Also rejects absolute inputs and '..' escapes, and
-    (because .resolve() follows symlinks first) blocks in-home symlinks that
-    point outside the home tree."""
-    home = Path.home().resolve()
-    target = (home / p).resolve()
-    if target != home:
+    Containment is checked on the un-resolved path (via relative_to), not a
+    string prefix: a plain startswith() would wrongly accept a sibling like
+    /Users/<home>-evil.  Also rejects '..' escapes.
+
+    The path is allowed if it is under the home directory OR under any
+    registered workspace project root (workspaces may live outside ~).
+
+    We check BEFORE following symlinks so that in-home symlinks are allowed
+    to point outside the home tree (e.g. ~/portfolio-link → /Applications/…).
+    """
+    # Check the path as-written is under home or an allowed workspace root
+    # (prevents ../../etc/passwd etc.).
+    for root in _allowed_roots():
         try:
-            target.relative_to(home)
+            (root / p).relative_to(root)
         except ValueError:
-            raise HTTPException(403, "Access denied: path outside home")
-    return target
+            continue
+        # Collapse any '..' lexically (normpath does NOT touch the filesystem
+        # or follow symlinks) so a traversal like ../../etc that escapes the
+        # root is still rejected even though relative_to() treats '..' as a
+        # literal component name.
+        norm = os.path.normpath(os.path.join(str(root), p))
+        if norm != str(root) and not norm.startswith(str(root) + os.sep):
+            continue
+        # Now resolve symlinks and return the final target
+        return Path(norm).resolve()
+    raise HTTPException(403, "Access denied: path outside home")
+
+def _display_path(p: Path) -> str:
+    """Return a stable path string for API responses: home-relative when the
+    path lies under home, otherwise the absolute path (e.g. a workspace
+    project root outside ~ like /Applications/XAMPP/xamppfiles/htdocs/been)."""
+    try:
+        return str(p.relative_to(Path.home().resolve()))
+    except ValueError:
+        return str(p)
 
 @app.get("/api/files")
 async def list_files(path: str = ""):
@@ -3416,7 +3956,7 @@ async def list_files(path: str = ""):
     if not p.exists():
         raise HTTPException(404, "Path not found")
     if p.is_file():
-        return {"path": str(p.relative_to(Path.home())), "files": [
+        return {"path": _display_path(p), "files": [
             {"name": p.name, "is_dir": False, "size": p.stat().st_size, "mtime": p.stat().st_mtime}
         ]}
     items = []
@@ -3431,7 +3971,7 @@ async def list_files(path: str = ""):
             })
     except PermissionError:
         raise HTTPException(403, "Permission denied")
-    return {"path": str(p.relative_to(Path.home())) or "", "files": items}
+    return {"path": _display_path(p), "files": items}
 
 @app.get("/api/file")
 async def get_file(path: str):
@@ -3442,14 +3982,39 @@ async def get_file(path: str):
         content = p.read_text(encoding="utf-8", errors="replace")
     except Exception as e:
         raise HTTPException(400, str(e))
-    return {"path": str(p.relative_to(Path.home())), "content": content}
+    return {"path": _display_path(p), "content": content}
 
 @app.put("/api/file")
 async def put_file(payload: FileContent):
     p = _safe_path(payload.path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(payload.content, encoding="utf-8")
-    return {"ok": True, "path": str(p.relative_to(Path.home()))}
+    return {"ok": True, "path": _display_path(p)}
+
+# MIME type map for common image extensions
+_IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+    ".avif": "image/avif",
+}
+
+
+@app.get("/api/file/blob")
+async def get_file_blob(path: str):
+    """Serve a file as raw binary — used for images and other non-text files."""
+    p = _safe_path(path)
+    if not p.exists() or not p.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    data = p.read_bytes()
+    ext = p.suffix.lower()
+    media_type = _IMAGE_MIME.get(ext, "application/octet-stream")
+    return StreamingResponse(io.BytesIO(data), media_type=media_type)
 
 @app.post("/api/file/rename")
 async def rename_file(payload: dict):
@@ -3483,7 +4048,7 @@ async def rename_file(payload: dict):
             raise HTTPException(409, "A file with that name already exists")
 
         old.rename(new)
-        return JSONResponse({"ok": True, "path": str(new.relative_to(Path.home()))})
+        return JSONResponse({"ok": True, "path": _display_path(new)})
     except HTTPException:
         raise
     except Exception as e:
@@ -3523,7 +4088,7 @@ async def create_file(payload: FileContent):
             raise HTTPException(409, f"File already exists: {p}")
         content = payload.content if hasattr(payload, "content") else ""
         p.write_text(content, encoding="utf-8")
-        return {"ok": True, "path": str(p.relative_to(Path.home()))}
+        return {"ok": True, "path": _display_path(p)}
     except HTTPException:
         raise
     except Exception as e:
@@ -3561,7 +4126,7 @@ async def create_dir(payload: dict):
     try:
         p = _safe_path(path_str)
         p.mkdir(parents=True, exist_ok=True)
-        return {"ok": True, "path": str(p.relative_to(Path.home()))}
+        return {"ok": True, "path": _display_path(p)}
     except HTTPException:
         raise
     except Exception as e:
@@ -3742,7 +4307,7 @@ async def unstage_files(paths: str = ""):
 # --- Project-wide search endpoint ---
 
 @app.get("/api/search")
-async def search_files(query: str = "", path: str = "", max_results: int = 50):
+async def search_files(query: str = "", path: str = "", max_results: int = 100):
     """Search file contents across workspace. Max depth 5, max 500 files scanned."""
     try:
         search_root = _safe_path(path) if path else Path.home()
@@ -3751,50 +4316,104 @@ async def search_files(query: str = "", path: str = "", max_results: int = 50):
         
         query_lower = query.lower()
         results = []
-        excluded = {"node_modules", ".git", "venv", ".venv", "__pycache__", "dist", "build", ".DS_Store", "target", ".freebuff", "graphify-out"}
+        # Directories the walker must NEVER descend into (pruned before traversal).
+        excluded = {
+            "node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "build",
+            ".next", ".nuxt", "target", ".freebuff", "graphify-out",
+            # Hygiene under a home root: caches / archives / system dirs.
+            ".Trash", ".cache", "Caches", ".idea", ".vscode", "Pods",
+            # Tool registries / package caches — never source code, huge in ~.
+            ".npm", ".nvm", ".bun", ".cargo", ".rustup", ".gradle", ".m2",
+            ".local", ".hermes", ".lmstudio", ".pnpm", "pnpm", ".yarn",
+            ".conda", ".oh-my-zsh",
+            # macOS app-data dirs (inside ~/Library) — never project source.
+            "Application Support", "Containers",
+        }
+        # File suffixes that are binary / archive — skip without reading (cheap).
+        binary_suffixes = {
+            ".pyc", ".o", ".so", ".dll", ".exe", ".bin", ".map", ".min.js",
+            ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar",
+            ".jar", ".war", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".icns",
+            ".pdf", ".woff", ".woff2", ".ttf",
+        }
         scanned = 0
         max_files = 500
         max_depth = 5
         
-        for fpath in search_root.rglob("*"):
+        # os.walk with topdown=True lets us MUTATE dirnames in-place so the
+        # walker never descends into excluded dirs — far cheaper than rglob
+        # walking the whole tree and checking each file after the fact.
+        for root, dirnames, filenames in os.walk(search_root, topdown=True):
             if scanned >= max_files:
                 break
-            if fpath.is_dir():
-                continue
-            # Skip excluded dirs
-            rel = str(fpath.relative_to(search_root))
-            # Cross-platform depth/segments: use os.sep (backslash on Windows)
-            # instead of hardcoding "/" — Path.relative_to returns OS-native
-            # separators, so str(rel).split("/") returns a single element and
-            # depth/exclusion checks silently break on Windows.
-            rel_parts = rel.split(os.sep)
-            depth = len(rel_parts)
-            if depth > max_depth:
-                continue
-            if any(ex in rel_parts for ex in excluded):
-                continue
-            # Skip binary-like extensions
-            if fpath.suffix in {".pyc", ".o", ".so", ".dll", ".exe", ".bin", ".map", ".min.js", ".png", ".jpg", ".ico", ".icns"}:
-                continue
-            if len(results) >= max_results:
-                break
-            scanned += 1
-            try:
-                content = fpath.read_text(errors="ignore")
-                lines = content.split("\n")
-                for i, line in enumerate(lines, 1):
-                    if query_lower in line.lower():
-                        idx = line.lower().index(query_lower)
-                        results.append({
-                            "file": rel,
-                            "line": i,
-                            "content": line.strip()[:200],
-                            "match": line[max(0,idx-20):idx+len(query)+20].strip(),
-                        })
-                        if len(results) >= max_results:
-                            break
-            except (OSError, UnicodeDecodeError):
-                continue
+            # Relative depth of this directory from search_root.
+            rel_root = os.path.relpath(root, search_root)
+            depth = 0 if rel_root == os.curdir else len(rel_root.split(os.sep))
+            
+            # PRUNE excluded dirs + anything beyond max_depth so os.walk will
+            # not recurse into them.
+            pruned = []
+            for d in dirnames:
+                if d in excluded:
+                    continue
+                # Generic venv catch: hidden dot-dirs ending in
+                # "venv"/"env" (.pyenv, .litellm-venv, .mlx-env, ...).
+                if d.startswith(".") and (d.endswith("venv") or d.endswith("env")):
+                    continue
+                if depth + 1 > max_depth:
+                    continue
+                pruned.append(d)
+            dirnames[:] = pruned
+            
+            for fname in filenames:
+                if scanned >= max_files or len(results) >= max_results:
+                    break
+                # Files are one level deeper than their dir — keep the same
+                # per-file depth cutoff the old rglob version used.
+                if depth + 1 > max_depth:
+                    continue
+                suffix = os.path.splitext(fname)[1].lower()
+                # Skip binary / archive files by extension (cheap, no read).
+                # Note splitext only splits the LAST dot, so .min.js is
+                # handled by an explicit endswith below.
+                if suffix in binary_suffixes or fname.endswith(".min.js"):
+                    continue
+                # macOS metadata file — never useful to search (binary anyway).
+                if fname == ".DS_Store":
+                    continue
+                rel = os.path.join(rel_root, fname) if rel_root != os.curdir else fname
+                fpath = os.path.join(root, fname)
+                
+                # Cheap binary sniff: a NUL byte in the first 2048 bytes means
+                # it is almost certainly not a text file — skip it.
+                try:
+                    with open(fpath, "rb") as fh:
+                        head = fh.read(2048)
+                    if b"\x00" in head:
+                        continue
+                except OSError:
+                    continue
+                
+                scanned += 1
+                try:
+                    content = head.decode("utf-8", errors="ignore")
+                    if len(head) == 2048:
+                        with open(fpath, "r", errors="ignore") as fh:
+                            content = fh.read()
+                    lines = content.split("\n")
+                    for i, line in enumerate(lines, 1):
+                        if query_lower in line.lower():
+                            idx = line.lower().index(query_lower)
+                            results.append({
+                                "file": str(fpath),
+                                "line": i,
+                                "content": line.strip()[:200],
+                                "match": line[max(0,idx-20):idx+len(query)+20].strip(),
+                            })
+                            if len(results) >= max_results:
+                                break
+                except (OSError, UnicodeDecodeError):
+                    continue
         
         return {"results": results[:max_results], "scanned": scanned}
     except Exception as e:
@@ -4841,9 +5460,12 @@ class OpencodeMessagePayload(BaseModel):
     system: str | None = None
 
 
-@app.post("/api/opencode/session/{session_id}/message")
 async def _post_opencode_message(session_id: str, body: dict, *, timeout: float = 300) -> dict:
-    """POST a message body to the OpenCode server, raising on failure."""
+    """POST a message body to the OpenCode server, raising on failure.
+
+    This is an internal helper — NOT a standalone HTTP endpoint.
+    Callers should use `opencode_send_message` instead.
+    """
     headers = _opencode_auth()
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(

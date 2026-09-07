@@ -37,5 +37,10 @@ tempfile = "3"
 opt-level = 2
 lto = true
 codegen-units = 1
-panic = "abort"
+# panic=unwind (NOT abort): with panic=abort a panic on ANY thread — including a
+# background tokio worker like the sidecar command-relay task — aborts the whole
+# process with SIGABRT at launch (the intermittent crash we fixed). Tokio already
+# isolates panics per-task; unwind lets the panic hook log the cause and keeps the
+# app alive instead of killing it.
+panic = "unwind"
 strip = true

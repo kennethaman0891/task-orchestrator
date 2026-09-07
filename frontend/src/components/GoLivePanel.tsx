@@ -6,6 +6,12 @@ interface Props {
   projectPath?: string;
   /** Active file path */
   activeFile?: string | null;
+  /** Parent shows a LARGE preview of the live site (in the editor center). */
+  onOpenPreview?: () => void;
+  /** Parent captures the running server's URL/port to build the large preview. */
+  onPreviewReady?: (info: { url: string; port: number }) => void;
+  /** Callback to navigate to a URL in the embedded browser tab */
+  onBrowserNavigate?: (url: string) => void;
 }
 
 /**
@@ -16,15 +22,18 @@ interface Props {
  * Uses the backend's /api/serve/start endpoint which spawns
  * `python3 -m http.server` in the project directory.
  */
-export function GoLivePanel({ projectPath, activeFile }: Props) {
+export function GoLivePanel({ projectPath, activeFile, onOpenPreview, onPreviewReady, onBrowserNavigate }: Props) {
   const [running, setRunning] = useState(false);
   const [port, setPort] = useState(18920);
   const [url, setUrl] = useState('');
   const [error, setError] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [iframeError, setIframeError] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const portRef = useRef(0);
+  const onPreviewReadyRef = useRef(onPreviewReady);
+  onPreviewReadyRef.current = onPreviewReady;
 
   // Cleanup: stop server when component unmounts
   useEffect(() => {
@@ -72,6 +81,9 @@ export function GoLivePanel({ projectPath, activeFile }: Props) {
         portRef.current = data.port;
         setRunning(true);
         setError('');
+        // Hand the running server URL/port up so the IDE can build a large
+        // in-editor preview.
+        onPreviewReadyRef.current?.({ url: data.url, port: data.port });
       } else {
         throw new Error(data.detail || 'Failed to start server');
       }
@@ -103,6 +115,24 @@ export function GoLivePanel({ projectPath, activeFile }: Props) {
   // Determine the URL to show in the iframe
   const iframeUrl = (() => {
     if (!running || !url) return '';
+    let baseUrl = url;
+
+    // HTTPS upgrade logic: if iframe src is http:// and target is NOT localhost,
+    // try upgrading to https:// first (since Tauri app is tauri://localhost - secure context)
+    if (baseUrl.startsWith('http://')) {
+      try {
+        const parsed = new URL(baseUrl);
+        const hostname = parsed.hostname;
+        const isLocalhost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+        if (!isLocalhost) {
+          // Try HTTPS first for remote sites
+          baseUrl = baseUrl.replace('http://', 'https://');
+        }
+      } catch {
+        // Invalid URL, keep original
+      }
+    }
+
     if (activeFile) {
       const name = activeFile.split('/').pop() || '';
       const ext = name.split('.').pop()?.toLowerCase() || '';
@@ -111,10 +141,10 @@ export function GoLivePanel({ projectPath, activeFile }: Props) {
         const relPath = projectIdx >= 0
           ? activeFile.slice(projectIdx + (projectPath?.length || 0) + 1)
           : name;
-        return `${url}/${relPath}`;
+        return `${baseUrl}/${relPath}`;
       }
     }
-    return `${url}/`;
+    return `${baseUrl}/`;
   })();
 
   return (
@@ -127,11 +157,20 @@ export function GoLivePanel({ projectPath, activeFile }: Props) {
         {running && (
           <span
             className="go-live-url"
-            onClick={() => window.open(url, '_blank')}
-            title="Open in external browser"
+            onClick={() => onBrowserNavigate?.(url)}
+            title="Open in embedded browser"
           >
             {url}
           </span>
+        )}
+        {running && (
+          <button
+            className="go-live-btn open-preview"
+            onClick={onOpenPreview}
+            title="Open a large preview in the editor"
+          >
+            🌐 Open in Editor
+          </button>
         )}
         {running ? (
           <button className="go-live-btn stop" onClick={stopServer}>⏹ Stop</button>
@@ -157,14 +196,43 @@ export function GoLivePanel({ projectPath, activeFile }: Props) {
       )}
       {running && !error && (
         <div className="go-live-iframe-wrap">
-          <iframe
-            ref={iframeRef}
-            key={refreshKey}
-            className="go-live-iframe"
-            src={iframeUrl}
-            title="Go Live Preview"
-            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-          />
+          {iframeError && (
+            <div className="go-live-iframe-error">
+              <div>⚠️ Failed to load preview</div>
+              <div style={{ fontSize: 12, opacity: 0.8, marginTop: 8, lineHeight: 1.4 }}>The site may block iframe embedding (X-Frame-Options / CSP headers) or the connection was refused.</div>
+              <div style={{ fontSize: 11, opacity: 0.6, marginTop: 8 }}>Try opening in the embedded Browser tab instead.</div>
+              <button
+                className="go-live-btn open-preview"
+                onClick={() => onBrowserNavigate?.(iframeUrl)}
+                style={{ marginTop: 12 }}
+              >
+                🌐 Open in Browser Tab
+              </button>
+              <button
+                className="go-live-btn"
+                onClick={() => {
+                  setIframeError(false);
+                  setRefreshKey((k) => k + 1);
+                }}
+                style={{ marginTop: 8 }}
+              >
+                ↻ Retry in Iframe
+              </button>
+            </div>
+          )}
+          {!iframeError && (
+            <iframe
+              ref={iframeRef}
+              key={refreshKey}
+              className="go-live-iframe"
+              src={iframeUrl}
+              title="Go Live Preview"
+              sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-top-navigation-by-user-activation allow-downloads allow-presentation"
+              referrerPolicy="origin"
+              onLoad={() => setIframeError(false)}
+              onError={() => setIframeError(true)}
+            />
+          )}
         </div>
       )}
       {!running && !error && !loading && (

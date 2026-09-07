@@ -51,8 +51,65 @@ pub struct AppState {
     pub backend: Mutex<Option<std::process::Child>>,
 }
 
+/// Install a non-aborting global panic hook.
+///
+/// A panic on a background tokio worker (e.g. the sidecar command relay or a
+/// terminal auto-create task) would otherwise run the default hook, which calls
+/// `abort()` and takes down the whole app with SIGABRT at launch — exactly the
+/// intermittent crash signature we saw. Instead we log the full panic
+/// (file:line + message + backtrace) to `~/.local/share/tto/rust-panics.log`
+/// and swallow it, so a single misbehaving background task can never crash the
+/// process. Real bugs are still visible to us through the log.
+fn install_panic_hook() {
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // Only the main thread may abort the process; background workers must not.
+    let main_thread = std::thread::current().id();
+
+    std::panic::set_hook(Box::new(move |info| {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let thread = std::thread::current();
+        let is_worker = thread.id() != main_thread;
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let mut msg = String::new();
+        msg.push_str(&format!(
+            "[panic-hook] ts={ts} worker={is_worker} thread={:?}\n  {}\n  {backtrace}\n",
+            thread.name().unwrap_or("<unnamed>"),
+            info
+        ));
+        // Persistent log so we can always diagnose panics later.
+        let log_path: PathBuf =
+            home_dir().join(".local/share/tto/rust-panics.log");
+        if let Some(parent) = log_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            let _ = writeln!(f, "{msg}");
+        }
+        if is_worker {
+            // Swallow background-worker panics: never let them abort the app.
+            eprintln!("[tto] background worker panicked (continuing):\n{msg}");
+        } else {
+            // Main-thread panic still aborts so the failure is not silently
+            // swallowed — but the message is now captured for diagnosis.
+            eprintln!("[tto] main-thread panic:\n{msg}");
+            std::process::abort();
+        }
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    install_panic_hook();
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())

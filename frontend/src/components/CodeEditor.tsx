@@ -13,7 +13,8 @@ import { autocompletion, closeBrackets } from '@codemirror/autocomplete';
 import { linter, lintGutter } from '@codemirror/lint';
 import { showMinimap } from '@oeyoews/codemirror-minimap';
 import { getFile, putFile } from '../api/client';
-import { apiBase } from '../api/base';
+import { apiBase, isTauri } from '../api/base';
+import { convertFileSrc } from '@tauri-apps/api/core';
 
 function detectLang(filename: string) {
   const ext = filename.split('.').pop()?.toLowerCase() || '';
@@ -31,6 +32,26 @@ const simpleLinter = linter(() => {
   // This provides the infrastructure; the lint dot shows it's wired
   return [];
 });
+
+/**
+ * Paths whose unsaved buffer the user explicitly chose to DISCARD (via the
+ * close-confirm dialog). The unmount flush in the load-effect cleanup skips
+ * these so a confirmed "Discard unsaved changes" actually discards.
+ */
+const discardOnClose = new Set<string>();
+export function markDiscardOnClose(path: string) {
+  discardOnClose.add(path);
+}
+
+/** Jump the editor cursor to a 1-based line (clamped to the document). */
+function jumpToLine(view: EditorView, line: number) {
+  try {
+    const l = view.state.doc.line(Math.max(1, line));
+    view.dispatch({ selection: { anchor: l.from }, scrollIntoView: true });
+  } catch {
+    /* line out of range */
+  }
+}
 
 /** Returns a small emoji icon for common file extensions. */
 export function fileIcon(name: string): string {
@@ -60,6 +81,9 @@ interface Props {
   gotoLine?: number;
   /** Called when content has unsaved changes — used for tab dirty indicator. */
   onChange?: (dirty: boolean) => void;
+  /** Called with the 1-based line/column of the cursor whenever the
+      selection moves — powers the live Ln/Col readout in the status bar. */
+  onCursor?: (line: number, col: number) => void;
 }
 
 /** Image extensions that should be previewed instead of opened in CodeMirror. */
@@ -70,24 +94,30 @@ function isImageFile(filename: string): boolean {
   return IMAGE_EXTS.has(ext);
 }
 
-export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }: Props) {
+export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, onCursor }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const saveTimerRef = useRef<number | undefined>(undefined);
   const hasChangesRef = useRef(false);
+  // Serializes EditorView creation so two views can never attach to one host
+  // (initial load + lint-toggle re-create race).
+  const creatingRef = useRef(false);
+  // Live copy of the onCursor callback so the (single-mount) update listener
+  // never reads a stale closure.
+  const onCursorRef = useRef(onCursor);
+  onCursorRef.current = onCursor;
 
   // ── Image preview detection ─────────────────────────────────────────────
   const isImage = isImageFile(name);
   const imageExt = name.split('.').pop()?.toLowerCase() || '';
   const isSvg = imageExt === 'svg';
 
-  // ── Breadcrumbs ────────────────────────────────────────────────────────
-  const parts = path.split('/').filter(Boolean);
-
   // ── Auto-save ──────────────────────────────────────────────────────────
   const [autoSave, setAutoSave] = useState(() => {
     try { return localStorage.getItem('autoSave') !== 'false'; } catch { return true; }
   });
+  // Live copy of the toggle for the (stale-closure-prone) update listener.
+  const autoSaveRef = useRef(autoSave);
 
   const toggleAutoSave = useCallback(() => {
     setAutoSave((prev) => {
@@ -108,6 +138,8 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }:
     if (!host) return;
 
     let cancelled = false;
+    if (creatingRef.current) return; // another view is mid-creation for this host
+    creatingRef.current = true;
 
     getFile(path).then(({ content }) => {
       if (cancelled) return;
@@ -139,14 +171,23 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }:
             showOverlay: 'mouse-over',
           }),
           EditorView.updateListener.of((update) => {
+            if (update.selectionSet || update.docChanged) {
+              // Live Ln/Col readout: 1-based line/column of the cursor head.
+              const head = update.state.selection.main.head;
+              const lineObj = update.state.doc.lineAt(head);
+              onCursorRef.current?.(lineObj.number, head - lineObj.from + 1);
+            }
             if (update.docChanged) {
               hasChangesRef.current = true;
               onChange?.(true);
-              if (autoSave) {
+              if (autoSaveRef.current) {
                 clearTimeout(saveTimerRef.current);
                 saveTimerRef.current = window.setTimeout(() => {
-                  if (!cancelled && hasChangesRef.current && autoSave && viewRef.current) {
-                    doSave(viewRef.current, path, name, onToast);
+                  if (hasChangesRef.current && autoSaveRef.current && viewRef.current) {
+                    doSave(viewRef.current, path, name, onToast, () => {
+                      hasChangesRef.current = false;
+                      onChange?.(false);
+                    });
                   }
                 }, 2000);
               }
@@ -156,13 +197,30 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }:
       });
       const view = new EditorView({ state, parent: host });
       viewRef.current = view;
+      if (gotoLine) jumpToLine(view, gotoLine);
     }).catch(() => {
       if (!cancelled) onToast(`Failed to load ${path}`, true);
+    }).finally(() => {
+      if (!cancelled) creatingRef.current = false;
     });
 
     return () => {
       cancelled = true;
+      creatingRef.current = false;
       clearTimeout(saveTimerRef.current);
+      const view = viewRef.current;
+      if (view && hasChangesRef.current) {
+        if (discardOnClose.has(path)) {
+          // User confirmed discarding this file's changes — do NOT flush.
+          discardOnClose.delete(path);
+        } else {
+          // Flush unsaved edits before destroying the view (autosave off, or a
+          // pending autosave timer). Capture the doc BEFORE destroying.
+          const content = view.state.doc.toString();
+          hasChangesRef.current = false;
+          void putFile(path, content).then(() => onChange?.(false)).catch(() => {});
+        }
+      }
       viewRef.current?.destroy();
       viewRef.current = null;
     };
@@ -179,27 +237,28 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }:
     (window as any).__tto_pending_goto_line = null;
   }, [gotoLine]);
 
-  // Re-sync autoSave state when it changes externally
+  // Keep the ref in sync with the toggle so the (single-mount) update listener
+  // always reads the CURRENT setting — fixes stale-closure autosave toggling.
   useEffect(() => {
-    hasChangesRef.current = false;
+    autoSaveRef.current = autoSave;
     clearTimeout(saveTimerRef.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoSave]);
 
-  // Re-create editor view when lint toggle changes so extensions are re-bound
+  // Re-create editor view when lint toggle changes so extensions are re-bound.
+  // Uses the CURRENT buffer (NOT a re-fetch from disk) so unsaved edits survive
+  // the toggle. Serialized with creatingRef so two views can't share a host.
   useEffect(() => {
-    if (!viewRef.current) return;
+    const view = viewRef.current;
     const host = hostRef.current;
-    if (!host) return;
-    viewRef.current.destroy();
+    if (!view || !host) return; // nothing mounted yet (initial load in flight)
+    if (creatingRef.current) return; // load effect is creating — it attaches with fresh config
+    const doc = view.state.doc.toString();
+    viewRef.current?.destroy();
     viewRef.current = null;
-    // Trigger the load effect by clearing — the path/name dependency will re-run
-    // instead, we just re-run the load manually
-    let cancelled = false;
-    getFile(path).then(({ content }) => {
-      if (cancelled) return;
+    creatingRef.current = true;
+    try {
       const state = EditorState.create({
-        doc: content,
+        doc,
         extensions: [
           lineNumbers(),
           highlightActiveLine(),
@@ -220,13 +279,22 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }:
             showOverlay: 'mouse-over',
           }),
           EditorView.updateListener.of((update) => {
+            if (update.selectionSet || update.docChanged) {
+              const head = update.state.selection.main.head;
+              const lineObj = update.state.doc.lineAt(head);
+              onCursorRef.current?.(lineObj.number, head - lineObj.from + 1);
+            }
             if (update.docChanged) {
               hasChangesRef.current = true;
-              if (autoSave) {
+              onChange?.(true);
+              if (autoSaveRef.current) {
                 clearTimeout(saveTimerRef.current);
                 saveTimerRef.current = window.setTimeout(() => {
-                  if (!cancelled && hasChangesRef.current && autoSave && viewRef.current) {
-                    doSave(viewRef.current, path, name, onToast);
+                  if (hasChangesRef.current && autoSaveRef.current && viewRef.current) {
+                    doSave(viewRef.current, path, name, onToast, () => {
+                      hasChangesRef.current = false;
+                      onChange?.(false);
+                    });
                   }
                 }, 2000);
               }
@@ -234,12 +302,12 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }:
           }),
         ],
       });
-      const view = new EditorView({ state, parent: host });
-      viewRef.current = view;
-    }).catch(() => {
-      if (!cancelled) onToast(`Failed to load ${path}`, true);
-    });
-    return () => { cancelled = true; };
+      const freshView = new EditorView({ state, parent: host });
+      viewRef.current = freshView;
+      if (gotoLine) jumpToLine(freshView, gotoLine);
+    } finally {
+      creatingRef.current = false;
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lintEnabled]);
 
@@ -247,9 +315,10 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }:
   const handleSave = useCallback(async () => {
     const view = viewRef.current;
     if (!view) return;
-    await doSave(view, path, name, onToast);
-    hasChangesRef.current = false;
-    onChange?.(false);
+    await doSave(view, path, name, onToast, () => {
+      hasChangesRef.current = false;
+      onChange?.(false);
+    });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, name, onToast]);
 
@@ -266,24 +335,17 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }:
 
   // ── Image preview renderer ──────────────────────────────────────────────
   if (isImage) {
-    // Build a URL that the backend or Tauri filesystem can serve
-    const imageUrl = apiBase()
-      ? `${apiBase()}/api/file?path=${encodeURIComponent(path)}`
-      : `file://${path}`;
+    // Tauri: WKWebView blocks file:// URLs — use convertFileSrc (asset protocol).
+    // Web: the sidecar blob endpoint serves the binary with a proper MIME type.
+    const imageUrl = isTauri()
+      ? convertFileSrc(path)
+      : `${apiBase()}/api/file/blob?path=${encodeURIComponent(path)}`;
     return (
       <div className="editor-panel">
         <div className="editor-header">
-          <div className="editor-breadcrumbs">
-            {parts.map((part, i) => (
-              <span key={i}>
-                {i > 0 && <span className="breadcrumb-sep">/</span>}
-                <span className="breadcrumb-part">{part}</span>
-              </span>
-            ))}
-          </div>
           <div className="editor-actions">
             <span className="editor-image-badge">🖼 Image Preview</span>
-            <button className="mini-btn" onClick={onClose}>×</button>
+            <button className="mini-btn" onClick={onClose} title="Close">×</button>
           </div>
         </div>
         <div className="editor-image-preview">
@@ -317,15 +379,6 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }:
   return (
     <div className="editor-panel">
       <div className="editor-header">
-        {/* Breadcrumbs */}
-        <div className="editor-breadcrumbs">
-          {parts.map((part, i) => (
-            <span key={i}>
-              {i > 0 && <span className="breadcrumb-sep">/</span>}
-              <span className="breadcrumb-part">{part}</span>
-            </span>
-          ))}
-        </div>
         <div className="editor-actions">
            {/* Lint dot — clickable button for keyboard accessibility */}
            <button
@@ -350,8 +403,8 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange }:
           >
             {autoSave ? '⟳ Auto' : '⟳'}
           </button>
-          <button className="mini-btn" onClick={handleSave}>Save</button>
-          <button className="mini-btn" onClick={onClose}>×</button>
+          <button className="mini-btn" onClick={handleSave} title="Save (Ctrl/Cmd+S)">Save</button>
+          <button className="mini-btn" onClick={onClose} title="Close">×</button>
         </div>
       </div>
       <div className="editor-host" ref={hostRef} />
@@ -364,11 +417,13 @@ async function doSave(
   path: string,
   name: string,
   onToast: (msg: string, error?: boolean) => void,
+  onSaved?: () => void,
 ) {
   const content = view.state.doc.toString();
   try {
     await putFile(path, content);
     onToast(`Saved ${name}`);
+    onSaved?.();
   } catch {
     onToast(`Failed to save ${name}`, true);
   }

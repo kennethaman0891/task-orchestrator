@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// A node in the project file tree.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileNode {
     pub name: String,
     pub path: String,
@@ -33,6 +34,7 @@ pub enum IssueSeverity {
 
 /// A single issue found in a Django project.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Issue {
     pub severity: IssueSeverity,
     pub file: String,
@@ -44,6 +46,7 @@ pub struct Issue {
 
 /// Info about a URL pattern.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UrlPattern {
     pub pattern: String,
     pub view: String,
@@ -54,6 +57,7 @@ pub struct UrlPattern {
 
 /// Info about a view function or class.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ViewInfo {
     pub name: String,
     pub kind: String, // "function" or "class"
@@ -64,6 +68,7 @@ pub struct ViewInfo {
 
 /// Info about a Django model.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
     pub name: String,
     pub app: String,
@@ -75,6 +80,7 @@ pub struct ModelInfo {
 
 /// Result of extracting a zip file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectInfo {
     pub name: String,
     pub path: String,
@@ -87,6 +93,7 @@ pub struct ProjectInfo {
 
 /// Full analysis report for a project.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AnalysisReport {
     pub project: ProjectInfo,
     pub issues: Vec<Issue>,
@@ -98,6 +105,7 @@ pub struct AnalysisReport {
 
 /// Result of running manage.py checks.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CheckResults {
     pub system_check: String,
     pub migration_check: String,
@@ -107,6 +115,7 @@ pub struct CheckResults {
 
 /// Result of fixing a project.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FixReport {
     pub fixes_applied: usize,
     pub issues_fixed: Vec<String>,

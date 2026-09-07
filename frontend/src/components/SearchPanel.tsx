@@ -4,9 +4,11 @@ import { searchFiles, type SearchResult } from '../api/client';
 interface Props {
   onClose: () => void;
   onOpenFile?: (path: string, name: string, lineNumber?: number) => void;
+  /** Workspace root to scope search to; empty/undefined -> backend falls back to whole home dir. */
+  searchPath?: string;
 }
 
-export function SearchPanel({ onClose, onOpenFile }: Props) {
+export function SearchPanel({ onClose, onOpenFile, searchPath }: Props) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
@@ -27,7 +29,7 @@ export function SearchPanel({ onClose, onOpenFile }: Props) {
     setSearchError(null);
     const timer = setTimeout(async () => {
       try {
-        const data = await searchFiles(query);
+        const data = await searchFiles(query, searchPath);
         setResults(data.results || []);
       } catch (e: any) {
         setSearchError(e.message || 'Search failed');
@@ -36,10 +38,15 @@ export function SearchPanel({ onClose, onOpenFile }: Props) {
       }
     }, 300);
     return () => clearTimeout(timer);
-  }, [query]);
+  }, [query, searchPath]);
 
   const handleResultClick = (result: SearchResult) => {
-    const fullPath = result.file; // relative path from workspace root
+    // Backend may return absolute paths; if not, resolve against searchPath.
+    const fullPath = result.file.startsWith('/')
+      ? result.file
+      : searchPath
+        ? `${searchPath}/${result.file}`
+        : result.file;
     const fileName = fullPath.split('/').pop() || fullPath;
     onOpenFile?.(fullPath, fileName, result.line);
     onClose();
@@ -62,6 +69,8 @@ export function SearchPanel({ onClose, onOpenFile }: Props) {
           />
           <button className="search-close" onClick={onClose}>×</button>
         </div>
+
+        <div className="search-scope">🔍 {searchPath ? `in ${searchPath}` : 'Whole home directory'}</div>
 
         {loading && <div className="search-loading">Searching...</div>}
         {searchError && <div className="search-error">{searchError}</div>}

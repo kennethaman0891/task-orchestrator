@@ -1,6 +1,6 @@
 import { useState, useCallback } from 'react';
 import { apiBase } from '../api/base';
-import { isTauri } from '../terminal/channels';
+import { shellQuote } from '../lib/format';
 
 interface Props {
   /** Current active file path */
@@ -11,35 +11,63 @@ interface Props {
   terminals?: Record<string, any>;
   /** Callback to send command to a terminal */
   onSendCommand?: (tty: string, command: string) => void;
+  /** Preferred terminal (active workspace's first tty) — used over ttys[0] */
+  preferredTty?: string;
 }
 
-/** Map file extensions to their run commands. */
+/** Map file extensions to their run commands. Every user-controlled path is
+ *  shell-quoted (single quotes) so `$`, backticks and spaces in filenames can
+ *  never break out into shell metacharacters. */
 const RUN_COMMANDS: Record<string, (file: string) => string> = {
   // Python
-  py: (f) => `python3 "${f}"`,
-  pyi: (f) => `python3 "${f}"`,
-  // JavaScript / TypeScript
-  js: (f) => `node "${f}"`,
-  mjs: (f) => `node --experimental-modules "${f}"`,
-  cjs: (f) => `node "${f}"`,
-  ts: (f) => `npx tsx "${f}"`,
-  tsx: (f) => `npx tsx "${f}"`,
-  jsx: (f) => `npx tsx "${f}"`,
+  py: (f) => `python3 ${shellQuote(f)}`,
+  pyi: (f) => `python3 ${shellQuote(f)}`,
+  // JavaScript / TypeScript (mjs: --experimental-modules was removed in
+  // modern node — plain `node` handles .mjs natively)
+  js: (f) => `node ${shellQuote(f)}`,
+  mjs: (f) => `node ${shellQuote(f)}`,
+  cjs: (f) => `node ${shellQuote(f)}`,
+  ts: (f) => `npx tsx ${shellQuote(f)}`,
+  tsx: (f) => `npx tsx ${shellQuote(f)}`,
+  jsx: (f) => `npx tsx ${shellQuote(f)}`,
   // Go
-  go: (f) => `go run "${f}"`,
-  // Rust
-  rs: (f) => `rustc "${f}" -o /tmp/tto-run && /tmp/tto-run`,
+  go: (f) => `go run ${shellQuote(f)}`,
+  // Rust (unique output path so parallel runs never clobber each other;
+  // rustc -o already marks the binary executable, no chmod needed)
+  rs: (f) => {
+    const out = `/tmp/tto-run-${Date.now()}`;
+    return `rustc ${shellQuote(f)} -o ${out} && ${out}`;
+  },
   // Shell
-  sh: (f) => `bash "${f}"`,
-  bash: (f) => `bash "${f}"`,
-  zsh: (f) => `zsh "${f}"`,
+  sh: (f) => `bash ${shellQuote(f)}`,
+  bash: (f) => `bash ${shellQuote(f)}`,
+  zsh: (f) => `zsh ${shellQuote(f)}`,
   // Ruby
-  rb: (f) => `ruby "${f}"`,
+  rb: (f) => `ruby ${shellQuote(f)}`,
   // HTML (open in browser)
-  html: (f) => `open "${f}"`,
-  htm: (f) => `open "${f}"`,
+  html: (f) => `open ${shellQuote(f)}`,
+  htm: (f) => `open ${shellQuote(f)}`,
   // PHP
-  php: (f) => `php "${f}"`,
+  php: (f) => `php ${shellQuote(f)}`,
+  // C / C++ (compile to a per-run binary in /tmp, then execute)
+  c: (f) => {
+    const out = `/tmp/tto-c-${Date.now()}`;
+    return `gcc ${shellQuote(f)} -o ${out} && ${out}`;
+  },
+  cpp: (f) => {
+    const out = `/tmp/tto-cpp-${Date.now()}`;
+    return `g++ ${shellQuote(f)} -o ${out} && ${out}`;
+  },
+  // Java: javac writes Foo.class next to the source, then `java Foo` runs it.
+  java: (f) => {
+    const parts = f.split('/');
+    const file = parts.pop() || 'Main.java';
+    const dir = parts.join('/');
+    const base = file.replace(/\.java$/i, '');
+    return `cd ${shellQuote(dir || '.')} && javac ${shellQuote(file)} && java ${shellQuote(base)}`;
+  },
+  // Swift (interpreter mode)
+  swift: (f) => `swift ${shellQuote(f)}`,
 };
 
 /** Detect language from filename. */
@@ -53,6 +81,8 @@ function detectLanguage(filename: string): { lang: string; cmd: ((f: string) => 
     sh: 'Shell', bash: 'Shell', zsh: 'Shell',
     rb: 'Ruby', php: 'PHP',
     html: 'HTML', htm: 'HTML',
+    c: 'C', cpp: 'C++', java: 'Java', swift: 'Swift',
+    // Read-only formats — recognized, but no run command (UI shows "Cannot run")
     css: 'CSS', json: 'JSON',
   };
   return {
@@ -66,7 +96,7 @@ interface OutputLine {
   text: string;
 }
 
-export function CodeRunner({ activeFile, activeFileName, terminals, onSendCommand }: Props) {
+export function CodeRunner({ activeFile, activeFileName, terminals, onSendCommand, preferredTty }: Props) {
   const [output, setOutput] = useState<OutputLine[]>([]);
   const [running, setRunning] = useState(false);
   const [exitCode, setExitCode] = useState<number | null>(null);
@@ -84,45 +114,66 @@ export function CodeRunner({ activeFile, activeFileName, terminals, onSendComman
     const command = cmd(activeFile);
 
     try {
-      if (isTauri()) {
-        // Send to the first available terminal
-        const ttys = terminals ? Object.keys(terminals) : [];
-        if (ttys.length > 0 && onSendCommand) {
-          onSendCommand(ttys[0], command);
-          setOutput((prev) => [
-            ...prev,
-            { type: 'info', text: `Sent to terminal: ${ttys[0]}` },
-            { type: 'stdout', text: `$ ${command}` },
-          ]);
-          // We can't capture output when sending to terminal — just show what we sent
-          setRunning(false);
-          setExitCode(0);
-        } else {
-          setOutput((prev) => [...prev, { type: 'stderr', text: 'No terminal available. Create a terminal first.' }]);
-          setRunning(false);
-        }
-      } else {
-        // Web mode: use the backend API
-        const res = await fetch(`${apiBase()}/api/run`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ command, cwd: activeFile.split('/').slice(0, -1).join('/') }),
-        });
-        const data = await res.json();
-        const lines: OutputLine[] = [];
-        if (data.stdout) lines.push({ type: 'stdout', text: data.stdout });
-        if (data.stderr) lines.push({ type: 'stderr', text: data.stderr });
-        if (!data.stdout && !data.stderr) lines.push({ type: 'info', text: '(no output)' });
-        setOutput((prev) => [...prev, ...lines]);
-        setExitCode(data.exit_code ?? 0);
+      // Prefer the ACTIVE workspace's terminal (threaded via preferredTty);
+      // fall back to ttys[0] ONLY when exactly one terminal exists.
+      const ttys = terminals ? Object.keys(terminals) : [];
+      const targetTty = preferredTty && ttys.includes(preferredTty)
+        ? preferredTty
+        : (ttys.length === 1 ? ttys[0] : '');
+
+      // When a real terminal target exists (any mode), hand the command to the
+      // PTY so it runs interactively (servers, watch loops, etc all work).
+      if (targetTty && onSendCommand) {
+        onSendCommand(targetTty, command);
+        setOutput((prev) => [
+          ...prev,
+          { type: 'info', text: `Sent to terminal: ${targetTty}` },
+          { type: 'stdout', text: `$ ${command}` },
+        ]);
+        // We can't capture output when sending to terminal — just show what we sent
         setRunning(false);
+        setExitCode(0);
+        return;
       }
+
+      // No terminal target — fall back to the backend /api/run (BLOCKING
+      // capture). Works in web mode AND in Tauri when no terminal exists, so
+      // the "No terminal available" dead end is gone.
+      const res = await fetch(`${apiBase()}/api/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command, cwd: activeFile.split('/').slice(0, -1).join('/') }),
+      });
+      if (!res.ok) {
+        // Surface non-2xx instead of failing inside res.json() with a cryptic error
+        let msg = `Run failed (HTTP ${res.status})`;
+        try {
+          const j = await res.json();
+          if (j.detail) msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail);
+          else if (j.message) msg = j.message;
+        } catch { /* non-JSON body */ }
+        throw new Error(msg);
+      }
+      const data = await res.json();
+      const lines: OutputLine[] = [
+        { type: 'info', text: 'No terminal — ran via /api/run' },
+      ];
+      if (data.stdout) lines.push({ type: 'stdout', text: data.stdout });
+      if (data.stderr) lines.push({ type: 'stderr', text: data.stderr });
+      if (!data.stdout && !data.stderr) lines.push({ type: 'info', text: '(no output)' });
+      // The 90s timeout case: tell the user to use the in-IDE terminal instead
+      if (data.timeout) {
+        lines.push({ type: 'info', text: 'Command timed out after 90s — use the in-IDE terminal for long-running servers' });
+      }
+      setOutput((prev) => [...prev, ...lines]);
+      setExitCode(data.exit_code ?? data.exitCode ?? 0);
+      setRunning(false);
     } catch (e: any) {
       setOutput((prev) => [...prev, { type: 'stderr', text: e?.message || 'Run failed' }]);
       setRunning(false);
       setExitCode(1);
     }
-  }, [activeFile, cmd, lang, fileName, terminals, onSendCommand]);
+  }, [activeFile, cmd, lang, fileName, terminals, onSendCommand, preferredTty]);
 
   const handleClear = useCallback(() => {
     setOutput([]);
@@ -158,16 +209,16 @@ export function CodeRunner({ activeFile, activeFileName, terminals, onSendComman
         <>
           <div className="code-runner-output">
             {output.map((line, i) => (
-              <div key={i} className={line.type}>{line.text}</div>
+              <div key={i} className={`runner-line ${line.type}`}>{line.text}</div>
             ))}
           </div>
           <div className="code-runner-status">
             {exitCode !== null && (
               <>
                 {exitCode === 0 ? (
-                  <span className="exit-ok">✓ Exit 0</span>
+                  <span className="runner-exit ok">✓ Exit 0</span>
                 ) : (
-                  <span className="exit-err">✗ Exit {exitCode}</span>
+                  <span className="runner-exit fail">✗ Exit {exitCode}</span>
                 )}
               </>
             )}

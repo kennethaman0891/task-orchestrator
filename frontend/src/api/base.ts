@@ -9,9 +9,11 @@
 
 export const SIDECAR_ORIGIN = 'http://127.0.0.1:8765';
 
-/** True when running inside the Tauri webview (embedded frontend). */
-export const isTauri = (): boolean =>
-  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+// Single source of truth for the Tauri-webview check lives in terminal/channels
+// (used by the IPC layer). Import + re-export here so every /api and component
+// consumer gets the SAME implementation — no duplicate detection logic.
+import { isTauri } from '../terminal/channels';
+export { isTauri };
 
 /** Absolute URL prefix for sidecar REST calls. */
 export function apiBase(): string {

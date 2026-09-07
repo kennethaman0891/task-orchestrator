@@ -21,12 +21,11 @@ interface Props {
   onAddTerminal: () => void;
   onToggleSidebar: () => void;
   onView: (v: View) => void;
-  onCommandPalette?: () => void;
 }
 
 export function WorkspaceBar({
   workspaces, activeId, theme, sidebarOpen, view,
-  onSelect, onNew, onClose, onTemplate, onTheme, onToggleAutoExpand, onSetLayoutMode, onAddTerminal, onToggleSidebar, onView, onCommandPalette,
+  onSelect, onNew, onClose, onTemplate, onTheme, onToggleAutoExpand, onSetLayoutMode, onAddTerminal, onToggleSidebar, onView,
   
 }: Props) {
   const active = workspaces.find((w) => w.id === activeId) || workspaces[0];
@@ -161,15 +160,6 @@ export function WorkspaceBar({
         </div>
         <div className="ws-view">
           <button className={`ws-btn ${view === 'workspace' ? 'active' : ''}`} onClick={() => onView('workspace')} title="Editor + Terminal (Cmd+P for command palette)">⊞</button>
-          {onCommandPalette && (
-            <button
-              className="ws-btn"
-              onClick={onCommandPalette}
-              title="Command Palette (Cmd+P)"
-            >
-              ⌕
-            </button>
-          )}
           <button className={`ws-btn ${view === 'grid' ? 'active' : ''}`} onClick={() => onView('grid')} title="Card grid layout">▦</button>
           <button className={`ws-btn ${view === 'kanban' ? 'active' : ''}`} onClick={() => onView('kanban')} title="Orchestrator board">◫</button>
           <button className={`ws-btn ${view === 'cards' ? 'active' : ''}`} onClick={() => onView('cards')} title="Task center">▤</button>

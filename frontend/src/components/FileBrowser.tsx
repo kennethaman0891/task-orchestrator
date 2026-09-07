@@ -1,13 +1,19 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { listFiles, type FileEntry, uploadProject } from '../api/client';
+import { apiBase } from '../api/base';
 import { splitPath } from '../lib/format';
+import { usePointerFileDrag, type PointerDragItem } from '../hooks/usePointerFileDrag';
+import { CreateItemModal } from './CreateItemModal';
 
 // ── API helpers for file/folder operations ────────────────────────────────
+// NOTE: must prefix with apiBase() so requests reach the sidecar in BOTH dev
+// (Vite proxy on :1420) and release/Tauri mode (served from tauri://localhost,
+// where relative /api URLs would resolve to port 80 and fail silently).
 async function createFile(targetPath: string, name: string, onToast: (msg: string, error?: boolean) => void) {
   const fullPath = targetPath ? `${targetPath}/${name}` : name;
   try {
-    const res = await fetch('/api/file/create', {
+    const res = await fetch(apiBase() + '/api/file/create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: fullPath, content: '' }),
@@ -25,7 +31,7 @@ async function createFile(targetPath: string, name: string, onToast: (msg: strin
 async function createDir(targetPath: string, name: string, onToast: (msg: string, error?: boolean) => void) {
   const fullPath = targetPath ? `${targetPath}/${name}` : name;
   try {
-    const res = await fetch('/api/dir/create', {
+    const res = await fetch(apiBase() + '/api/dir/create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: fullPath }),
@@ -43,7 +49,7 @@ async function createDir(targetPath: string, name: string, onToast: (msg: string
 async function deleteItem(targetPath: string, name: string, _isDir: boolean, onToast: (msg: string, error?: boolean) => void) {
   const fullPath = targetPath ? `${targetPath}/${name}` : name;
   try {
-    const res = await fetch(`/api/file/delete?path=${encodeURIComponent(fullPath)}`, { method: 'DELETE' });
+    const res = await fetch(apiBase() + `/api/file/delete?path=${encodeURIComponent(fullPath)}`, { method: 'DELETE' });
     const j = await res.json();
     if (!res.ok) throw new Error(j.detail || j.message || 'Failed');
     onToast(`Deleted ${_isDir ? 'folder' : 'file'} "${name}"`);
@@ -55,19 +61,34 @@ async function deleteItem(targetPath: string, name: string, _isDir: boolean, onT
 }
 
 async function renameItem(targetPath: string, oldName: string, newName: string, _isDir: boolean,
-  onToast: (msg: string, error?: boolean) => void, refresh: () => void) {
+  onToast: (msg: string, error?: boolean) => void, refresh: () => void): Promise<boolean> {
   const oldFull = targetPath ? `${targetPath}/${oldName}` : oldName;
   const newFull = targetPath ? `${targetPath}/${newName}` : newName;
-  console.info(`[FileBrowser] rename intent: ${oldFull} → ${newFull}`);
   try {
-    const res = await fetch('/api/file/rename', {
+    const res = await fetch(apiBase() + '/api/file/rename', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: oldFull, new_path: newFull }),
     });
-    if (res.ok) { onToast(`Renamed to "${newName}"`); refresh(); return; }
-  } catch { /* non-fatal — continue with stub */ }
-  onToast(`Rename "${oldName}" → "${newName}" (stub — no backend endpoint yet)`, true);
+    if (!res.ok) {
+      // Failed fetch must NOT resolve as a silent success — surface the error
+      // and let the caller keep the menu open.
+      let msg = `Rename failed (HTTP ${res.status})`;
+      try {
+        const j = await res.json();
+        if (j.detail) msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail);
+        else if (j.message) msg = j.message;
+      } catch { /* non-JSON body */ }
+      onToast(msg, true);
+      return false;
+    }
+    onToast(`Renamed to "${newName}"`);
+    refresh();
+    return true;
+  } catch (e: any) {
+    onToast(`Rename failed: ${e?.message || 'network error'}`, true);
+    return false;
+  }
 }
 
 interface MenuPos { x: number; y: number; }
@@ -78,18 +99,63 @@ interface Props {
   onToast?: (msg: string, error?: boolean) => void;
   /** Initialize the file browser to this path */
   initialPath?: string;
+  /** Files dropped onto a terminal (pointer-drag, guaranteed to work in WKWebView) */
+  onDropFiles?: (paths: string[], sessionId?: string, kinds?: ('file' | 'folder')[]) => void;
 }
 
-export function FileBrowser({ onOpenFile, onToast = () => {}, initialPath }: Props) {
+export function FileBrowser({ onOpenFile, onToast = () => {}, initialPath, onDropFiles }: Props) {
+  // Pointer-drag manager (lives here so it is instantiated ONCE and passed down
+  // through every recursively-rendered FileTree level).
+  const pd = usePointerFileDrag(onDropFiles ?? (() => {}));
   const [path, setPath] = useState(initialPath || ''); // Initialize from workspace path
+  const [menuPos, setMenuPos] = useState<MenuPos | null>(null);
+  const [menuTarget, setMenuTarget] = useState<MenuTarget | null>(null);
+  // Bumped after any create/delete so the tree re-fetches and shows the new
+  // folder/file immediately (toolbar + context menu both trigger this).
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const bumpReload = useCallback(() => setReloadNonce((n) => n + 1), []);
+  // Ref to hold the cleanup function from the root FileTree
+  const cleanupExpandedRef = useRef<(fullPath: string) => void>(() => {});
+  // Modal state for CreateItemModal (shared across FileBrowser and FileTree)
+  const [createModal, setCreateModal] = useState<{ type: 'file' | 'folder'; contextPath?: string } | null>(null);
+  const openCreateFileModal = useCallback(() => setCreateModal({ type: 'file' }), []);
+  const openCreateFolderModal = useCallback(() => setCreateModal({ type: 'folder' }), []);
+  const closeCreateModal = useCallback(() => setCreateModal(null), []);
+
+  // Confirmed from the modal — create the file/folder at the exact path the
+  // user was browsing (toolbar) or the folder they right-clicked (context menu),
+  // then bump reloadNonce so EVERY FileTree level re-fetches and shows it.
+  const handleCreateConfirm = useCallback((name: string, targetPath?: string) => {
+    // Precedence: explicit browse target (from CreateItemModal) → context path
+    // (right-clicked folder) → current browsed path (toolbar). The modal's
+    // default "Create in: <path>" flow is preserved when targetPath is absent.
+    const usePath = targetPath ?? createModal?.contextPath ?? path;
+    if (createModal?.type === 'file') {
+      createFile(usePath, name, onToast).then((ok) => { if (ok) bumpReload(); });
+    } else {
+      createDir(usePath, name, onToast).then((ok) => { if (ok) bumpReload(); });
+    }
+    closeCreateModal();
+  }, [createModal, path, onToast, bumpReload, closeCreateModal]);
   // Reset path when workspace changes
   useEffect(() => {
     setPath(initialPath || '');
   }, [initialPath]);
 
+  // Close context menu on outside click
+  useEffect(() => {
+    if (!menuPos) return;
+    const handler = () => setMenuPos(null);
+    // Delay so the originating click fires first
+    const t = window.setTimeout(() => window.addEventListener('click', handler), 0);
+    return () => { window.clearTimeout(t); window.removeEventListener('click', handler); };
+  }, [menuPos]);
+
   // No path configured → show placeholder instead of listing home directory
   // Check `path` state (synced via useEffect) rather than `initialPath` prop,
   // so the placeholder only appears when there's genuinely no path to work with.
+  // NOTE: all hooks are declared ABOVE this early return — returning here must
+  // never change the hook count between renders (React Rules of Hooks).
   if (!path || !path.trim()) {
     return (
       <div className="fb-no-path">
@@ -101,18 +167,6 @@ export function FileBrowser({ onOpenFile, onToast = () => {}, initialPath }: Pro
     );
   }
 
-  const [menuPos, setMenuPos] = useState<MenuPos | null>(null);
-  const [menuTarget, setMenuTarget] = useState<MenuTarget | null>(null);
-
-  // Close context menu on outside click
-  useEffect(() => {
-    if (!menuPos) return;
-    const handler = () => setMenuPos(null);
-    // Delay so the originating click fires first
-    const t = window.setTimeout(() => window.addEventListener('click', handler), 0);
-    return () => { window.clearTimeout(t); window.removeEventListener('click', handler); };
-  }, [menuPos]);
-
   return (
     <>
       <FileTree
@@ -121,10 +175,16 @@ export function FileBrowser({ onOpenFile, onToast = () => {}, initialPath }: Pro
         onOpenFile={onOpenFile}
         depth={0}
         onToast={onToast}
+        onDropFiles={onDropFiles}
+        pd={pd}
         menuPos={menuPos}
         menuTarget={menuTarget}
         setMenuPos={setMenuPos}
         setMenuTarget={setMenuTarget}
+        reloadNonce={reloadNonce}
+        openCreateFileModal={openCreateFileModal}
+        openCreateFolderModal={openCreateFolderModal}
+        setCreateModal={setCreateModal}
       />
       {menuPos && menuTarget && createPortal(
         <ContextMenu
@@ -133,22 +193,39 @@ export function FileBrowser({ onOpenFile, onToast = () => {}, initialPath }: Pro
           pos={menuPos}
           onToast={onToast}
           onOpenFile={onOpenFile}
+          onOpenDir={(dirPath) => setPath(dirPath)}
           onDismiss={() => setMenuPos(null)}
+          cleanupExpanded={cleanupExpandedRef.current}
+          setCreateModal={setCreateModal}
+          onRefresh={bumpReload}
         />,
         document.body,
+      )}
+      {createModal && (
+        <CreateItemModal
+          isOpen={true}
+          type={createModal.type}
+          currentPath={createModal.contextPath ?? path}
+          onClose={closeCreateModal}
+          onConfirm={handleCreateConfirm}
+        />
       )}
     </>
   );
 }
 
 function ContextMenu({
-  target, pos, onToast, onOpenFile, onDismiss,
+  target, pos, onToast, onOpenFile, onOpenDir, onDismiss, cleanupExpanded, setCreateModal, onRefresh,
 }: {
   target: MenuTarget;
   pos: MenuPos;
   onToast: (msg: string, error?: boolean) => void;
   onOpenFile: (path: string, name: string) => void;
+  onOpenDir: (path: string) => void;
   onDismiss: () => void;
+  cleanupExpanded: (fullPath: string) => void;
+  setCreateModal: (v: { type: 'file' | 'folder'; contextPath?: string } | null) => void;
+  onRefresh: () => void;
 }) {
   const snapX = Math.min(pos.x, window.innerWidth - 170);
   const snapY = Math.min(pos.y, window.innerHeight - 240);
@@ -158,7 +235,13 @@ function ContextMenu({
       <button
         className="fb-menu-item"
         onClick={() => {
-          if (!target.isDir) onOpenFile(target.path ? `${target.path}/${target.name}` : target.name, target.name);
+          const full = target.path ? `${target.path}/${target.name}` : target.name;
+          // "Open" on a folder navigates INTO it (uses the directory).
+          if (target.isDir) {
+            onOpenDir(full);
+          } else {
+            onOpenFile(full, target.name);
+          }
           onDismiss();
         }}
       >
@@ -168,8 +251,8 @@ function ContextMenu({
       <button
         className="fb-menu-item"
         onClick={() => {
-          const n = prompt('New file name:');
-          if (n) { createFile(target.path, n, onToast).then((ok) => { if (ok) onDismiss(); }); }
+          onDismiss();
+          setCreateModal({ type: 'file', contextPath: target.path });
         }}
       >
         New File…
@@ -177,8 +260,8 @@ function ContextMenu({
       <button
         className="fb-menu-item"
         onClick={() => {
-          const n = prompt('New folder name:');
-          if (n) { createDir(target.path, n, onToast).then((ok) => { if (ok) onDismiss(); }); }
+          onDismiss();
+          setCreateModal({ type: 'folder', contextPath: target.path });
         }}
       >
         New Folder…
@@ -189,11 +272,10 @@ function ContextMenu({
         onClick={() => {
           const n = prompt('Rename to:', target.name);
           if (n && n !== target.name) {
-            console.info(`[FileBrowser] rename: ${target.path ? `${target.path}/${target.name}` : target.name} → ${n}`);
-            // Don't dismiss until rename completes — keep menu open on failure
-            renameItem(target.path, target.name, n, target.isDir, onToast, () => {})
-              .then(() => onDismiss())
-              .catch(() => onToast(`Rename failed`, true));
+            // Keep the menu open on failure (renameItem returns false + toasts);
+            // dismiss + refresh the tree only on real success.
+            renameItem(target.path, target.name, n, target.isDir, onToast, onRefresh)
+              .then((ok) => { if (ok) onDismiss(); });
           }
         }}
       >
@@ -202,11 +284,12 @@ function ContextMenu({
       <button
         className={`fb-menu-item${target.isDir ? '' : ' danger'}`}
         onClick={() => {
+          const full = target.path ? `${target.path}/${target.name}` : target.name;
           if (target.isDir) {
-            deleteItem(target.path, target.name, true, onToast).then((ok) => { if (ok) onDismiss(); });
+            deleteItem(target.path, target.name, true, onToast).then((ok) => { if (ok) { cleanupExpanded(full); onDismiss(); onRefresh(); } });
           } else {
             if (confirm(`Delete "${target.name}"?`)) {
-              deleteItem(target.path, target.name, false, onToast).then((ok) => { if (ok) onDismiss(); });
+              deleteItem(target.path, target.name, false, onToast).then((ok) => { if (ok) { onDismiss(); onRefresh(); } });
             }
           }
         }}
@@ -219,7 +302,9 @@ function ContextMenu({
 
 function FileTree({
   path, setPath, onOpenFile, depth, onToast,
-  menuPos, menuTarget, setMenuPos, setMenuTarget,
+  menuPos, menuTarget, setMenuPos, setMenuTarget, reloadNonce,
+  onDropFiles, pd,
+  setCreateModal, openCreateFileModal, openCreateFolderModal,
 }: {
   path: string;
   setPath: (p: string) => void;
@@ -230,34 +315,40 @@ function FileTree({
   menuTarget: MenuTarget | null;
   setMenuPos: (p: MenuPos | null) => void;
   setMenuTarget: (t: MenuTarget | null) => void;
+  reloadNonce: number;
+  onDropFiles?: (paths: string[], sessionId?: string, kinds?: ('file' | 'folder')[]) => void;
+  pd: ReturnType<typeof usePointerFileDrag>;
+  setCreateModal: (v: { type: 'file' | 'folder'; contextPath?: string } | null) => void;
+  openCreateFileModal: () => void;
+  openCreateFolderModal: () => void;
 }) {
   const [files, setFiles] = useState<FileEntry[] | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [dragOver, setDragOver] = useState(false);
   // Track whether a double-click is imminent so onClick doesn't open the file
   // while the user is trying to rename it.
   const pendingDblClickRef = useRef(false);
-
   const refresh = useCallback(() => {
     if (!path || !path.trim()) return; // backend rejects empty path (400)
     setLoading(true);
+    setError(null);
     listFiles(path)
       .then((d) => setFiles(d.files))
-      .catch(() => setFiles([]))
+      .catch((e: any) => {
+        const msg = e?.message || 'Failed to load files';
+        setError(msg);
+        setFiles([]);
+      })
       .finally(() => setLoading(false));
   }, [path]);
 
   useEffect(() => {
     refresh();
-  }, [refresh]);
-
-  // Clear expanded state when navigating to a new path
-  useEffect(() => {
-    setExpanded({});
-  }, [path]);
+  }, [refresh, reloadNonce]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent, entry: FileEntry) => {
     e.preventDefault();
@@ -347,28 +438,69 @@ function FileTree({
 
   if (files === null) return <div className="sidebar-placeholder">Loading...</div>;
 
+  // Show error state when the API call failed
+  if (error) {
+    return (
+      <div className="fb-error">
+        <span className="fb-error-icon">⚠</span>
+        <span className="fb-error-msg">{error}</span>
+        <button className="fb-retry-btn" onClick={refresh}>Retry</button>
+      </div>
+    );
+  }
+
   const dirs = files.filter((f) => f.is_dir);
   const fileItems = files.filter((f) => !f.is_dir);
 
   return (
-    <div
-      className={`fb-tree${dragOver ? ' drag-over' : ''}`}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-    >
+    <>
+      <div
+        className={`fb-tree${dragOver ? ' drag-over' : ''}`}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
       {dragOver && (
         <div className="fb-drop-overlay">
           <span>📂 Drop files here to upload</span>
+        </div>
+      )}
+      {depth === 0 && (
+        <div className="fb-toolbar">
+          <span className="fb-tb-path" title={path}>{path}</span>
+          <span className="fb-tb-actions">
+            <button className="fb-tb-btn" title="New file" onClick={openCreateFileModal}>📄</button>
+            <button className="fb-tb-btn" title="New folder" onClick={openCreateFolderModal}>📁</button>
+            <button className="fb-tb-btn" title="Refresh" onClick={refresh}>↺</button>
+          </span>
         </div>
       )}
       {depth > 0 && (
         <div
           className="fb-back"
           onClick={() => {
+            // Go up one level, preserving the path's absolute style:
+            //  - POSIX (/Users/…)   → root is the leading '/' (splitPath's
+            //    filter(Boolean) drops it, so re-add on join)
+            //  - Windows (C:\…)     → root is the drive letter itself; the
+            //    joined parts already yield the absolute path, so NO extra
+            //    separator prefix (that would produce \C:\…).
+            const isPosixAbs = path.startsWith('/');
+            const isWinAbs = /^[a-zA-Z]:[\\/]/.test(path);
+            const sep = path.includes('\\') ? '\\' : '/';
             const parts = splitPath(path);
             parts.pop();
-            setPath(parts.join('/'));
+            if (parts.length === 0) {
+              // At the filesystem root — resolve to the root, not ''.
+              setPath(
+                isPosixAbs ? '/' : (isWinAbs ? path.slice(0, path.indexOf(':') + 2) : ''),
+              );
+              return;
+            }
+            const joined = isPosixAbs ? '/' + parts.join('/') : parts.join(sep);
+            // A bare drive label (C:) is the drive ROOT — restore the
+            // trailing separator so the listing resolves to C:\.
+            setPath(isWinAbs && /^[a-zA-Z]:$/.test(joined) ? joined + sep : joined);
           }}
         >
           ← back
@@ -382,26 +514,22 @@ function FileTree({
             <div
             key={full}
             className="fb-item fb-dir"
-            draggable="true"
-            onDragStart={(e) => {
-              e.dataTransfer.setData('text/plain', full);
-              e.dataTransfer.setData('application/x-tto-file', full);
-              e.dataTransfer.effectAllowed = 'copy';
-              const ghost = document.createElement('div');
-              ghost.textContent = `📁 ${d.name}`;
-              ghost.style.cssText = 'position:fixed;top:-1000px;left:-1000px;padding:4px 10px;background:#1a1d1a;border:1px solid #4a9eff;border-radius:6px;color:#e8e8e8;font:12px monospace;white-space:nowrap;z-index:9999;pointer-events:none;';
-              document.body.appendChild(ghost);
-              e.dataTransfer.setDragImage(ghost, 0, 0);
-              setTimeout(() => ghost.remove(), 0);
+            onClick={(e) => {
+              // Clicking ANYWHERE on the folder row expands/collapses it —
+              // not just the tiny ▸ toggle or the name text. (Left button only;
+              // right-click opens the context menu and must not toggle.)
+              // e.detail === 1 skips the SECOND click of a double-click — that
+              // one belongs to the navigate-on-double-click handler below.
+              if (pd.consumeDrag()) return; // the interaction was a drag-drop, not a click
+              if (e.button === 0 && e.detail === 1) setExpanded((ex) => ({ ...ex, [full]: !ex[full] }));
+            }}
+            onMouseDown={(e) => {
+              if (renaming === full) return;
+              pd.begin(e, { label: d.name, path: full, kind: 'folder', icon: '📁' } satisfies PointerDragItem);
             }}
             onContextMenu={(e) => handleContextMenu(e, d)}
           >
-            <span
-              className="fb-toggle"
-              onClick={() => setExpanded((e) => ({ ...e, [full]: !e[full] }))}
-            >
-              {isOpen ? '▾' : '▸'}
-            </span>
+            <span className="fb-toggle">{isOpen ? '▾' : '▸'}</span>
             {renaming === full ? (
               <input
                 className="fb-rename-input"
@@ -418,9 +546,8 @@ function FileTree({
             ) : (
               <span
                 className="fb-name"
-                onClick={() => setExpanded((e) => ({ ...e, [full]: !e[full] }))}
                 onDoubleClick={() => { setPath(full); setExpanded((e) => ({ ...e, [full]: true })); }}
-                title={full}
+                title={`${full} — double-click to open folder`}
               >
                 📁 {d.name}
               </span>
@@ -439,10 +566,16 @@ function FileTree({
               onOpenFile={onOpenFile}
               depth={depth + 1}
               onToast={onToast}
+              onDropFiles={onDropFiles}
+              pd={pd}
               menuPos={menuPos}
               menuTarget={menuTarget}
               setMenuPos={setMenuPos}
               setMenuTarget={setMenuTarget}
+              reloadNonce={reloadNonce}
+              setCreateModal={setCreateModal}
+              openCreateFileModal={openCreateFileModal}
+              openCreateFolderModal={openCreateFolderModal}
             />
           </div>
         );
@@ -453,25 +586,16 @@ function FileTree({
           <div
             key={full}
             className="fb-item fb-file"
-            draggable="true"
-            onDragStart={(e) => {
-              // Set the file path as drag data so terminals can receive it
-              e.dataTransfer.setData('text/plain', full);
-              e.dataTransfer.setData('application/x-tto-file', full);
-              e.dataTransfer.effectAllowed = 'copy';
-              // Create a compact drag ghost
-              const ghost = document.createElement('div');
-              ghost.textContent = `📄 ${f.name}`;
-              ghost.style.cssText = 'position:fixed;top:-1000px;left:-1000px;padding:4px 10px;background:#1a1d1a;border:1px solid #4a9eff;border-radius:6px;color:#e8e8e8;font:12px monospace;white-space:nowrap;z-index:9999;pointer-events:none;';
-              document.body.appendChild(ghost);
-              e.dataTransfer.setDragImage(ghost, 0, 0);
-              setTimeout(() => ghost.remove(), 0);
-            }}
             onClick={() => {
-              // Prevent single-click from opening the file when the user is
-              // in the middle of a double-click rename sequence.
+              // Preventing single-click from opening the file when the user is
+              // in the middle of a drag-drop or a double-click rename sequence.
+              if (pd.consumeDrag()) return;
               if (pendingDblClickRef.current) return;
               onOpenFile(full, f.name);
+            }}
+            onMouseDown={(e) => {
+              if (renaming === full) return;
+              pd.begin(e, { label: f.name, path: full, kind: 'file', icon: '📄' } satisfies PointerDragItem);
             }}
             onContextMenu={(e) => handleContextMenu(e, f)}
             onDoubleClick={() => handleDoubleClick(f)}
@@ -507,5 +631,6 @@ function FileTree({
         );
       })}
     </div>
+    </>
   );
 }

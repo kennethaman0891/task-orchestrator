@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type ILink } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
+import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
 import { TerminalManager } from './TerminalManager';
 import { isTauri } from './channels';
+import { extractDropPaths, gateDragOver, routeTerminalDrop } from './dropPaths';
+import { normalizeClaudeFresh } from '../lib/claude';
 
 /** Cross-platform monospace font stack. */
 const MONO_FONT = '"SF Mono", Menlo, Monaco, "Fira Code", "Cascadia Mono", Consolas, "Liberation Mono", monospace';
@@ -45,8 +48,8 @@ interface Props {
   onNewTerminal?: () => void;
   visible?: boolean;
   focused?: boolean;
-  /** Called when terminal output contains a clickable file-path link. */
-  onLinkClick?: (filePath: string, lineNumber?: number) => void;
+  /** Called when terminal output contains a clickable file-path link or URL. */
+  onLinkClick?: (target: string, lineNumber?: number, isUrl?: boolean) => void;
   /** Handle files dragged into terminal */
   onDrop?: (files: string[]) => void;
 }
@@ -85,10 +88,7 @@ export function TerminalPane({
   onDropRef.current = onDrop;
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const dt = e.dataTransfer;
-    if (dt) dt.dropEffect = 'copy';
+    gateDragOver(e.nativeEvent);
     setDragOver(true);
   }, []);
 
@@ -97,21 +97,11 @@ export function TerminalPane({
     setDragOver(false);
   }, []);
 
+  // Single routing point for the React-synthetic layer — shares the exact
+  // same extraction + routing as the native layers below.
   const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
+    routeTerminalDrop(e, onDrop);
     setDragOver(false);
-    const dt = e.dataTransfer;
-    const files = Array.from(dt.files);
-    const filePaths = files.map((f: any) => f.path || f.name).filter(Boolean);
-    if (filePaths.length > 0 && onDrop) {
-      onDrop(filePaths as string[]);
-      return;
-    }
-    const textPath = dt.getData('text/plain') || dt.getData('application/x-tto-file');
-    if (textPath && onDrop) {
-      onDrop([textPath]);
-    }
   }, [onDrop]);
 
   // Native DOM drag-and-drop listeners on the host element.
@@ -120,9 +110,7 @@ export function TerminalPane({
     if (!host) return;
 
     const onDragOver = (e: DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      gateDragOver(e);
       setDragOver(true);
     };
     const onDragLeave = (e: DragEvent) => {
@@ -130,21 +118,8 @@ export function TerminalPane({
       setDragOver(false);
     };
     const onDropNative = (e: DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
+      routeTerminalDrop(e, onDropRef.current);
       setDragOver(false);
-      const dt = e.dataTransfer;
-      if (!dt) return;
-      const files = Array.from(dt.files);
-      const filePaths = files.map((f: any) => f.path || f.name).filter(Boolean);
-      if (filePaths.length > 0 && onDropRef.current) {
-        onDropRef.current(filePaths as string[]);
-        return;
-      }
-      const textPath = dt.getData('text/plain') || dt.getData('application/x-tto-file');
-      if (textPath && onDropRef.current) {
-        onDropRef.current([textPath]);
-      }
     };
 
     host.addEventListener('dragover', onDragOver, { capture: true });
@@ -230,16 +205,117 @@ export function TerminalPane({
     term.loadAddon(fit);
     const search = new SearchAddon();
     term.loadAddon(search);
+
+    // ── Click-to-open links (URLs + file paths) ───────────────────────────
+    // The official web-links addon fires onLinkClick ONLY on user activation
+    // (click), never at output-write time. This replaces the old term.write
+    // wrapper + scanForLinks hack that auto-opened the embedded browser tab as
+    // soon as any output printed an http(s) URL (e.g. Django runserver citing
+    // http://127.0.0.1:8000) — without the user clicking anything.
+    const webLinks = new WebLinksAddon((_event, uri) => {
+      onLinkClickRef.current?.(uri, undefined, uri.startsWith('http://') || uri.startsWith('https://'));
+    });
+    term.loadAddon(webLinks);
+
+    // File-path links (/Users/…/file.py:12, ./file.py) keep the same
+    // click-to-open behavior via a custom link provider — WebLinksAddon
+    // dropped the old customMatchers option in 0.8.0, and a registered
+    // ILinkProvider is the supported equivalent. Fires on click only.
+    term.registerLinkProvider({
+      provideLinks: (bufferLineNumber, callback) => {
+        const bufLine = term.buffer.active.getLine(bufferLineNumber - 1);
+        if (!bufLine) { callback(undefined); return; }
+        const text = bufLine.translateToString(true);
+        const links: ILink[] = [];
+        const re = new RegExp(PATH_LINK_RE.source, 'g');
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(text)) !== null) {
+          const rawPath = m[1];
+          const cleanPath = rawPath.replace(/:\d+$/, '');
+          if (cleanPath.length < 3) continue;
+          const lineNum = m[2] ? parseInt(m[2], 10) : undefined;
+          links.push({
+            text: cleanPath,
+            range: {
+              start: { x: m.index + 1, y: bufferLineNumber },
+              end: { x: m.index + m[0].length, y: bufferLineNumber },
+            },
+            activate: () => onLinkClickRef.current?.(cleanPath, lineNum, false),
+          });
+        }
+        callback(links.length ? links : undefined);
+      },
+    });
     term.open(host);
     (host as unknown as { _tto?: unknown })._tto = { term, search };
 
+    // ── Drop acceptance ON the xterm surface (WebKit fix) ────────────────
+    // xterm 6.0.0 attaches NO drag listeners of its own (DragAndDropObserver
+    // is dead code in this build), so when the pointer is over the terminal
+    // rows, only the .term-pane CAPTURE handler above cancels dragover. The
+    // real Tauri webview (WKWebView on macOS) is stricter about drop
+    // acceptance than Chromium: it hit-tests the element chain under the
+    // cursor and can present a "no drop" target — the drop never fires.
+    // Bind capture-phase listeners DIRECTLY on the .xterm root so the drop
+    // target itself accepts the drag. The pane capture handler still runs
+    // FIRST (capture travels top-down) and stops propagation, so these are
+    // a backstop for engines where the surface must self-accept; the
+    // exactly-once guarantee is enforced by App.handleDrop's dedupe.
+    const xtermSurface = host.querySelector('.xterm');
+    const onXtermDragOver = (e: Event) => gateDragOver(e as DragEvent);
+    const onXtermDragLeave = (e: Event) => {
+      (e as DragEvent).preventDefault();
+      setDragOver(false);
+    };
+    const onXtermDrop = (e: Event) => {
+      const de = e as DragEvent;
+      de.preventDefault();
+      setDragOver(false);
+      const paths = extractDropPaths(de.dataTransfer);
+      if (paths.length > 0) onDropRef.current?.(paths);
+    };
+    if (xtermSurface) {
+      xtermSurface.addEventListener('dragover', onXtermDragOver, { capture: true });
+      xtermSurface.addEventListener('dragleave', onXtermDragLeave, { capture: true });
+      xtermSurface.addEventListener('drop', onXtermDrop, { capture: true });
+    }
+
     // Ensure the viewport is scrollable after creation. xterm.js v6 may set
     // overflow:hidden on .xterm-viewport which blocks scrolling through
-    // terminal history. Force overflow-y:auto so the native scrollbar is
-    // always visible, allowing users to drag-scroll instead of using the
-    // scroll wheel (which triggers CLI-specific behaviors like "resume").
-    const viewport = host.querySelector('.xterm-viewport') as HTMLElement | null;
-    if (viewport) viewport.style.overflowY = 'auto';
+    // terminal history. Force-remove it so xterm's internal scroll works.
+    // xterm renders its own custom scrollbar which we style via CSS.
+    const ensureViewportScrollable = () => {
+      const viewport = host.querySelector('.xterm-viewport') as HTMLElement | null;
+      if (viewport) viewport.style.removeProperty('overflow');
+    };
+
+    // Use requestAnimationFrame to ensure DOM is ready, then apply fix.
+    // Also use a secondary timeout as fallback for cases where xterm
+    // initializes asynchronously.
+    requestAnimationFrame(() => {
+      ensureViewportScrollable();
+      setTimeout(ensureViewportScrollable, 100);
+    });
+
+    // MutationObserver: watch for xterm adding/removing overflow on viewport.
+    // This catches cases where xterm re-applies overflow after our initial fix.
+    let viewportObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined') {
+      viewportObserver = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (m.type === 'attributes' && m.attributeName === 'style') {
+            ensureViewportScrollable();
+          }
+        }
+      });
+      // Observe after a brief delay to ensure viewport element exists.
+      setTimeout(() => {
+        const vp = host.querySelector('.xterm-viewport') as HTMLElement | null;
+        if (vp && viewportObserver) {
+          viewportObserver.observe(vp, { attributes: true, attributeFilter: ['style'] });
+        }
+      }, 50);
+    }
 
     // FIX: Use the DOM renderer instead of WebGL.
     // The WebGL canvas rasterizer garbles box-drawing and block characters
@@ -329,27 +405,6 @@ export function TerminalPane({
       }
     };
     window.addEventListener('keydown', onScrollKey, { capture: true });
-
-    // ── Terminal link detection ──────────────────────────────────────────
-    const scanForLinks = (text: string) => {
-      if (!onLinkClickRef.current || !text) return;
-      const re = new RegExp(PATH_LINK_RE.source, 'g');
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(text)) !== null) {
-        const rawPath = m[1];
-        const lineStr = m[2];
-        const cleanPath = rawPath.replace(/:\d+$/, '');
-        const lineNum = lineStr ? parseInt(lineStr, 10) : undefined;
-        if (cleanPath.length >= 3) {
-          onLinkClickRef.current(cleanPath, lineNum);
-        }
-      }
-    };
-    const origWrite = term.write.bind(term);
-    term.write = ((text: string, callback?: () => void) => {
-      scanForLinks(text);
-      origWrite(text, callback);
-    }) as typeof term.write;
 
     // Resize → PTY.
     let resizeTimeout: number | undefined;
@@ -466,11 +521,8 @@ export function TerminalPane({
       // Fix: When a TUI exits, xterm.js may leave an inline
       // overflow:hidden on .xterm-viewport (set while in alternate screen).
       // This locks the viewport and prevents scrolling through history.
-      // Force overflow-y:auto so the scrollbar is always visible.
-      const viewport = host.querySelector('.xterm-viewport') as HTMLElement | null;
-      if (viewport) {
-        viewport.style.overflowY = 'auto';
-      }
+      // Force-remove it so xterm's internal scroll and custom scrollbar work.
+      ensureViewportScrollable();
       lastFitW = -1;
       lastFitH = -1;
       lastSizeRef.current = { w: -1, h: -1 };
@@ -524,6 +576,7 @@ export function TerminalPane({
       window.clearTimeout(initialFitCap);
       if (fitFrame) window.cancelAnimationFrame(fitFrame);
       tuiObserver?.disconnect();
+      viewportObserver?.disconnect();
       ro.disconnect();
       window.removeEventListener('resize', refit);
       dprQuery?.removeEventListener('change', onDprChange);
@@ -532,6 +585,11 @@ export function TerminalPane({
       scrollDispose.dispose();
       resizeDispose.dispose();
       titleDispose.dispose();
+      if (xtermSurface) {
+        xtermSurface.removeEventListener('dragover', onXtermDragOver, { capture: true });
+        xtermSurface.removeEventListener('dragleave', onXtermDragLeave, { capture: true });
+        xtermSurface.removeEventListener('drop', onXtermDrop, { capture: true });
+      }
       TerminalManager.detach(sessionId).catch(() => {});
       TerminalManager.unregister(sessionId);
       try { term.dispose(); } catch { /* noop */ }
@@ -552,11 +610,25 @@ export function TerminalPane({
   const fitRef = useRef<((force?: boolean) => void) | null>(null);
   const pushSizeRef = useRef<(() => void) | null>(null);
   const lastSizeRef = useRef({ w: -1, h: -1 });
+  // Tracks the previous `visible` value so we can detect the hidden→visible
+  // transition (parked slot → live slot) and force a repaint even when the
+  // container dimensions did not change.
+  const prevVisibleRef = useRef(visible);
 
   useEffect(() => {
-    if (!visible || !isTauri()) return;
     const host = hostRef.current;
     if (!host) return;
+
+    // Detect the hidden→visible transition BEFORE the early returns so
+    // prevVisibleRef always tracks the raw `visible` value. TerminalHost
+    // parks offscreen slots at FULL size (left:-99999px), so an unparked pane
+    // usually has IDENTICAL dimensions before/after the switch — the
+    // dimension fast-path alone would skip the fit and xterm's renderer would
+    // stay stale, leaving the pane blank / the zsh prompt missing.
+    const becameVisible = visible && !prevVisibleRef.current;
+    prevVisibleRef.current = visible;
+
+    if (!visible || !isTauri()) return;
 
     let rafId = 0;
     const runFit = () => {
@@ -569,17 +641,28 @@ export function TerminalPane({
           core?._charSizeService?.measure();
         } catch { /* noop */ }
       }
-      // Only force a fit if the container dimensions actually changed.
-      // Do NOT clear the size cache here — clearing it forces a resize even
-      // when dimensions are identical, which reflows the buffer and pushes
-      // all content to scrollback, making it invisible.
+      // Force a fit when the container dimensions changed (resize fast path)
+      // OR when this run is the hidden→visible transition. On the transition
+      // we repaint unconditionally — the parked pane kept its size, so the
+      // dims are identical and the fast-path would otherwise skip the repaint
+      // and xterm would never repaint (blank pane / missing zsh prompt).
       const w = host.clientWidth;
       const h = host.clientHeight;
       const changed = w !== lastSizeRef.current.w || h !== lastSizeRef.current.h;
-      if (changed) {
+      if (becameVisible || changed) {
         lastSizeRef.current = { w: -1, h: -1 };
         fitRef.current?.(true);
         pushSizeRef.current?.();
+        // Key missing call: force xterm to redraw the FULL viewport
+        // (0 → rows-1). fit.fit() is a no-op when cols/rows are unchanged, so
+        // after DOM reparenting the renderer may never repaint and the pane
+        // stays blank. refresh() schedules the render pass that brings the
+        // buffer (incl. the zsh prompt) back on screen.
+        if (becameVisible && handle && handle.rows > 0) {
+          try {
+            handle.refresh(0, handle.rows - 1);
+          } catch { /* noop */ }
+        }
       }
       // Restore scroll position after viewport repaint.
       if (handle && handle.buffer.active) {
@@ -695,7 +778,7 @@ export function TerminalPane({
       {menu && createPortal(
         <div className="tp-menu" style={{ left: menu.x, top: menu.y }}>
           <button className="tp-menu-item" onClick={() => { term?.focus(); navigator.clipboard.writeText(selectedText); closeMenu(); }} disabled={!selectedText}>Copy</button>
-          <button className="tp-menu-item" onClick={() => { navigator.clipboard.readText().then((t) => TerminalManager.write(sessionId, t)).catch(() => {}); closeMenu(); }}>Paste</button>
+          <button className="tp-menu-item" onClick={() => { navigator.clipboard.readText().then((t) => TerminalManager.write(sessionId, normalizeClaudeFresh(t))).catch(() => {}); closeMenu(); }}>Paste</button>
           <button className="tp-menu-item" onClick={() => { term?.focus(); term?.clear(); closeMenu(); }}>Clear</button>
           <div className="tp-menu-sep" />
           <button className="tp-menu-item" onClick={() => { setSearchVisible(true); closeMenu(); }}>Search</button>

@@ -3,8 +3,11 @@ import { TerminalAnchor } from './TerminalHost';
 import { TerminalInput } from '../terminal/TerminalInput';
 import { TerminalManager } from '../terminal/TerminalManager';
 import { isTauri } from '../terminal/channels';
+import { extractDropPaths } from '../terminal/dropPaths';
 import { cleanModel, isClosed } from '../lib/format';
+import { normalizeClaudeFresh } from '../lib/claude';
 import type { UnifiedTerminal } from '../types';
+import { DropChipStrip, type DropChip } from './DroppedFileChip';
 
 interface Props {
   /** Session id of the terminal to display (the "focused" terminal). */
@@ -13,6 +16,14 @@ interface Props {
    *  all workspaces). Only the focused one is visible; the rest are hidden via
    *  CSS so their xterm instances (and scrollback) survive tab switches. */
   sessionIds: string[];
+  /** Session ids of the ACTIVE workspace's panes — rendered side-by-side in
+   *  split mode (viewMode === 'split'). */
+  splitSessionIds?: string[];
+  /** Layout mode for the left panel: 'focus' shows one full terminal,
+   *  'split' shows the active workspace's terminals side by side. */
+  viewMode?: 'focus' | 'split';
+  /** Click a split pane to focus it. */
+  onSelectTerminal?: (sessionId: string) => void;
   /** All unified terminals for metadata lookups. */
   terminals: Record<string, UnifiedTerminal>;
   /** Restart a terminal. */
@@ -31,6 +42,12 @@ interface Props {
   onDrop?: (sessionId: string, paths: string[]) => void;
   /** Toast notification callback. */
   onToast?: (msg: string, error?: boolean) => void;
+  /** Attached-file chips (ChatGPT-style) pinned above the terminal input. */
+  chips?: DropChip[];
+  /** Dismiss a single chip (per-chip ✕). */
+  onDismissChip?: (id: number) => void;
+  /** Clear all chips for this terminal. */
+  onClearChips?: () => void;
 }
 
 /**
@@ -58,6 +75,9 @@ interface Props {
 export function TerminalWorkspace({
   sessionId,
   sessionIds,
+  splitSessionIds,
+  viewMode,
+  onSelectTerminal,
   terminals,
   onRestart,
   onKill,
@@ -67,6 +87,9 @@ export function TerminalWorkspace({
   onScrollToBottom,
   onDrop,
   onToast,
+  chips,
+  onDismissChip,
+  onClearChips,
 }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -87,6 +110,19 @@ export function TerminalWorkspace({
   const isRunning = entry && !isClosed(entry);
   const statusText = isRunning ? 'Running' : entry ? 'Exited' : 'No terminal';
   const statusClass = isRunning ? 'running' : entry ? 'exited' : 'empty';
+
+  // Split-pane header metadata: resolve a session id to its title/agent like
+  // the focused header above does (unifiedTerminals is keyed by OS tty, with
+  // session_id fallback for native sessions).
+  const paneTitle = useCallback(
+    (sid: string) => {
+      const e = sid
+        ? terminals[sid] || Object.values(terminals).find((u) => u.session_id === sid)
+        : undefined;
+      return e?.session_name || sid || 'Terminal';
+    },
+    [terminals],
+  );
 
   // Context menu close on outside click
   useEffect(() => {
@@ -149,7 +185,7 @@ export function TerminalWorkspace({
   const handlePaste = useCallback(() => {
     if (!sessionId) return;
     navigator.clipboard.readText().then((text) => {
-      if (text) TerminalManager.write(sessionId, text);
+      if (text) TerminalManager.write(sessionId, normalizeClaudeFresh(text));
     }).catch(() => {});
     setMenuOpen(false);
   }, [sessionId]);
@@ -185,24 +221,19 @@ export function TerminalWorkspace({
     e.stopPropagation();
     if (!sessionId || !onDrop) return;
     const dt = e.dataTransfer;
-    // 1) OS file drag
-    const files = Array.from(dt.files);
-    const filePaths = files.map((f: any) => f.path || f.name).filter(Boolean);
-    if (filePaths.length > 0) {
-      onDrop(sessionId, filePaths);
-      onToast?.(`Dropped ${filePaths.length} file(s)`);
-      return;
-    }
-    // 2) Sidebar drag: file path in text data
-    const textPath = dt.getData('text/plain') || dt.getData('application/x-tto-file');
-    if (textPath) {
-      onDrop(sessionId, [textPath]);
-      onToast?.(`Dropped file into terminal`);
+    // Single extraction covers OS files, sidebar text drags and WebKit
+    // uri-list drops (see terminal/dropPaths.ts). Routing through onDrop →
+    // App.handleDrop, which dedupes, so this recovery layer is idempotent
+    // even when a lower layer already routed the same drop.
+    const paths = extractDropPaths(dt);
+    if (paths.length > 0) {
+      onDrop(sessionId, paths);
+      onToast?.(`Dropped ${paths.length} file(s)`);
     }
   }, [sessionId, onDrop, onToast]);
 
   return (
-    <div className="terminal-workspace" onDragOver={handleDragOver} onDrop={handleDrop}>
+    <div className="terminal-workspace" data-tto-session={sessionId || ''} onDragOver={handleDragOver} onDrop={handleDrop}>
       {/* ── Fixed header ── */}
       <div className="tw-header">
         <span className={`tw-status-dot ${statusClass}`} />
@@ -269,44 +300,77 @@ export function TerminalWorkspace({
         )}
       </div>
 
-      {/* ── Persistent terminal panes — only the focused one is visible ── */}
-      <div className="tw-output">
-        {mountedIds.map((sid) => {
-          const active = sid === sessionId;
-          return (
-          <div
-            key={sid}
-            aria-hidden={!active}
-            className="tw-pane-slot"
-            style={
-              active
-                ? { display: 'flex', flexDirection: 'column', flex: '1 1 0%', minHeight: 0 }
-                : // Inactive panes are parked OFFSCREEN at full size rather than
-                  // display:none. Collapsing the host to 0×0 invalidates xterm's
-                  // render dimensions and its row cache never recovers → the pane
-                  // comes back blank. Keeping real dimensions also means no
-                  // resize fires on show/hide, so the CLI gets no SIGWINCH burst.
-                  {
-                    display: 'flex',
-                    flexDirection: 'column',
-                    position: 'absolute',
-                    left: '-99999px',
-                    top: 0,
-                    width: '100%',
-                    height: '100%',
-                    minHeight: 0,
-                    pointerEvents: 'none',
-                  }
-            }
-          >
-            <TerminalAnchor sessionId={sid} />
+      {/* ── Persistent terminal panes ──
+          FOCUS MODE: only the focused one is visible; the rest parked offscreen.
+          SPLIT MODE:  the active workspace's panes render side-by-side in a
+          responsive grid, each with its own mini header + anchor. */}
+      <div className={`tw-output${viewMode === 'split' ? ' split' : ''}`}>
+        {viewMode === 'split' && splitSessionIds && splitSessionIds.length > 0 ? (
+          <div className="tw-split-grid">
+            {splitSessionIds.map((sid, i) => {
+              const active = sid === sessionId;
+              return (
+                <div
+                  key={sid}
+                  className={`tw-split-pane${active ? ' focused' : ''}`}
+                  data-tto-session={sid}
+                  onClick={() => {
+                    if (!active) onSelectTerminal?.(sid);
+                  }}
+                  title={active ? undefined : 'Click to focus'}
+                >
+                  <div className="tw-split-pane-head">
+                    <span className="tw-split-num">{String(i + 1).padStart(2, '0')}</span>
+                    <span className="tw-split-name" title={paneTitle(sid)}>
+                      {paneTitle(sid)}
+                    </span>
+                    {active && <span className="tw-split-focused-badge">ACTIVE</span>}
+                  </div>
+                  <TerminalAnchor sessionId={sid} />
+                </div>
+              );
+            })}
           </div>
-          );
-        })}
+        ) : (
+          mountedIds.map((sid) => {
+            const active = sid === sessionId;
+            return (
+            <div
+              key={sid}
+              aria-hidden={!active}
+              className="tw-pane-slot"
+              data-tto-session={sid}
+              style={
+                active
+                  ? { display: 'flex', flexDirection: 'column', flex: '1 1 0%', minHeight: 0 }
+                  : // Inactive panes are parked OFFSCREEN at full size rather than
+                    // display:none. Collapsing the host to 0×0 invalidates xterm's
+                    // render dimensions and its row cache never recovers → the pane
+                    // comes back blank. Keeping real dimensions also means no
+                    // resize fires on show/hide, so the CLI gets no SIGWINCH burst.
+                    {
+                      display: 'flex',
+                      flexDirection: 'column',
+                      position: 'absolute',
+                      left: '-99999px',
+                      top: 0,
+                      width: '100%',
+                      height: '100%',
+                      minHeight: 0,
+                      pointerEvents: 'none',
+                    }
+              }
+            >
+              <TerminalAnchor sessionId={sid} />
+            </div>
+            );
+          })
+        )}
 
         {/* Empty state overlays when nothing is focused, WITHOUT unmounting the
-            hidden panes above (so other workspaces' terminals aren't disposed). */}
-        {!sessionId && (
+            hidden panes above (so other workspaces' terminals aren't disposed).
+            Not shown in split mode — the split panes remain visible there. */}
+        {!sessionId && viewMode !== 'split' && (
           <div className="tw-empty">
             <img src="/desktop-icon.png" alt="tto" className="tw-empty-logo" />
             <div className="tw-empty-title">Select a terminal</div>
@@ -322,6 +386,15 @@ export function TerminalWorkspace({
           </div>
         )}
       </div>
+
+      {/* ── Attached-file chips (ChatGPT-style) pinned just above the input ── */}
+      {chips && chips.length > 0 && (
+        <DropChipStrip
+          chips={chips}
+          onDismiss={onDismissChip || (() => {})}
+          onClearAll={onClearChips || (() => {})}
+        />
+      )}
 
       {/* ── Fixed command input ── */}
       {isTauri() && sessionId && (

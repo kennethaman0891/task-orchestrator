@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import type { Workspace } from '../workspace';
 import { TEMPLATES } from '../workspace';
 import { FileBrowser } from './FileBrowser';
@@ -14,6 +14,8 @@ interface Props {
   onCloseWorkspace: (id: string) => void;
   onNewWorkspace: () => void;
   onOpenFile: (path: string, name: string) => void;
+  /** Drop a sidebar file onto a terminal */
+  onDropFiles?: (paths: string[], sessionId?: string, kinds?: ('file' | 'folder')[]) => void;
 }
 
 /** Generate initials from workspace name (max 2 chars). */
@@ -28,13 +30,23 @@ function wsInitials(name: string): string {
 
 export function Sidebar({
   workspaces, activeId, activeWorkspace, onSelectWorkspace, onRenameWorkspace,
-  onSetProjectPath, onCloseWorkspace, onNewWorkspace, onOpenFile,
+  onSetProjectPath, onCloseWorkspace, onNewWorkspace, onOpenFile, onDropFiles,
 }: Props) {
   const [filesOpen, setFilesOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState('');
   const [editingPathId, setEditingPathId] = useState<string | null>(null);
   const [pathDraft, setPathDraft] = useState('');
+  // Track the last active workspace so we only auto-open the Files section when
+  // the user SWITCHES to a workspace that has a project path (not on every
+  // render, and not if the user intentionally collapsed it).
+  const lastActiveIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (lastActiveIdRef.current !== activeId) {
+      lastActiveIdRef.current = activeId;
+      if (activeWorkspace?.projectPath) setFilesOpen(true);
+    }
+  }, [activeId, activeWorkspace?.projectPath]);
 
   const startRename = (ws: Workspace) => {
     setEditingId(ws.id);
@@ -226,6 +238,7 @@ export function Sidebar({
             <FileBrowser key={`${activeId}-${activeWorkspace?.projectPath || 'root'}`}
                initialPath={activeWorkspace?.projectPath || ''}
                onOpenFile={onOpenFile}
+               onDropFiles={onDropFiles}
             />
           </div>
         )}

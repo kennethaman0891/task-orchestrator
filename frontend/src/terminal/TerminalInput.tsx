@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { TerminalManager } from './TerminalManager';
 import { isTauri } from './channels';
+import { normalizeClaudeFresh } from '../lib/claude';
 
 /** Shared drop-routing flags (set by TerminalInput, read by App's drop handler). */
 declare global {
@@ -31,7 +32,11 @@ export function TerminalInput({ sessionId }: { sessionId: string }) {
   const send = useCallback(() => {
     if (!val || !isTauri()) return;
     // Append \r (Enter) — same as typing in a real terminal.
-    TerminalManager.write(sessionId, val + '\r');
+    // Guarantee Claude Code launches a fresh session (strip resume) before
+    // the full line reaches the native PTY (which bypasses the backend
+    // normalizer in Tauri mode).
+    const normalized = normalizeClaudeFresh(val + '\r');
+    TerminalManager.write(sessionId, normalized);
     setVal('');
     ref.current?.focus();
   }, [val, sessionId]);

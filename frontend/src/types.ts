@@ -40,6 +40,20 @@ export interface TerminalEntry {
    *  which model was it launched ('' = bare/default launch)? */
   opencode_running?: boolean;
   opencode_model?: string;
+  /** Backend process-scan truth: is Claude Code running on this tty? */
+  claude_running?: boolean;
+  claude_pid?: number;
+  /** Live opencode session state read from opencode's own DB by the sidecar:
+   *  'working' = agent turn in flight (parts streaming),
+   *  'waiting' = turn finished, CLI sits at the prompt,
+   *  'off'     = no live opencode session for this terminal.
+   *  last_text is the most recent assistant text (the live question preview). */
+  opencode_status?: {
+    state: 'working' | 'waiting' | 'off';
+    last_update_ms: number;
+    last_text: string;
+    session_id?: string;
+  };
   current_task: Task | null;
   next_task: Task | null;
   queue: Task[];

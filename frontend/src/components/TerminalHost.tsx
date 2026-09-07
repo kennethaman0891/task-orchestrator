@@ -34,7 +34,7 @@ interface TerminalHostProps {
   onKill?: (sessionId: string) => void;
   onNewTerminal?: () => void;
   onTuiChange?: (active: boolean, paneId: string) => void;
-  onLinkClick?: (filePath: string, lineNumber?: number) => void;
+  onLinkClick?: (target: string, lineNumber?: number, isUrl?: boolean) => void;
   /** Handle files dragged into a terminal pane. Receives absolute paths. */
   onDrop?: (sessionId: string, paths: string[]) => void;
 }
@@ -106,7 +106,7 @@ interface PanePortalProps {
   onKill?: (sessionId: string) => void;
   onNewTerminal?: () => void;
   onTuiChange?: (active: boolean, paneId: string) => void;
-  onLinkClick?: (filePath: string, lineNumber?: number) => void;
+  onLinkClick?: (target: string, lineNumber?: number, isUrl?: boolean) => void;
   onDrop?: (sessionId: string, paths: string[]) => void;
 }
 

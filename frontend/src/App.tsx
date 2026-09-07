@@ -7,13 +7,14 @@ import { PlannerView } from './components/PlannerView';
 import { WorkspaceTaskCenter } from './components/WorkspaceTaskCenter';
 import { KanbanBoard } from './components/KanbanBoard';
 import { RemoteControlPanel } from './components/RemoteControlPanel';
-import { CodeEditor, fileIcon } from './components/CodeEditor';
+import { CodeEditor, fileIcon, markDiscardOnClose } from './components/CodeEditor';
 import { TokenUsage } from './components/TokenUsage';
 import { Toast, type ToastState } from './components/Toast';
 import { WorkspaceBar, type View } from './components/WorkspaceBar';
 import { Sidebar } from './components/Sidebar';
 import { WorkspaceWizard, type WizardConfig } from './components/WorkspaceWizard';
 import { TerminalWorkspace } from './components/TerminalWorkspace';
+import type { DropChip } from './components/DroppedFileChip';
 import { WorkspaceControlPanel, type ViewMode } from './components/WorkspaceControlPanel';
 import { SplitView } from './components/SplitView';
 import { CommandPalette } from './components/CommandPalette';
@@ -33,8 +34,10 @@ import { TerminalManager } from './terminal/TerminalManager';
 import { IDEView } from './components/IDEView';
 import { WelcomeVideo } from './components/WelcomeVideo';
 import { isClosed, cleanModel, baseName, modifierLabel } from './lib/format';
+import { normalizeClaudeFresh } from './lib/claude';
 import { launchCli, pushSessions, pushWorkspaces, fetchRemoteSessions, fetchRemoteWorkspaces, setTerminalAppliedModel, resetTerminalTasks, waitForOpencodeBoot, listFiles } from './api/client';
 import { apiBase } from './api/base';
+import { convertFileSrc } from '@tauri-apps/api/core';
 import {
   type Workspace, type TemplateKey, type GridMode, newWorkspace,
   loadWorkspaces, saveWorkspaces, loadActiveWs, saveActiveWs,
@@ -46,8 +49,38 @@ import type { UnifiedTerminal, Annotation } from './types';
 import type { FileEntry } from './api/client';
 import { useTerminalState } from './hooks/useTerminalState';
 
+// ── Drop dedupe ──────────────────────────────────────────────────────────
+// EVERY drop path funnels into handleDrop below: the pane native capture
+// handler, the pane React synthetic handler, the xterm-surface backstop,
+// the workspace recovery layer, the window capture fallback and the
+// tto://drag-drop event (OS drags). In some engines several of these fire
+// for a single physical drop. Route exactly once per drop by keying on
+// (target session + paths) inside a short window. Module scope (not state)
+// so the guard survives re-renders and protects every callback identity.
+let lastDropKey = '';
+let lastDropMs = 0;
+const DROP_DEDUPE_WINDOW_MS = 300;
+
+/**
+ * The terminal task orchestrator (spec §1).
+ */
+
 /** Runs the workspace-restore pass exactly once per app launch (StrictMode-safe). */
 let restoreDone = false;
+
+/**
+ * Dedicated, independent IDE terminal session — NOT tied to any workspace
+ * pane.  Lives in module scope (survives re-renders) and is lazily created
+ * by `ensureIdeTerminal` the first time the IDE view opens.
+ */
+let ideTerminalSessionId: string | null = null;
+
+/**
+ * In-flight guard for creating the dedicated IDE terminal. Prevents a
+ * StrictMode double-invoke (or an effect/command race) from creating two
+ * 'ide' sessions at once. Reset to false once creation resolves/rejects.
+ */
+let ideTerminalCreating = false;
 
 /**
  * Initial PTY size for freshly-created terminals. Must be GENEROUS (not 80×24):
@@ -109,6 +142,9 @@ export default function App() {
   const [egoLite, setEgoLite] = useState<EgoLiteStatus | null>(null);
   const [openFiles, setOpenFiles] = useState<{ path: string; name: string; dirty?: boolean }[]>([]);
   const [activeFile, setActiveFile] = useState<string | null>(null);
+  // Bumped on every goto-line request — forces the editor to remount (via its
+  // key) so re-clicking the SAME search result / terminal link re-jumps.
+  const [gotoNonce, setGotoNonce] = useState(0);
   // ── Command palette -------------------------------------------------------
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [availableFiles, setAvailableFiles] = useState<FileEntry[]>([]);
@@ -125,6 +161,16 @@ export default function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('focus');
   // Pending lines indicator for auto-scroll
   const [pendingLines, setPendingLines] = useState(0);
+
+  // ── Dedicated IDE terminal (independent of workspace panes) ───────────
+  // Bumped to force re-renders when the module-level ideTerminalSessionId
+  // changes or the underlying Rust session is recreated.
+  const [ideTerminalReady, setIdeTerminalReady] = useState(false);
+
+  // ── Attached-file chips: ChatGPT-style dropped-file pills per terminal ──
+  // Keyed by the real (resolved) session id. Each terminal session keeps its
+  // own stack (max 8). Added in App.handleDrop after a successful drop.
+  const [dropChips, setDropChips] = useState<Record<string, DropChip[]>>({});
 
   // ── Quick-launch inline form (empty pane → project path + command) ──
   const [quickLaunchPane, setQuickLaunchPane] = useState<string | null>(null);
@@ -191,6 +237,17 @@ export default function App() {
 
   const [startupReady, setStartupReady] = useState(false);
   const [showWelcome, setShowWelcome] = useState(true);
+  const [showWelcomePopup, setShowWelcomePopup] = useState(false);
+  const welcomePopupTimer = useRef<number | null>(null);
+  // Clear the welcome-popup auto-dismiss timer if the app unmounts.
+  useEffect(() => {
+    return () => {
+      if (welcomePopupTimer.current !== null) {
+        window.clearTimeout(welcomePopupTimer.current);
+        welcomePopupTimer.current = null;
+      }
+    };
+  }, []);
   useEffect(() => {
     if (!isTauri() || !connected || startupReady) return;
     resetTerminalTasks().finally(() => setStartupReady(true));
@@ -457,6 +514,15 @@ export default function App() {
     return ids;
   }, [workspaces]);
 
+  // Active workspace's own panes — rendered side-by-side in split view mode.
+  const activeWsSessionIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const p of activeWs?.panes ?? []) {
+      if (p.tty) ids.push(p.tty);
+    }
+    return ids;
+  }, [activeWs]);
+
   // ── Persistent terminal host (shared pane pool) ────────────────────────
   // TerminalHost (always mounted in <main>) renders ONE <TerminalPane> per
   // session and keeps it mounted across EVERY view/panel switch, so xterm
@@ -464,8 +530,13 @@ export default function App() {
   // workspace / grid / cards / kanban / memory / ceo views.
   const terminalSessionIds = useMemo(
     () =>
-      Array.from(new Set([...allWorkspaceSessionIds, ...(focusedTerminal ? [focusedTerminal] : [])])),
-    [allWorkspaceSessionIds, focusedTerminal],
+      Array.from(new Set([
+        ...allWorkspaceSessionIds,
+        ...(focusedTerminal ? [focusedTerminal] : []),
+        // Dedicated IDE terminal (independent of workspace panes)
+        ...(ideTerminalSessionId ? [ideTerminalSessionId] : []),
+      ])),
+    [allWorkspaceSessionIds, focusedTerminal, ideTerminalReady /* re-compute when IDE terminal created */],
   );
 
   // Per-session visible/focused/paneId for the CURRENT view. PaneId drives
@@ -477,10 +548,21 @@ export default function App() {
       states[sid] = { paneId, visible, focused };
     };
     if (view === 'workspace') {
-      // All panes stay anchored (parked offscreen in their tw-pane-slots);
-      // only the focused terminal is visible.
-      for (const sid of allWorkspaceSessionIds) set(sid, `workspace-${sid}`, false, false);
-      if (focusedTerminal) set(focusedTerminal, `workspace-${focusedTerminal}`, true, true);
+      // FOCUS mode: only the focused terminal is visible (others parked).
+      // SPLIT mode: every ACTIVE workspace pane is visible side-by-side.
+      const split = viewMode === 'split';
+      for (const ws of workspaces) {
+        const isActiveWs = ws.id === activeId;
+        for (const pane of ws.panes) {
+          if (!pane.tty) continue;
+          const focused = pane.tty === focusedTerminal;
+          const visible = split ? (isActiveWs || focused) : focused;
+          set(pane.tty, `workspace-${pane.tty}`, visible, focused);
+        }
+      }
+      if (focusedTerminal && !states[focusedTerminal]) {
+        set(focusedTerminal, `workspace-${focusedTerminal}`, true, true);
+      }
     } else if (view === 'grid') {
       // Every pane cell is anchored; only the ACTIVE workspace's cells are on
       // screen (the rest are parked offscreen by the ws-grid containers).
@@ -505,8 +587,13 @@ export default function App() {
     if (focusedTerminal && !states[focusedTerminal]) {
       set(focusedTerminal, `workspace-${focusedTerminal}`, false, false);
     }
+    // Dedicated IDE terminal — always parked at app level; the IDEView's
+    // own <TerminalAnchor> handles the visible slot.
+    if (ideTerminalSessionId) {
+      set(ideTerminalSessionId, `ide-${ideTerminalSessionId}`, false, false);
+    }
     return states;
-  }, [view, workspaces, activeId, expandedPane, selectedPane, focusedTerminal, allWorkspaceSessionIds]);
+  }, [view, viewMode, workspaces, activeId, expandedPane, selectedPane, focusedTerminal, allWorkspaceSessionIds, ideTerminalReady]);
 
   const tcmAttachSessions = isTauri()
     ? nativeSessions.map((s) => ({ id: s.id, label: `${s.id}${s.title ? ` · ${s.title}` : ''}` }))
@@ -701,7 +788,7 @@ export default function App() {
               await tauri.resize(sid, termCols, termRows);
               // Brief settle: let xterm.js refit to the new PTY size.
               await new Promise((r) => setTimeout(r, 120));
-              await tauri.sendCommand(sid, config.command);
+              await tauri.sendCommand(sid, normalizeClaudeFresh(config.command));
               recentSessionsRef.current.set(sid, Date.now());
             } catch (e) {
               console.warn(`[tto] launch command failed on ${sid}:`, e);
@@ -894,7 +981,9 @@ export default function App() {
           let i = 0;
           for (const sid of created) {
             try {
-              await tauri.sendCommand(sid, cmd);
+              // Guarantee Claude Code launches fresh (strips resume) — native
+              // Rust PTY path bypasses the backend normalizer.
+              await tauri.sendCommand(sid, normalizeClaudeFresh(cmd));
               recentSessionsRef.current.set(sid, Date.now());
             } catch (e) {
               console.warn(`[tto] quick-launch command failed:`, e);
@@ -1021,22 +1110,93 @@ export default function App() {
   }, [isTauri, tauri, unifiedTerminals, apiBase, showToast]);
 
   /** Handle files dragged into a terminal pane — shell-escapes paths and injects them into the PTY. */
-  const handleDrop = useCallback((sessionId: string, paths: string[]) => {
+  const handleDrop = useCallback(async (sessionId: string, paths: string[], kinds?: ('file' | 'folder')[]) => {
     if (!isTauri() || paths.length === 0) return;
-    const entry = unifiedTerminals[sessionId];
-    const targetId = entry?.session_id || sessionId;
-    tauri.dropFiles(targetId, paths).catch((e: unknown) => {
-      console.error('[drop] failed:', e);
+    // Exactly-once guard: multiple drop layers route into this single
+    // chokepoint; swallow the redundant ones (same target + same paths
+    // within a 300ms window). Keeps image preview single-fire too.
+    const now = Date.now();
+    const key = `${sessionId || ''}\u0000${paths.join('\u0000')}`;
+    if (key === lastDropKey && now - lastDropMs < DROP_DEDUPE_WINDOW_MS) return;
+    lastDropKey = key;
+    lastDropMs = now;
+    // Resolve ALL candidate live terminals, in priority order:
+    //   1. the session the drop landed on,
+    //   2. the focused terminal,
+    //   3. every pane across all workspaces,
+    //   4. every native (Rust) session,
+    //   5. every known unifiedTerminals entry.
+    // We then type into the first one whose session actually accepts the
+    // write — so a dead/mismatched pane can no longer silently eat the drop.
+    const candidates: string[] = [];
+    const push = (id: string | null | undefined) => {
+      if (id && !candidates.includes(id)) candidates.push(id);
+    };
+    push(sessionId);
+    push(focusedTerminal);
+    for (const ws of workspaces) {
+      for (const p of ws.panes || []) push(p.tty);
+    }
+    for (const s of nativeSessions) push(s.id);
+    for (const tty of Object.keys(unifiedTerminals)) push(tty);
+    // Keep only sessions that look alive.
+    const live = candidates.filter((c) => {
+      const entry = unifiedTerminals[c];
+      if (entry && entry.rust_status) return entry.rust_status !== 'exited' && entry.rust_status !== 'killed';
+      if (entry) return true; // frontend-managed terminal without a rust_status yet
+      return !!nativeSessions.find((s) => s.id === c && s.status === 'running');
     });
-    // Check if any dropped file is an image → show preview
-    for (const p of paths) {
-      const ext = p.split('.').pop()?.toLowerCase() || '';
-      if (['png','jpg','jpeg','gif','svg','webp','bmp','avif'].includes(ext)) {
-        setImagePreview(p);
-        break;
+    const paneCount = workspaces.reduce((n, w) => n + w.panes.length, 0);
+    if (live.length === 0) {
+      showToast(`No terminal to receive the drop (live: ${nativeSessions.length}, panes: ${paneCount})`, true);
+      console.warn('[drop] no live candidate. nativeSessions=', nativeSessions, 'unified=', Object.keys(unifiedTerminals));
+      return;
+    }
+    for (const cand of live) {
+      const entry = unifiedTerminals[cand];
+      const realId = entry?.session_id || cand;
+      try {
+        await tauri.dropFiles(realId, paths);
+        showToast(`File path dropped into terminal — press Enter to run`);
+        // ── Attached-file chip: ChatGPT-style pill above this terminal ──
+        const firstPath = paths[0] || '';
+        const name = baseName(firstPath);
+        const kind = kinds?.[0] ?? 'file';
+        const entry = unifiedTerminals[realId] || Object.values(unifiedTerminals).find((u) => u.session_id === realId);
+        const terminalLabel = entry?.agent || entry?.session_name || realId;
+        const chipId = Date.now();
+        console.info(`[chip] attached ${kind} "${name}" → ${realId} (${terminalLabel || 'no-label'})`);
+        setDropChips((prev) => {
+          const existing = prev[realId] || [];
+          const next = [
+            ...existing,
+            { id: chipId, kind, name, fullPath: firstPath, terminalId: realId, terminalLabel },
+          ];
+          return { ...prev, [realId]: next.slice(-8) };
+        });
+        // Auto-remove this chip after 90s (chatgpt-style cleanup timer).
+        window.setTimeout(() => {
+          setDropChips((prev) => {
+            const cur = prev[realId];
+            if (!cur) return prev;
+            return { ...prev, [realId]: cur.filter((c) => c.id !== chipId) };
+          });
+        }, 90_000);
+        // Check if any dropped file is an image → show preview
+        for (const p of paths) {
+          const ext = p.split('.').pop()?.toLowerCase() || '';
+          if (['png','jpg','jpeg','gif','svg','webp','bmp','avif'].includes(ext)) {
+            setImagePreview(p);
+            break;
+          }
+        }
+        return;
+      } catch (e: unknown) {
+        console.warn(`[drop] candidate ${cand} (real ${realId}) rejected:`, e);
       }
     }
-  }, [unifiedTerminals]);
+    showToast(`Failed to drop file into terminal — no live session accepted the write`, true);
+  }, [unifiedTerminals, workspaces, activeId, focusedTerminal, nativeSessions, showToast]);
 
   // ── Image preview state (shown when image files are dropped on terminal) ──
   const [imagePreview, setImagePreview] = useState<string | null>(null);
@@ -1080,11 +1240,11 @@ export default function App() {
       const paths = filePaths.length > 0 ? filePaths : (textPath ? [textPath] : []);
       if (paths.length === 0) return;
       e.preventDefault();
-      // Route to the focused terminal
-      const target = focusedTerminal;
-      if (target) {
+      // Route to the focused terminal (fallback resolves inside handleDrop)
+      const target = focusedTerminal || '';
+      {
         handleDrop(target, paths);
-        showToast(`Dropped ${paths.length} file(s) into ${target}`);
+        showToast(`Dropped ${paths.length} file(s) into terminal`);
       }
     };
     // Capture phase so we fire before default browser behavior
@@ -1133,9 +1293,12 @@ export default function App() {
       if (isTauri()) {
         const entry = unifiedTerminals[tty];
         const sid = entry?.session_id || tty;
-        // Type the command + newline so it executes immediately
+        // Type the command + newline so it executes immediately.
+        // Guarantee Claude Code launches a fresh session (strip resume) — the
+        // native Rust PTY path bypasses the backend normalizer.
+        const normalized = normalizeClaudeFresh(command);
         const encoder = new TextEncoder();
-        await tauri.write(sid, encoder.encode(command + '\n'));
+        await tauri.write(sid, encoder.encode(normalized + '\n'));
         showToast(`Command sent to ${tty}`);
       } else {
         const res = await fetch(`${apiBase()}/api/terminals/${tty}/command`, {
@@ -1151,21 +1314,117 @@ export default function App() {
     }
   }, [isTauri, tauri, unifiedTerminals, apiBase, showToast]);
 
+  /**
+   * Guarantee a live, dedicated IDE terminal exists — INDEPENDENT of any
+   * workspace pane.  The session is tagged 'ide' (not a real workspace id)
+   * so Rust never indexes it into a workspace, and we never call assignPane.
+   */
+  const ensureIdeTerminal = useCallback(async (): Promise<string | null> => {
+    if (!isTauri()) return null; // web mode: no dedicated terminal yet
+
+    // Fast path: module-level id still alive in Rust?
+    if (ideTerminalSessionId) {
+      const alive = nativeSessions.some((s) => s.id === ideTerminalSessionId);
+      if (alive) return ideTerminalSessionId;
+      // Stale — session was killed externally
+      ideTerminalSessionId = null;
+    }
+
+    // In-flight guard: if a create is already underway (StrictMode double
+    // invoke, or an effect/command race), skip — the in-flight create will
+    // set ideTerminalSessionId and bump ideTerminalReady, which re-runs this.
+    if (ideTerminalCreating) return ideTerminalSessionId;
+
+    ideTerminalCreating = true;
+    try {
+      const meta = await tauri.create(
+        activeWs?.projectPath || undefined,
+        'ide',             // tag — NOT a real workspace id
+        INITIAL_TERMINAL_COLS,
+        INITIAL_TERMINAL_ROWS,
+      );
+      ideTerminalSessionId = meta.id;
+      ideTerminalCreating = false;
+      setIdeTerminalReady((v) => !v); // trigger re-render so TerminalHost mounts it
+
+      // cd into the project path once the shell prompt is ready
+      const projectPath = activeWs?.projectPath;
+      if (projectPath) {
+        setTimeout(() => {
+          tauri.sendCommand(meta.id, `cd ${JSON.stringify(projectPath)}`).catch(() => {});
+        }, 400);
+      }
+      return meta.id;
+    } catch {
+      ideTerminalCreating = false;
+      return null;
+    }
+  }, [activeWs, nativeSessions, isTauri, tauri]);
+
+  /**
+   * Auto-create the dedicated, independent IDE terminal the moment the IDE
+   * view opens — so the IDE's bottom terminal is ready (not just after the
+   * user runs a command). StrictMode-safe: skips while a create is in flight
+   * and re-resolves once the session id is set and ideTerminalReady bumps.
+   */
+  useEffect(() => {
+    if (view !== 'ide' || !startupReady || !isTauri()) return;
+    if (ideTerminalSessionId) return; // already exists
+    ensureIdeTerminal();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, startupReady, ideTerminalReady, ensureIdeTerminal]);
+
   const handleOpenFile = useCallback((path: string, name: string, lineNumber?: number) => {
     setOpenFiles((prev) => {
       if (prev.some((f) => f.path === path)) return prev;
       return [...prev, { path, name }];
     });
-    // Store line number for gotoLine prop
-    (window as any).__tto_pending_goto_line = lineNumber || null;
+    // Activate the tab immediately — otherwise clicking a file in the tree /
+    // search results adds a HIDDEN tab and the editor stays blank.
+    setActiveFile(path);
+    if (lineNumber) {
+      // Store line number for gotoLine prop + bump the nonce so the editor
+      // remounts and jumps even when the file was already active (re-click).
+      (window as any).__tto_pending_goto_line = lineNumber;
+      setGotoNonce((n) => n + 1);
+    } else {
+      (window as any).__tto_pending_goto_line = null;
+    }
   }, []);
 
   /** Open a file from a terminal file-path link (shared by the pane pool). */
-  const handleTerminalLinkClick = useCallback((filePath: string, lineNumber?: number) => {
-    const fileName = filePath.split('/').pop() || filePath;
-    handleOpenFile(filePath, fileName);
+  const handleTerminalLinkClick = useCallback((target: string, lineNumber?: number, isUrl?: boolean) => {
+    // Handle HTTP/HTTPS URLs - open in embedded browser tab
+    if (isUrl || target.startsWith('http://') || target.startsWith('https://')) {
+      // Call externalNavigate (Tauri command to open in embedded browser)
+      if (isTauri()) {
+        (window as any).__tto_external_navigate?.(target);
+      }
+      showToast(`Opening ${target} in browser`);
+      return;
+    }
+    // Handle file paths - existing behavior
+    const fileName = target.split('/').pop() || target;
+    handleOpenFile(target, fileName, lineNumber);
     if (lineNumber) showToast(`Opening ${fileName}${lineNumber ? `:${lineNumber}` : ''}`);
   }, [handleOpenFile, showToast]);
+
+  /**
+   * Close an open file. Confirms before discarding unsaved (dirty) edits, then
+   * activates the NEIGHBOUR tab (the one next to the closed tab) instead of the
+   * first remaining one.
+   */
+  const closeFile = useCallback((path: string) => {
+    const file = openFiles.find((f) => f.path === path);
+    if (file?.dirty && !window.confirm(`Discard unsaved changes in ${file.name}?`)) return false;
+    if (file?.dirty) markDiscardOnClose(path); // confirmed discard — no unmount flush
+    const idx = openFiles.findIndex((f) => f.path === path);
+    const next = openFiles.filter((f) => f.path !== path);
+    const neighbor = next[Math.min(idx, next.length - 1)] ?? null;
+    setOpenFiles((prev) => prev.filter((f) => f.path !== path));
+    setActiveFile((prev) => (prev === path ? (neighbor ? neighbor.path : null) : prev));
+    return true;
+  }, [openFiles]);
 
   /** Recursively fetch all files up to depth 4 for command palette search. */
   async function loadAllFiles(
@@ -1614,8 +1873,27 @@ export default function App() {
     );
   };
 
+  // Welcome video finished → reveal the app and show the 2s "Welcome to tto" popup.
+  const handleWelcomeVideoComplete = () => {
+    setShowWelcome(false);
+    setShowWelcomePopup(true);
+    welcomePopupTimer.current = window.setTimeout(() => {
+      setShowWelcomePopup(false);
+      welcomePopupTimer.current = null;
+    }, 2000);
+  };
+
+  // Early dismiss (backdrop click) — cancels the pending auto-dismiss timer.
+  const dismissWelcomePopup = () => {
+    if (welcomePopupTimer.current !== null) {
+      window.clearTimeout(welcomePopupTimer.current);
+      welcomePopupTimer.current = null;
+    }
+    setShowWelcomePopup(false);
+  };
+
   if (showWelcome) {
-    return <WelcomeVideo onComplete={() => setShowWelcome(false)} />;
+    return <WelcomeVideo onComplete={handleWelcomeVideoComplete} />;
   }
 
   return (
@@ -1685,7 +1963,6 @@ export default function App() {
         onView={(v) => {
           setView(v);
         }}
-        onCommandPalette={() => setCommandPaletteOpen(true)}
       />
 
       <div className={`app-body ${sidebarOpen ? 'with-sidebar' : ''}`}>
@@ -1700,6 +1977,7 @@ export default function App() {
             onCloseWorkspace={closeWorkspace}
             onNewWorkspace={() => openWizard()}
             onOpenFile={handleOpenFile}
+            onDropFiles={(paths, sessionId, kinds) => handleDrop(sessionId || '', paths, kinds)}
           />
         )}
         <main className="main-area">
@@ -1744,6 +2022,10 @@ export default function App() {
                 // File tree auto-reloads via IDEView's useEffect on projectPath
               }}
               onSendCommand={handleSendCommand}
+              onEnsureTerminal={ensureIdeTerminal}
+              terminalSessionId={ideTerminalSessionId || focusedTerminal || activeWsSessionIds[0]}
+              closeFile={closeFile}
+              gotoNonce={gotoNonce}
             />
           ) : view === 'workspace' ? (
             /* ── TWO-PANEL WORKSPACE LAYOUT (SplitView) ── */
@@ -1758,6 +2040,9 @@ export default function App() {
                   <TerminalWorkspace
                     sessionId={focusedTerminal}
                     sessionIds={allWorkspaceSessionIds}
+                    splitSessionIds={activeWsSessionIds}
+                    viewMode={viewMode === 'split' ? 'split' : 'focus'}
+                    onSelectTerminal={setFocusedTerminal}
                     terminals={unifiedTerminals}
                     onRestart={handlePaneRestart}
                     onKill={handlePaneKill}
@@ -1767,6 +2052,17 @@ export default function App() {
                     onScrollToBottom={handleScrollToBottom}
                     onDrop={handleDrop}
                     onToast={showToast}
+                    chips={dropChips[focusedTerminal || ''] || []}
+                    onDismissChip={(id) =>
+                      setDropChips((prev) => {
+                        const cur = prev[focusedTerminal || ''];
+                        if (!cur) return prev;
+                        return { ...prev, [focusedTerminal || '']: cur.filter((c) => c.id !== id) };
+                      })
+                    }
+                    onClearChips={() =>
+                      setDropChips((prev) => ({ ...prev, [focusedTerminal || '']: [] }))
+                    }
                   />
                 </div>
               }
@@ -1822,14 +2118,7 @@ export default function App() {
                                   className="editor-tab-close"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    setOpenFiles((prev) => prev.filter((p) => p.path !== f.path));
-                                    setActiveFile((prev) => {
-                                      if (prev === f.path) {
-                                        const rest = openFiles.filter((p) => p.path !== f.path);
-                                        return rest.length > 0 ? rest[0].path : null;
-                                      }
-                                      return prev;
-                                    });
+                                    closeFile(f.path);
                                   }}
                                 >
                                   ×
@@ -1840,23 +2129,14 @@ export default function App() {
                         )}
                         <div style={{ flex: '1 1 0%', minHeight: 0, overflow: 'hidden' }}>
                           <CodeEditor
-                            key={activeFile}
+                            key={`${activeFile}:${gotoNonce}`}
                             path={activeFile}
                             name={file.name}
                             gotoLine={(window as any).__tto_pending_goto_line || undefined}
                             onChange={(dirty) => {
                               setOpenFiles((prev) => prev.map((f) => f.path === activeFile ? { ...f, dirty } : f));
                             }}
-                            onClose={() => {
-                              setOpenFiles((prev) => prev.filter((f) => f.path !== activeFile));
-                              setActiveFile((prev) => {
-                                if (prev === activeFile) {
-                                  const rest = openFiles.filter((f) => f.path !== activeFile);
-                                  return rest.length > 0 ? rest[0].path : null;
-                                }
-                                return prev;
-                              });
-                            }}
+                            onClose={() => { if (activeFile) closeFile(activeFile); }}
                             onToast={showToast}
                           />
                         </div>
@@ -1929,10 +2209,10 @@ export default function App() {
                           startPaneDrag(e, e.currentTarget),
                       };
 
-                       if (isTerminal) {
-                         const sessionId = pane.tty!;
-                         return (
-                           <div className={paneClass} key={pane.id} {...paneDragProps}>
+if (isTerminal) {
+                          const sessionId = pane.tty!;
+                          return (
+                            <div className={paneClass} key={pane.id} data-tto-session={sessionId} {...paneDragProps}>
                              <div className="ws-pane-head">
                                <span className="ws-traffic" aria-hidden="true">
                                  <i className="t-close" />
@@ -2189,14 +2469,7 @@ export default function App() {
                               className="editor-tab-close"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setOpenFiles((prev) => prev.filter((p) => p.path !== f.path));
-                                setActiveFile((prev) => {
-                                  if (prev === f.path) {
-                                    const rest = openFiles.filter((p) => p.path !== f.path);
-                                    return rest.length > 0 ? rest[0].path : null;
-                                  }
-                                  return prev;
-                                });
+                                closeFile(f.path);
                               }}
                             >
                               ×
@@ -2206,19 +2479,11 @@ export default function App() {
                       </div>
                     )}
                     <CodeEditor
-                      key={activeFile}
+                      key={`${activeFile}:${gotoNonce}`}
                       path={activeFile}
                       name={file.name}
-                      onClose={() => {
-                        setOpenFiles((prev) => prev.filter((f) => f.path !== activeFile));
-                        setActiveFile((prev) => {
-                          if (prev === activeFile) {
-                            const rest = openFiles.filter((f) => f.path !== activeFile);
-                            return rest.length > 0 ? rest[0].path : null;
-                          }
-                          return prev;
-                        });
-                      }}
+                      gotoLine={(window as any).__tto_pending_goto_line || undefined}
+                      onClose={() => { if (activeFile) closeFile(activeFile); }}
                       onToast={showToast}
                     />
                   </div>
@@ -2271,7 +2536,7 @@ export default function App() {
               >✕</button>
             </div>
             <img
-              src={`file://${imagePreview}`}
+              src={isTauri() ? convertFileSrc(imagePreview) : `${apiBase()}/api/file/blob?path=${encodeURIComponent(imagePreview)}`}
               alt="Preview"
               style={{ maxWidth: '75vw', maxHeight: '70vh', display: 'block', objectFit: 'contain' }}
               onError={(e) => {
@@ -2293,6 +2558,7 @@ export default function App() {
 
       {searchPanelOpen && (
         <SearchPanel
+          searchPath={activeWs?.projectPath}
           onClose={() => setSearchPanelOpen(false)}
           onOpenFile={handleOpenFile}
         />
@@ -2306,6 +2572,7 @@ export default function App() {
             <GitSourceControl
               onToast={showToast}
               onOpenFile={handleOpenFile}
+              workspacePath={activeWs?.projectPath}
             />
             <button className="git-panel-close" onClick={() => setGitPanelOpen(false)}>×</button>
           </div>
@@ -2323,6 +2590,27 @@ export default function App() {
         activeWorkspaceName={activeWs?.name}
         onAnnotationsChange={setAnnotations}
       />
+
+      {/* ── Welcome to tto popup (2s after splash video) ─────────────── */}
+      {showWelcomePopup && (
+        <div
+          className="welcome-popup-overlay"
+          onClick={dismissWelcomePopup}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Welcome to tto"
+        >
+          <div className="welcome-popup-card" onClick={(e) => e.stopPropagation()}>
+            <img src="/desktop-icon.png" alt="tto" className="welcome-popup-logo" />
+            <h2 className="welcome-popup-title">Welcome to tto</h2>
+            <p className="welcome-popup-sub">
+              Terminal Task Orchestrator
+              <span className="welcome-popup-version">v2.3.0</span>
+            </p>
+            <p className="welcome-popup-note">Get started with the control panel on the right</p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

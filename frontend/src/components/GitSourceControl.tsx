@@ -1,10 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getGitStatus, getGitDiff, stageFiles, unstageFiles, type GitStatus } from '../api/client';
+import { apiBase } from '../api/base';
 import { fileIcon } from './CodeEditor';
 
 interface Props {
   onToast?: (msg: string, error?: boolean) => void;
   onOpenFile?: (path: string, name: string, lineNumber?: number) => void;
+  /** Workspace project path — git commands run against THIS repo (not $HOME). */
+  workspacePath?: string;
 }
 
 interface StagedFile {
@@ -12,26 +15,28 @@ interface StagedFile {
   status: string;
 }
 
-export function GitSourceControl({ onToast, onOpenFile }: Props) {
+export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) {
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
   const [stagedFiles, setStagedFiles] = useState<StagedFile[]>([]);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [diffContent, setDiffContent] = useState<string>('');
   const [commitMessage, setCommitMessage] = useState('');
   const [isCommitting, setIsCommitting] = useState(false);
+  // Guards against stale diff responses landing after a newer selection/unmount.
+  const diffReqId = useRef(0);
 
   // Refresh git status periodically
   useEffect(() => {
     const refresh = async () => {
       try {
-        const status = await getGitStatus();
+        const status = await getGitStatus(workspacePath || '');
         setGitStatus(status);
       } catch {}
     };
     refresh();
     const interval = setInterval(refresh, 30000);
     return () => clearInterval(interval);
-  }, []);
+  }, [workspacePath]);
 
   // Load diff when file selected
   useEffect(() => {
@@ -39,9 +44,14 @@ export function GitSourceControl({ onToast, onOpenFile }: Props) {
       setDiffContent('');
       return;
     }
+    const id = ++diffReqId.current;
     getGitDiff(selectedFile).then((data) => {
-      setDiffContent(data.diff || '(No changes)');
-    }).catch(() => setDiffContent('(Error loading diff)'));
+      if (id !== diffReqId.current) return; // stale — newer selection superseded this
+      setDiffContent(data.diff ?? '(No changes)');
+    }).catch(() => {
+      if (id !== diffReqId.current) return;
+      setDiffContent('(Error loading diff)');
+    });
   }, [selectedFile, gitStatus]);
 
   const handleStage = async (filePath: string) => {
@@ -71,8 +81,9 @@ export function GitSourceControl({ onToast, onOpenFile }: Props) {
     }
     setIsCommitting(true);
     try {
-      // Use fetch to call a new git commit endpoint instead of child_process
-      const res = await fetch(`/api/git/commit`, {
+      // apiBase() prefix so the commit endpoint reaches the sidecar in BOTH
+      // dev (Vite proxy) and release/Tauri (tauri://localhost → port 80 fails).
+      const res = await fetch(`${apiBase()}/api/git/commit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: commitMessage }),
@@ -82,7 +93,7 @@ export function GitSourceControl({ onToast, onOpenFile }: Props) {
       onToast?.('Committed successfully');
       setCommitMessage('');
       // Refresh status
-      const status = await getGitStatus();
+      const status = await getGitStatus(workspacePath || '');
       setGitStatus(status);
       setStagedFiles([]);
     } catch (e: any) {
@@ -104,8 +115,10 @@ export function GitSourceControl({ onToast, onOpenFile }: Props) {
     );
   }
 
-  const changedFiles = gitStatus.files.filter(f => f.status !== '??');
-  const untrackedFiles = gitStatus.files.filter(f => f.status === '??');
+  // Backend reports untracked files with status 'untracked' (porcelain '?' is
+  // mapped in main.py) — matching on the API word, not the raw porcelain char.
+  const changedFiles = gitStatus.files.filter(f => f.status !== 'untracked');
+  const untrackedFiles = gitStatus.files.filter(f => f.status === 'untracked');
 
   return (
     <div className="git-panel">
