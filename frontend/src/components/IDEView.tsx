@@ -8,7 +8,7 @@ import { CodeRunner } from './CodeRunner';
 import { EmbeddedBrowser } from './EmbeddedBrowser';
 import { TerminalAnchor } from './TerminalHost';
 import { TerminalManager } from '../terminal/TerminalManager';
-import { listFiles } from '../api/client';
+import { listFiles, findDjangoRoot } from '../api/client';
 import { apiBase } from '../api/base';
 import type { FileEntry } from '../api/client';
 import type { TerminalEntry } from '../types';
@@ -543,6 +543,26 @@ export function IDEView({
     }
   };
 
+  // Detected folder containing manage.py (Django root), cached per project
+  // path so we only probe once. Commands run from THIS folder, not the raw
+  // workspace root — a Django project often lives in a subdirectory.
+  const djangoRootRef = useRef<{ key: string; root: string | null }>({
+    key: '',
+    root: null,
+  });
+
+  const detectDjangoRoot = async (): Promise<string | null> => {
+    const path = projectPath || '';
+    if (djangoRootRef.current.key === path) return djangoRootRef.current.root;
+    try {
+      const res = await findDjangoRoot(path);
+      djangoRootRef.current = { key: path, root: res.found ? res.root : null };
+    } catch {
+      djangoRootRef.current = { key: path, root: null };
+    }
+    return djangoRootRef.current.root;
+  };
+
   /** Shared runner for the pill buttons + the More ▾ dropdown.  Auto-opens the
    *  dedicated IDE terminal when none is attached, expands the collapsed bottom
    *  panel so the user SEES the command run, and never fails silently — a click
@@ -562,6 +582,15 @@ export function IDEView({
     }
     setTermCollapsed(false); // reveal the bottom terminal so output is visible
     try {
+      // manage.py commands must run from the Django project root. When the
+      // terminal is not already there, cd once (the shell keeps its cwd for
+      // later commands in the same session).
+      if (/manage\.py/.test(cmd)) {
+        const djangoRoot = await detectDjangoRoot();
+        if (djangoRoot) {
+          await onSendCommand(targetTty, `cd ${JSON.stringify(djangoRoot)}`);
+        }
+      }
       await onSendCommand(targetTty, cmd);
     } catch {
       onToast?.(`Failed to run ${cmd}`, true);

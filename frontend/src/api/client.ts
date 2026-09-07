@@ -626,6 +626,15 @@ export function listFiles(path = ''): Promise<FileList> {
   );
 }
 
+/** Locate the Django project root (the folder containing manage.py) for a
+ *  workspace path. Returns { root, found } where root is an absolute path or
+ *  null when no manage.py is present. */
+export function findDjangoRoot(path: string): Promise<{ root: string | null; found: boolean }> {
+  return fetchWithTimeout(
+    api(`/api/django-root?path=${encodeURIComponent(sanitizePath(path))}`),
+  ).then((res) => handle<{ root: string | null; found: boolean }>(res));
+}
+
 export function getFile(path: string): Promise<FileContent> {
   return fetchWithTimeout(api(`/api/file?path=${encodeURIComponent(sanitizePath(path))}`)).then(
     (res) => handle<FileContent>(res),

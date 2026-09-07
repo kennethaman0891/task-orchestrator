@@ -4225,6 +4225,61 @@ async def list_files(path: str = ""):
         raise HTTPException(403, "Permission denied")
     return {"path": _display_path(p), "files": items}
 
+_DJANGO_SKIP_DIRS = {
+    "node_modules", "venv", ".venv", "env", ".env", "__pycache__", ".git",
+    ".idea", ".vscode", "dist", "build", "target", "site-packages",
+    "Library", ".Trash", ".claude", ".cache", "node_modules.asar",
+}
+
+
+@app.get("/api/django-root")
+async def detect_django_root(path: str = ""):
+    """Find the Django project root for a workspace path.
+
+    A Django project's ``manage.py`` often lives in a subfolder rather than at
+    the opened workspace root (e.g. opening ``~/Desktop/dd`` while the project
+    is ``~/Desktop/dd/ecommerce/``).  Quick command buttons (runserver,
+    migrate, …) must run from the folder that CONTAINS ``manage.py``.
+
+    Search order (bounded, no recursion):
+      1. ``<path>/manage.py``            — standard layout
+      2. common nested roots             — ecommerce/backend/src/server/app
+      3. other top-level subdirectories  — first that contains manage.py
+    Returns ``{ root: "…", found: bool }`` with the absolute path of the
+    Django root (the workspace itself when found there).
+    """
+    if not path or not path.strip():
+        return {"root": None, "found": False}
+    p = _safe_path(path)
+    if not p.exists():
+        return {"root": None, "found": False}
+    if p.is_file():
+        p = p.parent
+
+    # Fast path: the workspace root itself is a Django project.
+    if (p / "manage.py").is_file():
+        return {"root": str(p), "found": True}
+
+    # Common nested names first, then any other immediate subdirectory.
+    preferred = ["backend", "src", "server", "app", "project", "django"]
+    try:
+        subdirs = sorted(
+            (c for c in p.iterdir() if c.is_dir() and c.name not in _DJANGO_SKIP_DIRS),
+            key=lambda c: (c.name.lower() not in preferred, c.name.lower()),
+        )
+    except PermissionError:
+        subdirs = []
+
+    checked = 0
+    for sub in subdirs:
+        if checked >= 25:
+            break
+        checked += 1
+        if (sub / "manage.py").is_file():
+            return {"root": str(sub), "found": True}
+    return {"root": None, "found": False}
+
+
 @app.get("/api/file")
 async def get_file(path: str):
     p = _safe_path(path)
