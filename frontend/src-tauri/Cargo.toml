@@ -39,6 +39,16 @@ walkdir = "2"
 regex = "1"
 tempfile = "3"
 
+[features]
+# custom-protocol is Tauri's switch between "load devUrl (vite dev server)" and
+# "serve the embedded frontendDist". Without it a plain `cargo build --release`
+# produces a DEV binary that white-screens whenever the dev server is down.
+# Default-on guarantees every hand-built binary embeds the real UI; `tauri dev`
+# still works because the CLI builds with --no-default-features + devUrl.
+# This was the root cause of the blank-white-screen bug.
+custom-protocol = ["tauri/custom-protocol"]
+default = ["custom-protocol"]
+
 [profile.release]
 opt-level = 2
 lto = true

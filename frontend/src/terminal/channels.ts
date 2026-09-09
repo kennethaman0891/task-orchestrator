@@ -5,6 +5,30 @@
 import { invoke, Channel } from '@tauri-apps/api/core';
 import type { SessionDiag, SessionMeta } from './types';
 
+/** Gateway (remote access) types mirrored from src-tauri/src/gateway/ipc.rs. */
+export interface GatewayIdentity {
+  deviceId: string;
+  deviceName: string;
+  gatewayUrl: string;
+  paired: boolean;
+}
+export interface GatewayPairStart {
+  code: string;
+  expires_at: number;
+  device_id: string;
+  device_name: string;
+  public_key: string;
+}
+export interface GatewayPairStatus {
+  status: string;
+  device_id: string;
+}
+export interface GatewayPairClaim {
+  ok: boolean;
+  error: string | null;
+  credential: string | null;
+}
+
 /** True when running inside the Tauri webview. */
 export const isTauri = (): boolean =>
   typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -16,6 +40,27 @@ export const tauri = {
   },
   attach(id: string, onOutput: Channel<number[]>, onExit: Channel<unknown>): Promise<void> {
     return invoke<void>('terminal_attach', { id, onOutput, onExit });
+  },
+  // --- gateway (remote access) ---
+  // Commands are registered by src-tauri/src/gateway/ipc.rs; they expose the
+  // pairing + connection control plane. Never returns secrets to the UI.
+  gatewayStatus(): Promise<string> {
+    return invoke<string>('gateway_status');
+  },
+  gatewayIdentity(): Promise<GatewayIdentity> {
+    return invoke<GatewayIdentity>('gateway_identity');
+  },
+  gatewayPair(gatewayUrl: string): Promise<GatewayPairStart> {
+    return invoke<GatewayPairStart>('gateway_pair', { gatewayUrl });
+  },
+  gatewayPairStatus(gatewayUrl: string): Promise<GatewayPairStatus> {
+    return invoke<GatewayPairStatus>('gateway_pair_status', { gatewayUrl });
+  },
+  gatewayPairClaim(gatewayUrl: string): Promise<GatewayPairClaim> {
+    return invoke<GatewayPairClaim>('gateway_pair_claim', { gatewayUrl });
+  },
+  gatewaySetUrl(gatewayUrl: string): Promise<void> {
+    return invoke<void>('gateway_set_url', { gatewayUrl });
   },
   detach(id: string): Promise<void> {
     return invoke<void>('terminal_detach', { id });

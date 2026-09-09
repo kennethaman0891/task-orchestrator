@@ -26,6 +26,8 @@ interface SettingsState {
   apikey: string;
   displayName: string;
   opencodeUrl: string;
+  sttUrl: string;
+  sttModel: string;
   telemetryEnabled: boolean;
   shortcuts: Record<string, string>;
   buildInfo: string;
@@ -97,6 +99,7 @@ type CategoryId =
   | 'appearance'
   | 'language'
   | 'account'
+  | 'permissions'
   | 'integrations'
   | 'shortcuts'
   | 'about';
@@ -138,6 +141,25 @@ const CATEGORIES: Category[] = [
     label: 'Account',
     icon: '👤',
     searchTags: ['user', 'profile', 'github', 'login', 'apikey', 'auth', 'name'],
+  },
+  {
+    id: 'permissions',
+    label: 'Permissions',
+    icon: '🛡',
+    searchTags: [
+      'permission',
+      'mic',
+      'microphone',
+      'voice',
+      'folder',
+      'files',
+      'access',
+      'privacy',
+      'security',
+      'clipboard',
+      'network',
+      'exec',
+    ],
   },
   {
     id: 'integrations',
@@ -204,7 +226,7 @@ function loadAllSettings(): SettingsState {
     terminalFontSize: loadSetting('terminalFontSize', 11),
     terminalFontFamily: loadSetting('terminalFontFamily', 'SF Mono'),
     terminalCursor: loadSetting('terminalCursor', 'block') as SettingsState['terminalCursor'],
-    terminalScrollback: loadSetting('terminalScrollback', 5000),
+    terminalScrollback: loadSetting('terminalScrollback', 1000000),
     terminalBgColor: loadSetting('terminalBgColor', '#000000'),
     terminalOpacity: loadSetting('terminalOpacity', 1),
     language: loadSetting('tto-language', 'en'),
@@ -212,6 +234,8 @@ function loadAllSettings(): SettingsState {
     apikey: loadSetting('api-key', ''),
     displayName: loadSetting('display-name', ''),
     opencodeUrl: loadSetting('opencode-url', 'http://127.0.0.1:4096'),
+    sttUrl: loadSetting('stt-url', ''),
+    sttModel: loadSetting('stt-model', ''),
     telemetryEnabled: loadSetting('telemetry-enabled', false) as boolean,
     shortcuts: loadSetting('keybindings', DEFAULT_SHORTCUTS),
     buildInfo: getBuildInfo(),
@@ -231,8 +255,94 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const [opencodeStatus, setOpencodeStatus] = useState<'idle' | 'checking' | 'ok' | 'error'>(
     'idle',
   );
+  // ── Permissions (Privacy) — live statuses, probed on mount ─────────────
+  // Each entry is re-probed after a grant action so the badge updates in place
+  // and TTO never needs to re-prompt: grant once, stay granted.
+  type MicState = 'granted' | 'denied' | 'prompt' | 'checking';
+  const [micState, setMicState] = useState<MicState>('checking');
+  const [clipState, setClipState] = useState<'granted' | 'denied' | 'checking'>('checking');
+  const [wsRoot, setWsRoot] = useState<string>('');
+  const [opencodeFound, setOpencodeFound] = useState<'checking' | 'ok' | 'missing'>(
+    'checking',
+  );
+  const [backendUp, setBackendUp] = useState<'checking' | 'ok' | 'down'>('checking');
   const searchRef = useRef<HTMLInputElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
+
+  // Probe every permission's live status once on mount. Re-run probePerms()
+  // after any grant action so badges update in place — grant once, no re-prompt.
+  const probePerms = useCallback(async () => {
+    // Microphone: ask the permission API first; fall back to a getUserMedia
+    // probe (which itself settles the WKWebView prompt state).
+    type MicName = 'granted' | 'denied' | 'prompt';
+    const readMic = async (): Promise<MicName> => {
+      try {
+        const nm = navigator.permissions as
+          | { query?: (d: { name: string }) => Promise<{ state: MicName }> }
+          | undefined;
+        if (nm?.query) {
+          const st = await nm.query({ name: 'microphone' });
+          return st.state;
+        }
+      } catch {
+        /* WKWebView may not support the permissions API for mic */
+      }
+      return 'prompt';
+    };
+    let mic = await readMic();
+    if (mic === 'prompt') {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((t) => t.stop());
+        mic = 'granted';
+      } catch {
+        mic = 'denied';
+      }
+    }
+    setMicState(mic);
+
+    // Clipboard read (capability already granted in tauri.conf — verify live).
+    try {
+      await navigator.clipboard.readText();
+      setClipState('granted');
+    } catch {
+      setClipState('denied');
+    }
+
+    // Backend sidecar (folder/terminal access runs through it).
+    try {
+      const r = await fetch(`${apiBase()}/api/health`, { signal: AbortSignal.timeout(4000) });
+      setBackendUp(r.ok ? 'ok' : 'down');
+    } catch {
+      setBackendUp('down');
+    }
+
+    // OpenCode CLI on PATH (terminal exec permission in practice).
+    try {
+      const r = await fetch(`${apiBase()}/api/opencode/health`, {
+        signal: AbortSignal.timeout(4000),
+      });
+      setOpencodeFound(r.ok ? 'ok' : 'missing');
+    } catch {
+      setOpencodeFound('missing');
+    }
+  }, []);
+
+  useEffect(() => {
+    probePerms().catch(() => {});
+  }, [probePerms]);
+
+  // Current workspace root (folder-access row) — read from the shared workspaces store.
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('tto-workspaces');
+      const list = raw ? (JSON.parse(raw) as { id: string; projectPath?: string }[]) : [];
+      const active = list[0]?.projectPath || '';
+      setWsRoot(active);
+    } catch {
+      setWsRoot('');
+    }
+  }, []);
 
   useEffect(() => {
     const t = window.setTimeout(() => searchRef.current?.focus(), 50);
@@ -279,6 +389,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       saveSetting('api-key', settings.apikey);
       saveSetting('display-name', settings.displayName);
       saveSetting('opencode-url', settings.opencodeUrl);
+      saveSetting('stt-url', settings.sttUrl);
+      saveSetting('stt-model', settings.sttModel);
       saveSetting('telemetry-enabled', settings.telemetryEnabled);
       saveSetting('keybindings', settings.shortcuts);
     } catch {}
@@ -498,6 +610,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             <option value={5000}>5,000</option>
             <option value={10000}>10,000</option>
             <option value={50000}>50,000</option>
+            <option value={1000000}>Unlimited</option>
           </select>
         </div>
       </div>
@@ -739,6 +852,41 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       <div className="setting-divider" />
 
       <div className="setting-group">
+        <div className="setting-group-title">Voice (Speech-to-Text)</div>
+        <div className="setting-row">
+          <label htmlFor="stt-url">Custom STT endpoint</label>
+          <input
+            id="stt-url"
+            type="text"
+            placeholder="Optional — auto-detects OpenRouter from opencode creds"
+            value={settings.sttUrl}
+            onChange={(e) => update('sttUrl', e.target.value)}
+            className="setting-input"
+          />
+        </div>
+        <div className="setting-row">
+          <label htmlFor="stt-model">STT model</label>
+          <input
+            id="stt-model"
+            type="text"
+            placeholder="e.g. openai/gpt-audio-mini"
+            value={settings.sttModel}
+            onChange={(e) => update('sttModel', e.target.value)}
+            className="setting-input"
+          />
+        </div>
+        <div className="setting-row">
+          <span className="setting-hint">
+            The 🎤 button records your voice and transcribes it through the sidecar. Leave empty to
+            auto-detect a provider from your existing opencode credentials; set TTO_STT_URL /
+            TTO_STT_KEY (or these fields) to use a custom Whisper-compatible service.
+          </span>
+        </div>
+      </div>
+
+      <div className="setting-divider" />
+
+      <div className="setting-group">
         <div className="setting-group-title">Privacy</div>
         <div className="setting-row">
           <label htmlFor="telemetry-toggle">Anonymous Telemetry</label>
@@ -774,7 +922,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const renderAbout = () => (
     <>
       <div className="about-card">
-        <div className="about-logo">✦</div>
+        <img src="/desktop-icon.png" alt="TTO IDE logo" className="about-logo-img" />
         <div className="about-title">tto IDE</div>
         <div className="about-tagline">AI-powered terminal orchestration</div>
       </div>
@@ -827,6 +975,89 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     </>
   );
 
+  const renderPermissions = () => {
+    const badge = (st: string, ok: string[], warn: string[]) => {
+      const cls = ok.includes(st) ? 'ok' : warn.includes(st) ? 'warn' : 'err';
+      const label = ok.includes(st)
+        ? '● Granted'
+        : warn.includes(st)
+          ? '● Not configured'
+          : '● Denied';
+      return <span className={`conn-badge ${cls}`}>{label}</span>;
+    };
+    const requestMic = async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((t) => t.stop());
+        setMicState('granted');
+      } catch {
+        setMicState('denied');
+      }
+    };
+    return (
+      <>
+        <p className="setting-note">
+          Grant each permission once — TTO remembers it and never asks again. These cover the
+          voice button, file explorer, terminal execution, and the embedded browser.
+        </p>
+        <div className="setting-group">
+          <div className="setting-group-title">System</div>
+          <div className="setting-row">
+            <label htmlFor="perm-mic">Microphone (voice commands)</label>
+            <div className="perm-actions">
+              {badge(micState, ['granted'], ['checking', 'prompt'])}
+              {micState !== 'granted' && (
+                <button className="btn small" id="perm-mic" onClick={requestMic}>
+                  Enable mic
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="setting-row">
+            <label>Folder access (File Explorer)</label>
+            <div className="perm-actions">
+              <span className="perm-detail mono">{wsRoot || 'No workspace open'}</span>
+              {badge(wsRoot ? 'granted' : 'prompt', ['granted'], ['prompt'])}
+            </div>
+          </div>
+          <div className="setting-row">
+            <label>Clipboard</label>
+            <div className="perm-actions">
+              {badge(clipState, ['granted'], ['checking'])}
+            </div>
+          </div>
+        </div>
+        <div className="setting-group">
+          <div className="setting-group-title">Exec &amp; Network</div>
+          <div className="setting-row">
+            <label>Terminal execution (OpenCode CLI)</label>
+            <div className="perm-actions">
+              {badge(opencodeFound, ['ok'], ['checking'])}
+            </div>
+          </div>
+          <div className="setting-row">
+            <label>Backend sidecar (folders, git, browser proxy)</label>
+            <div className="perm-actions">
+              {badge(backendUp, ['ok'], ['checking'])}
+            </div>
+          </div>
+        </div>
+        <div className="setting-group">
+          <div className="setting-group-title">macOS</div>
+          <div className="setting-row">
+            <label>System privacy controls</label>
+            <button
+              className="btn small"
+              onClick={() => window.open('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone', '_self')}
+            >
+              Open System Settings
+            </button>
+          </div>
+        </div>
+      </>
+    );
+  };
+
   const renderContent = () => {
     switch (activeCategory) {
       case 'editor':
@@ -839,6 +1070,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         return renderLanguage();
       case 'account':
         return renderAccount();
+      case 'permissions':
+        return renderPermissions();
       case 'integrations':
         return renderIntegrations();
       case 'shortcuts':

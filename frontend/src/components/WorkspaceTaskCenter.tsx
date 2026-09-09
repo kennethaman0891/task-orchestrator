@@ -117,9 +117,15 @@ export function WorkspaceTaskCenter({
   const [wireSource, setWireSource] = useState<string | null>(null);
   // Initialize empty — load from localStorage in useEffect to avoid dual-read divergence
   const [wires, setWires] = useState<WireConnection[]>([]);
+  // GUARD: the persist effect fires on mount with wires=[] BEFORE the load
+  // effect runs, overwriting the saved wires for this workspace with [] —
+  // wires then "vanish" every time the user switches tabs (component remount).
+  // Skip the first persist per workspace until the load has landed.
+  const wiresLoadedFor = useRef<string | null>(null);
 
   // Persist wires per workspace
   useEffect(() => {
+    if (wiresLoadedFor.current !== activeId) return; // not loaded yet — don't wipe
     localStorage.setItem(`tto-wires-${activeId}`, JSON.stringify(wires));
   }, [wires, activeId]);
 
@@ -130,6 +136,7 @@ export function WorkspaceTaskCenter({
     } catch {
       setWires([]);
     }
+    wiresLoadedFor.current = activeId;
   }, [activeId]);
 
   /** Handle endpoint click: first click = select source, second click = create wire. */
@@ -220,11 +227,12 @@ export function WorkspaceTaskCenter({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** Persist the selected model WITHOUT touching the running CLI.  The model
-   *  is applied on the NEXT task delivery (the frontend watcher restarts the
-   *  agent on it before typing the prompt) — never by killing the agent here.
-   *  Sending `/exit` at model-change time was killing the user's opencode
-   *  sessions while they simply configured the dropdown. */
+  /** Persist the selected model AND make the pick visible immediately: after
+   *  saving, restart the running agent on it (the same flow "Apply now" uses)
+   *  whenever an opencode agent is actually live on that terminal. A dropdown
+   *  pick that silently did nothing read as "not selecting" — now the agent
+   *  visibly switches and the toast says so. Saving with no agent running
+   *  still just saves (applied on next delivery, as before). */
   const applyModel = async (tty: string, model: string) => {
     if (applying) return;
     // Optimistic: record locally NOW so the next task (even one sent this
@@ -238,11 +246,22 @@ export function WorkspaceTaskCenter({
       onToast('Failed to save model', true);
       return;
     }
-    onToast(
-      model
-        ? `Model saved: ${model} — next delivery uses it (or Apply now to switch now)`
-        : 'Model cleared (default) — next delivery uses the default',
-    );
+    // No model picked ("Default") → clear and stop; nothing to restart.
+    if (!model) {
+      onToast('Model cleared (default) — next delivery uses the default');
+      return;
+    }
+    // Agent live on this terminal? Restart it on the new model now.
+    const entry = terminals[tty] as UnifiedTerminal | undefined;
+    const sid = entry?.session_id;
+    const opencodeRunning =
+      (entry as unknown as { opencode_running?: boolean })?.opencode_running ?? !!entry?.agent;
+    if (!isTauri() || !sid || sid === tty || !opencodeRunning) {
+      onToast(`Model saved: ${model} — applies on the next task delivered to ${tty}`);
+      return;
+    }
+    onToast(`Model saved: ${model} — restarting agent on it…`);
+    await applyNow(tty, model);
   };
 
   /** EXPLICIT "Apply now": restart the running agent on the terminal's

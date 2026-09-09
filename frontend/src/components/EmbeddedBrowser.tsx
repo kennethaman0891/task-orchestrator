@@ -2,6 +2,41 @@ import { useState, useRef } from 'react';
 import './EmbeddedBrowser.css';
 import { apiBase } from '../api/base';
 
+/**
+ * Check whether the Tauri runtime is present. The app also runs as a plain
+ * web page (fallback), where window.open is the only pop-out option.
+ */
+function isTauriRuntime(): boolean {
+  return !!(window as any).__TAURI_INTERNALS__ || !!(window as any).__TAURI__;
+}
+
+/**
+ * Open `rawUrl` in a REAL native browser window (Tauri WebviewWindow).
+ * Unlike the embedded iframe (which goes through the /api/browse proxy and is
+ * subject to X-Frame-Options / sandbox / third-party cookie limits), a native
+ * webview loads the URL directly — so logins, downloads, file uploads and
+ * JS-heavy apps all work like a normal browser.
+ */
+async function openInNewWindow(rawUrl: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    try {
+      const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+      const label = `tto-browser-${Date.now()}-${Math.round(Math.random() * 1e4)}`;
+      new WebviewWindow(label, {
+        url: rawUrl,
+        title: `Browser — ${rawUrl}`,
+        width: 1280,
+        height: 860,
+      });
+      return true;
+    } catch (err) {
+      console.error('popout failed, falling back to window.open:', err);
+    }
+  }
+  window.open(rawUrl, '_blank', 'noopener,noreferrer');
+  return false;
+}
+
 interface EmbeddedBrowserProps {
   /** The real URL to display. Parent (IDEView) owns this. */
   url: string;
@@ -82,12 +117,28 @@ export function EmbeddedBrowser({
     setLoadFailed(false);
   };
 
+  const [popoutState, setPopoutState] = useState<'idle' | 'opening'>('idle');
+  const handlePopout = () => {
+    if (popoutState !== 'idle') return;
+    setPopoutState('opening');
+    openInNewWindow(url).finally(() => setPopoutState('idle'));
+  };
+
   return (
     <div className="embedded-browser">
       {/* ── Toolbar ── */}
       <div className="browser-toolbar">
         <button className="browser-btn" onClick={handleReload} title="Reload" disabled={loading}>
           ↻
+        </button>
+
+        <button
+          className="browser-btn"
+          onClick={handlePopout}
+          title="Open in a real browser window (full browsing — logins, downloads, JS apps)"
+          disabled={popoutState === 'opening'}
+        >
+          {popoutState === 'opening' ? '…' : '⧉'}
         </button>
 
         <form

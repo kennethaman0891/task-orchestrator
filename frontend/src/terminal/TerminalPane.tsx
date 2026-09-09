@@ -802,6 +802,12 @@ export function TerminalPane({
     setMenu({ x: e.clientX, y: e.clientY });
   }, []);
 
+  // Which agent CLI is running here (opencode, claude…)? The sidecar reports
+  // it per terminal; used to scope per-agent CSS (opencode glyph fixes).
+  const agentName =
+    (window as unknown as { __ttoAgentBySession?: Record<string, string> })
+      .__ttoAgentBySession?.[sessionId] || '';
+
   const term = (hostRef.current as unknown as { _tto?: { term?: Terminal } })?._tto?.term;
   const selectedText = term?.getSelection() || '';
 
@@ -819,6 +825,7 @@ export function TerminalPane({
     <>
       <div
         className={`term-pane ${dragOver ? 'drag-over' : ''}`}
+        data-agent={agentName || undefined}
         ref={hostRef}
         onContextMenu={handleContextMenu}
         onDragOver={handleDragOver}

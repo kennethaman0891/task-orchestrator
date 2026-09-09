@@ -28,11 +28,13 @@ import { TerminalHost, TerminalAnchor } from './components/TerminalHost';
 import { TerminalInput } from './terminal/TerminalInput';
 import { DjangoReviewer } from './components/DjangoReviewer';
 import { AgentWorkspace } from './features/agent-workspace/pages/AgentWorkspace';
+import { DevicesView } from './components/DevicesView';
 
 import { tauri, listenEvent, isTauri, type EgoLiteStatus } from './terminal/channels';
 import { Scheduler } from './terminal/TerminalScheduler';
 import { TerminalManager } from './terminal/TerminalManager';
 import { IDEView } from './components/IDEView';
+import { EmbeddedBrowser } from './components/EmbeddedBrowser';
 import { WelcomeVideo } from './components/WelcomeVideo';
 import { isClosed, cleanModel, baseName, modifierLabel } from './lib/format';
 import { normalizeClaudeFresh } from './lib/claude';
@@ -161,6 +163,37 @@ export default function App() {
   const [theme, setTheme] = useState<string>(() => loadTheme());
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [remoteOpen, setRemoteOpen] = useState(false);
+  // ── Embedded browser (APP-LEVEL so it survives tab switches) ─────────────
+  // The browser must NOT close when the user switches views (ide/workspace/
+  // agent/...) — it only closes when the user clicks its ✕. State lives here
+  // (like TerminalHost) so switching tabs never unmounts the browser.
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const [browserUrl, setBrowserUrl] = useState('https://duckduckgo.com');
+  const [browserHistory, setBrowserHistory] = useState<string[]>(['https://duckduckgo.com']);
+  const [browserHistoryIndex, setBrowserHistoryIndex] = useState(0);
+  const browserNavigate = useCallback(
+    (url: string) => {
+      setBrowserUrl(url);
+      setBrowserHistory((prev) => {
+        const current = prev[browserHistoryIndex];
+        if (url === current) return prev;
+        return [...prev.slice(0, browserHistoryIndex + 1), url];
+      });
+      setBrowserHistoryIndex((prev) => prev + 1);
+      setBrowserOpen(true);
+    },
+    [browserHistoryIndex, setBrowserUrl, setBrowserHistory, setBrowserHistoryIndex],
+  );
+  const browserClose = useCallback(() => setBrowserOpen(false), []);
+  // Global handler: any component (any tab) can open the browser via
+  // window.__tto_external_navigate(url). App-level so it stays registered
+  // across view switches (IDEView's copy unmounted with the tab).
+  useEffect(() => {
+    (window as any).__tto_external_navigate = browserNavigate;
+    return () => {
+      delete (window as any).__tto_external_navigate;
+    };
+  }, [browserNavigate]);
   const [egoLite, setEgoLite] = useState<EgoLiteStatus | null>(null);
   const [openFiles, setOpenFiles] = useState<{ path: string; name: string; dirty?: boolean }[]>([]);
   const [activeFile, setActiveFile] = useState<string | null>(null);
@@ -512,6 +545,19 @@ export default function App() {
     }
     return merged;
   }, [terminals, nativeSessions]);
+
+  // Publish the session→agent map for TerminalPane's data-agent attribute
+  // (scopes per-agent CSS, e.g. the OpenCode glyph fixes in opencode.css).
+  useEffect(() => {
+    const w = window as unknown as { __ttoAgentBySession?: Record<string, string> };
+    const map: Record<string, string> = {};
+    for (const [tty, entry] of Object.entries(unifiedTerminals)) {
+      if (entry.agent) map[tty] = entry.agent;
+      const sid = (entry as UnifiedTerminal).session_id;
+      if (sid && entry.agent) map[sid] = entry.agent;
+    }
+    w.__ttoAgentBySession = map;
+  }, [unifiedTerminals]);
 
   // Only live terminals appear in lists/dropdowns
   const list = Object.keys(unifiedTerminals).filter((tty) => !isClosed(unifiedTerminals[tty]));
@@ -2193,6 +2239,34 @@ export default function App() {
             onLinkClick={handleTerminalLinkClick}
             onDrop={handleDrop}
           />
+          {/* ── Persistent embedded browser overlay — ALWAYS mounted ──────────
+              Lives at App level (like TerminalHost) so switching tabs never
+              closes it. It opens via browserNavigate / external links and
+              stays until the user clicks ✕. */}
+          {browserOpen && (
+            <div className="app-browser-overlay">
+              <div className="ide-browser-overlay-header">
+                <span className="ide-browser-overlay-title">🌐 Browser</span>
+                <div style={{ flex: 1 }} />
+                <button
+                  className="ide-browser-overlay-close"
+                  title="Close browser"
+                  onClick={browserClose}
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="ide-browser-overlay-body">
+                <EmbeddedBrowser
+                  url={browserUrl}
+                  onUrlChange={setBrowserUrl}
+                  onNavigate={browserNavigate}
+                  initialHistory={browserHistory}
+                  initialHistoryIndex={browserHistoryIndex}
+                />
+              </div>
+            </div>
+          )}
           {view === 'wizard' ? (
             <WorkspaceWizard onCreate={handleWizardCreate} onClose={() => setView('workspace')} />
           ) : view === 'ide' ? (
@@ -2217,6 +2291,14 @@ export default function App() {
               terminalSessionId={ideTerminalSessionId || focusedTerminal || activeWsSessionIds[0]}
               closeFile={closeFile}
               gotoNonce={gotoNonce}
+              // Embedded browser — App-owned so it survives tab switches.
+              browserOpen={browserOpen}
+              browserUrl={browserUrl}
+              setBrowserUrl={setBrowserUrl}
+              onBrowserNavigate={browserNavigate}
+              onCloseBrowser={browserClose}
+              browserHistory={browserHistory}
+              browserHistoryIndex={browserHistoryIndex}
             />
           ) : view === 'workspace' ? (
             /* ── TWO-PANEL WORKSPACE LAYOUT (SplitView) ── */
@@ -2294,6 +2376,17 @@ export default function App() {
                         else setView('workspace');
                       }}
                       onNewTerminal={handleNewTerminal}
+                      attachableSessions={Object.values(unifiedTerminals)
+                        .filter((u) => !isClosed(u))
+                        .map((u) => ({
+                          id: (u as UnifiedTerminal).session_id || u.tty,
+                          label: u.session_name || u.agent || u.tty,
+                        }))}
+                      onAttachTerminal={(sid) => {
+                        setFocusedTerminal(sid);
+                        if (view !== 'workspace' && view !== 'grid') setView('workspace');
+                        showToast(`Attached to ${sid}`);
+                      }}
                       onSelectWorkspace={(id) => setActiveId(id)}
                       onRenameTerminal={(sid, name) => {
                         const entry = Object.values(unifiedTerminals).find(
@@ -2690,6 +2783,9 @@ export default function App() {
           ) : view === 'agent' ? (
             /* ── AGENT WORKSPACE ── */
             <AgentWorkspace />
+          ) : view === 'devices' ? (
+            /* ── DEVICES (remote access / gateway) ── */
+            <DevicesView onToast={showToast} />
           ) : view === 'django-reviewer' ? (
             /* ── DJANGO REVIEWER ── */
             <DjangoReviewer />

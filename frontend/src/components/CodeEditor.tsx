@@ -3,10 +3,12 @@ import {
   EditorView,
   keymap,
   lineNumbers,
+  GutterMarker,
   highlightActiveLine,
   highlightSpecialChars,
 } from '@codemirror/view';
-import { EditorState } from '@codemirror/state';
+import { EditorState, RangeSet, type Range } from '@codemirror/state';
+import { ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { javascript } from '@codemirror/lang-javascript';
 import { python } from '@codemirror/lang-python';
@@ -38,6 +40,68 @@ const simpleLinter = linter(() => {
   // This provides the infrastructure; the lint dot shows it's wired
   return [];
 });
+
+/**
+ * Blank-line-aware gutter numbering (user requirement): a line with NO content
+ * gets no number and does NOT increment the count — line 3 is what would
+ * otherwise be line 4 if line 3 is empty. Blank lines show a faint dot so the
+ * gutter still reads as "this line exists".
+ */
+class BlankDotMarker extends GutterMarker {
+  toDOM() {
+    const span = document.createElement('span');
+    span.className = 'cm-blank-line-dot';
+    span.textContent = '·';
+    return span;
+  }
+}
+const blankDot = new BlankDotMarker();
+
+function contentAwareLineNumbers() {
+  const base = lineNumbers({
+    formatNumber: (lineNo: number, state: EditorState) => {
+      const text = state.doc.line(lineNo).text;
+      if (text.trim().length === 0) return ''; // blank → no number
+      // Count content lines up to and including this one.
+      let n = 0;
+      for (let i = 1; i <= lineNo; i++) {
+        if (state.doc.line(i).text.trim().length > 0) n++;
+      }
+      return String(n);
+    },
+  });
+  // Mark blank lines with a faint dot in the gutter. lineNumberMarkers is a
+  // FACET of RangeSet<GutterMarker>, so feed it a ViewPlugin that publishes
+  // its marker set through a facet input (EditorView.viewPlugin is the
+  // supported bridge for dynamic marker sets).
+  const blankMarkerPlugin = ViewPlugin.fromClass(
+    class {
+      markers: RangeSet<GutterMarker>;
+      constructor(view: EditorView) {
+        this.markers = this.build(view);
+      }
+      update(update: ViewUpdate) {
+        if (update.docChanged || update.viewportChanged) {
+          this.markers = this.build(update.view);
+        }
+      }
+      build(view: EditorView) {
+        const b: Range<GutterMarker>[] = [];
+        for (const { from, to } of view.visibleRanges) {
+          for (let pos = from; pos <= to; ) {
+            const line = view.state.doc.lineAt(pos);
+            if (line.text.trim().length === 0) {
+              b.push(blankDot.range(line.from));
+            }
+            pos = line.to + 1;
+          }
+        }
+        return RangeSet.of(b, true);
+      }
+    },
+  );
+  return [base, blankMarkerPlugin];
+}
 
 /**
  * Paths whose unsaved buffer the user explicitly chose to DISCARD (via the
@@ -190,7 +254,7 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
         const state = EditorState.create({
           doc: content,
           extensions: [
-            lineNumbers(),
+            ...contentAwareLineNumbers(),
             highlightActiveLine(),
             highlightSpecialChars(),
             history(),

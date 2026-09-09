@@ -227,39 +227,125 @@ async fn handle_message(
             let _ = write.send(Message::Text(resp.to_string())).await;
         }
         "terminal.input" => {
-            // Remote client typed into a terminal.
+            // Remote client typed into a terminal. ACK the result instead of
+            // silently dropping — a wrong/stale sessionId must be visible.
             let session_id = env.payload.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
             let data = env.payload.get("data").and_then(|v| v.as_str()).unwrap_or("");
-            if !session_id.is_empty() {
-                let bytes = decode_b64(data);
-                let _ = manager.write(session_id, &bytes);
+            let bytes = decode_b64(data);
+            match manager.write(&session_id, &bytes) {
+                Ok(()) => {
+                    let resp = json!({ "v": 1, "id": env.id, "type": "ack",
+                        "payload": { "ok": true, "kind": "terminal.input", "sessionId": session_id } });
+                    let _ = write.send(Message::Text(resp.to_string())).await;
+                }
+                Err(e) => {
+                    let resp = json!({ "v": 1, "id": env.id, "type": "error",
+                        "payload": { "ok": false, "kind": "terminal.input", "sessionId": session_id, "error": e } });
+                    let _ = write.send(Message::Text(resp.to_string())).await;
+                }
             }
         }
-        "terminal.send_command" => {
+        "terminal.send_command" | "task.dispatch" => {
+            // Shared dispatch path: run a command in an existing session, or
+            // create a NEW session when only a command is given (task.dispatch).
             let session_id = env.payload.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
             let command = env.payload.get("command").and_then(|v| v.as_str()).unwrap_or("");
-            if !session_id.is_empty() && !command.is_empty() {
-                let _ = manager.send_command(session_id, command);
+            let cwd = env.payload.get("cwd").and_then(|v| v.as_str()).unwrap_or("");
+            let is_task_dispatch = env.kind == "task.dispatch";
+
+            if command.is_empty() {
+                let resp = json!({ "v": 1, "id": env.id, "type": "error",
+                    "payload": { "ok": false, "kind": env.kind, "error": "empty_command" } });
+                let _ = write.send(Message::Text(resp.to_string())).await;
+                return;
+            }
+
+            // task.dispatch with no sessionId → start a fresh terminal session
+            // and run the command there, then hand the id back to the client.
+            let target_session = if is_task_dispatch && session_id.is_empty() {
+                let cols = env.payload.get("cols").and_then(|v| v.as_u64()).unwrap_or(120) as u16;
+                let rows = env.payload.get("rows").and_then(|v| v.as_u64()).unwrap_or(40) as u16;
+                let ws = env.payload.get("workspaceId").and_then(|v| v.as_str()).unwrap_or("remote").to_string();
+                let cwd_owned: Option<String> =
+                    if cwd.is_empty() { None } else { Some(cwd.to_string()) };
+                match manager.create(cwd_owned, ws, cols, rows) {
+                    Ok(meta) => Some(meta.id.clone()),
+                    Err(e) => {
+                        let resp = json!({ "v": 1, "id": env.id, "type": "error",
+                            "payload": { "ok": false, "kind": "task.dispatch", "error": format!("create_failed: {e}") } });
+                        let _ = write.send(Message::Text(resp.to_string())).await;
+                        return;
+                    }
+                }
+            } else if !session_id.is_empty() {
+                Some(session_id.to_string())
+            } else {
+                None
+            };
+
+            let Some(target) = target_session else {
+                let resp = json!({ "v": 1, "id": env.id, "type": "error",
+                    "payload": { "ok": false, "kind": env.kind, "error": "no_session_id" } });
+                let _ = write.send(Message::Text(resp.to_string())).await;
+                return;
+            };
+
+            match manager.send_command(&target, &command) {
+                Ok(()) => {
+                    let resp = json!({ "v": 1, "id": env.id, "type": "ack",
+                        "payload": { "ok": true, "kind": env.kind, "sessionId": target } });
+                    let _ = write.send(Message::Text(resp.to_string())).await;
+                }
+                Err(e) => {
+                    let resp = json!({ "v": 1, "id": env.id, "type": "error",
+                        "payload": { "ok": false, "kind": env.kind, "sessionId": target, "error": e } });
+                    let _ = write.send(Message::Text(resp.to_string())).await;
+                }
             }
         }
         "terminal.resize" => {
             let session_id = env.payload.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
             let cols = env.payload.get("cols").and_then(|v| v.as_u64()).unwrap_or(80) as u16;
             let rows = env.payload.get("rows").and_then(|v| v.as_u64()).unwrap_or(24) as u16;
-            if !session_id.is_empty() {
-                let _ = manager.resize(session_id, cols, rows);
+            match manager.resize(&session_id, cols, rows) {
+                Ok(()) => {
+                    let resp = json!({ "v": 1, "id": env.id, "type": "ack",
+                        "payload": { "ok": true, "kind": "terminal.resize", "sessionId": session_id } });
+                    let _ = write.send(Message::Text(resp.to_string())).await;
+                }
+                Err(e) => {
+                    let resp = json!({ "v": 1, "id": env.id, "type": "error",
+                        "payload": { "ok": false, "kind": "terminal.resize", "sessionId": session_id, "error": e } });
+                    let _ = write.send(Message::Text(resp.to_string())).await;
+                }
             }
         }
         "terminal.signal" => {
             let session_id = env.payload.get("sessionId").and_then(|v| v.as_str()).unwrap_or("");
             let signal = env.payload.get("signal").and_then(|v| v.as_str()).unwrap_or("");
-            if session_id.is_empty() { return; }
-            match signal {
-                "SIGINT" => { let _ = manager.write(session_id, b"\x03"); }
-                "SIGQUIT" => { let _ = manager.write(session_id, b"\x1c"); }
-                "SIGTSTP" => { let _ = manager.write(session_id, b"\x1a"); }
-                "SIGTERM" | "close" => { let _ = manager.close(session_id); }
-                _ => {}
+            let result = match signal {
+                "SIGINT" => manager.write(&session_id, b"\x03"),
+                "SIGQUIT" => manager.write(&session_id, b"\x1c"),
+                "SIGTSTP" => manager.write(&session_id, b"\x1a"),
+                "SIGTERM" | "close" => manager.close(&session_id),
+                other => {
+                    let resp = json!({ "v": 1, "id": env.id, "type": "error",
+                        "payload": { "ok": false, "kind": "terminal.signal", "sessionId": session_id, "error": format!("unknown_signal: {other}") } });
+                    let _ = write.send(Message::Text(resp.to_string())).await;
+                    return;
+                }
+            };
+            match result {
+                Ok(()) => {
+                    let resp = json!({ "v": 1, "id": env.id, "type": "ack",
+                        "payload": { "ok": true, "kind": "terminal.signal", "sessionId": session_id, "signal": signal } });
+                    let _ = write.send(Message::Text(resp.to_string())).await;
+                }
+                Err(e) => {
+                    let resp = json!({ "v": 1, "id": env.id, "type": "error",
+                        "payload": { "ok": false, "kind": "terminal.signal", "sessionId": session_id, "error": e } });
+                    let _ = write.send(Message::Text(resp.to_string())).await;
+                }
             }
         }
         "terminal.attach" => {
@@ -286,7 +372,13 @@ async fn handle_message(
             let out = json!({ "v": 1, "id": env.id, "type": "file.meta", "payload": resp });
             let _ = write.send(Message::Text(out.to_string())).await;
         }
-        _ => {}
+        other => {
+            // Never silently swallow an unknown type — the remote client should
+            // see exactly why its message was not acted on.
+            let resp = json!({ "v": 1, "id": env.id, "type": "error",
+                "payload": { "ok": false, "kind": other, "error": "unknown_type" } });
+            let _ = write.send(Message::Text(resp.to_string())).await;
+        }
     }
     let _ = app;
 }

@@ -185,6 +185,41 @@ pub fn run() {
                 let _ = window.on_webview_event(|event| {
                     eprintln!("[TTO DRAG] WebviewEvent: {:?}", event);
                 });
+                // ---- Webview page-load diagnostic (white-screen tracing) ----
+                // 2s after launch, evaluate JS inside the webview and write the
+                // resulting DOM state to rust-diag.log. This tells us whether
+                // tauri://localhost served our index.html, whether the React
+                // bundle executed, and whether #root got content — decisive for
+                // the white-screen bug (window shows but webview never loads).
+                {
+                    use std::io::Write;
+                    use std::time::{SystemTime, UNIX_EPOCH};
+                    let log_path = crate::home_dir().join(".local/share/tto/rust-diag.log");
+                    let js = r#"JSON.stringify({
+                        ready: document.readyState,
+                        url: location.href,
+                        title: document.title,
+                        rootChildren: (document.getElementById('root')?.children.length ?? -1),
+                        rootText: (document.getElementById('root')?.innerText ?? '').slice(0, 120),
+                        hasReact: !!(window.__REACT_DEVTOOLS_GLOBAL_HOOK__),
+                        bodyBg: getComputedStyle(document.body).backgroundColor
+                    })"#;
+                    let ts = || SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+                    let w = window.clone();
+                    let _ = window.eval_with_callback(js, move |result| {
+                        let mut f = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(&log_path)
+                            .ok();
+                        if let Some(f) = f.as_mut() {
+                            let _ = writeln!(f, "{} | WEBVIEW-STATE {}", ts(), result);
+                        } else {
+                            eprintln!("[tto] WEBVIEW-STATE {}", result);
+                        }
+                        let _ = w;
+                    });
+                }
             }
             app.manage(Arc::new(AppState {
                 manager: manager.clone(),

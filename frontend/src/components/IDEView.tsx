@@ -61,6 +61,18 @@ interface Props {
   closeFile: (path: string) => boolean;
   /** Bumped whenever a goto-line jump is requested — forces editor remount. */
   gotoNonce?: number;
+  // ── Embedded browser — LIVE AT APP LEVEL (survives tab switches) ─────────
+  /** Whether the large browser overlay is open (owned by App, not IDEView). */
+  browserOpen?: boolean;
+  /** Current browser URL (App-owned). */
+  browserUrl?: string;
+  setBrowserUrl?: (url: string) => void;
+  /** Navigate + open the browser (opens/keeps the App-level overlay open). */
+  onBrowserNavigate?: (url: string) => void;
+  /** Close the App-level browser overlay. */
+  onCloseBrowser?: () => void;
+  browserHistory?: string[];
+  browserHistoryIndex?: number;
 }
 
 export function IDEView({
@@ -81,17 +93,15 @@ export function IDEView({
   terminalSessionId,
   closeFile,
   gotoNonce = 0,
+  browserUrl = 'https://duckduckgo.com',
+  setBrowserUrl,
+  onBrowserNavigate: onBrowserNavigateProp,
+  browserHistory,
+  browserHistoryIndex,
 }: Props) {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('explorer');
   const [sidebarHidden, setSidebarHidden] = useState(false);
   const [cursorPos, setCursorPos] = useState<{ line: number; col: number } | null>(null);
-  // Browser state
-  const [browserUrl, setBrowserUrl] = useState<string>('https://duckduckgo.com');
-  const [browserHistory, setBrowserHistory] = useState<string[]>(['https://duckduckgo.com']);
-  const [browserHistoryIndex, setBrowserHistoryIndex] = useState<number>(0);
-  // Large browser overlay — when true, the EmbeddedBrowser fills the editor
-  // center as a big usable view (instead of the tiny 240px sidebar iframe).
-  const [browserOpen, setBrowserOpen] = useState(false);
   const [fileTree, setFileTree] = useState<TreeNode[]>([]);
   const [treeLoading, setTreeLoading] = useState(false);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
@@ -480,85 +490,86 @@ export function IDEView({
   const hasActiveTerminal = activeWs?.panes.some((p) => p.tty) ?? false;
 
   // ── Django Command Groups (for dropdown) ───────────────────────────────
-  const djangoCommandGroups = [
+  // Full lifecycle: environment setup → project scaffolding → run/debug →
+  // migrations → static/i18n → users/sessions. `raw` commands are typed
+  // VERBATIM (no `python3 manage.py` prefix is added); manage.py commands
+  // are prefixed automatically and cd to the Django root first.
+  const djangoCommandGroups: {
+    group: string;
+    icon: string;
+    commands: { label: string; cmd: string; desc: string; icon: string; raw?: boolean }[];
+  }[] = [
     {
-      group: 'Core',
+      group: 'Environment Setup',
+      icon: '📦',
       commands: [
-        { label: 'runserver', cmd: 'runserver', desc: 'Start the development server' },
-        { label: 'shell', cmd: 'shell', desc: 'Open a Python shell with Django environment' },
-        { label: 'check', cmd: 'check', desc: 'Check for common problems in the project' },
-        { label: 'test', cmd: 'test', desc: 'Run tests for all installed apps' },
-        {
-          label: 'diffsettings',
-          cmd: 'diffsettings',
-          desc: 'Display differences between settings and defaults',
-        },
+        { label: 'python3 -m venv venv', cmd: 'python3 -m venv venv', desc: 'Create a virtual environment in ./venv', icon: '🐍', raw: true },
+        { label: 'source venv/bin/activate', cmd: 'source venv/bin/activate', desc: 'Activate the virtual environment in this shell', icon: '⚡', raw: true },
+        { label: 'pip install django', cmd: 'python3 -m pip install django', desc: 'Install Django into the environment', icon: '⬇', raw: true },
       ],
     },
     {
-      group: 'Database / Migrations',
+      group: 'Project & Apps',
+      icon: '🏗',
       commands: [
-        { label: 'migrate', cmd: 'migrate', desc: 'Apply migrations' },
-        { label: 'makemigrations', cmd: 'makemigrations', desc: 'Create new migrations' },
-        {
-          label: 'showmigrations',
-          cmd: 'showmigrations',
-          desc: 'Show all migrations and their status',
-        },
-        { label: 'sqlmigrate', cmd: 'sqlmigrate', desc: 'Print SQL for a migration' },
-        { label: 'sqlflush', cmd: 'sqlflush', desc: 'Print SQL to flush the database' },
-        {
-          label: 'sqlsequencereset',
-          cmd: 'sqlsequencereset',
-          desc: 'Print SQL to reset sequences',
-        },
-        {
-          label: 'squashmigrations',
-          cmd: 'squashmigrations',
-          desc: 'Squash multiple migrations into one',
-        },
-        { label: 'dbshell', cmd: 'dbshell', desc: 'Open database shell' },
-        { label: 'inspectdb', cmd: 'inspectdb', desc: 'Introspect database and create models' },
-        { label: 'flush', cmd: 'flush', desc: 'Flush the database (delete all data)' },
-        { label: 'loaddata', cmd: 'loaddata', desc: 'Load fixture data into the database' },
-        { label: 'dumpdata', cmd: 'dumpdata', desc: 'Dump database data to fixtures' },
-        { label: 'changepassword', cmd: 'changepassword', desc: 'Change a user password' },
-        { label: 'clearsessions', cmd: 'clearsessions', desc: 'Delete expired sessions' },
+        { label: 'django-admin startproject config .', cmd: 'django-admin startproject config .', desc: 'Scaffold a new project named config in the current folder', icon: '🚀', raw: true },
+        { label: 'startapp app', cmd: 'startapp app', desc: 'Create a new Django app named app', icon: '📁' },
       ],
     },
     {
-      group: 'Static / Files',
+      group: 'Run & Debug',
+      icon: '▶',
       commands: [
-        {
-          label: 'collectstatic',
-          cmd: 'collectstatic',
-          desc: 'Collect static files into STATIC_ROOT',
-        },
-        { label: 'findstatic', cmd: 'findstatic', desc: 'Find static files' },
-        { label: 'startapp', cmd: 'startapp', desc: 'Create a new Django app' },
-        { label: 'startproject', cmd: 'startproject', desc: 'Create a new Django project' },
+        { label: 'runserver', cmd: 'runserver', desc: 'Start the development server', icon: '▶' },
+        { label: 'shell', cmd: 'shell', desc: 'Open a Python shell with Django environment', icon: '🐚' },
+        { label: 'dbshell', cmd: 'dbshell', desc: 'Open the database shell', icon: '🗄' },
+        { label: 'check', cmd: 'check', desc: 'Check for common problems in the project', icon: '✓' },
+        { label: 'test', cmd: 'test', desc: 'Run tests for all installed apps', icon: '🧪' },
+        { label: 'help', cmd: 'help', desc: 'List all available manage.py commands', icon: '❓' },
+        { label: 'diffsettings', cmd: 'diffsettings', desc: 'Display differences between settings and defaults', icon: '🔎' },
       ],
     },
     {
-      group: 'I18n',
+      group: 'Migrations & Database',
+      icon: '🗄',
       commands: [
-        {
-          label: 'makemessages',
-          cmd: 'makemessages',
-          desc: 'Create message files for translation',
-        },
-        {
-          label: 'compilemessages',
-          cmd: 'compilemessages',
-          desc: 'Compile message files to .mo format',
-        },
+        { label: 'makemigrations', cmd: 'makemigrations', desc: 'Create new migrations', icon: '📝' },
+        { label: 'migrate', cmd: 'migrate', desc: 'Apply migrations', icon: '⏫' },
+        { label: 'showmigrations', cmd: 'showmigrations', desc: 'Show all migrations and their status', icon: '📋' },
+        { label: 'sqlmigrate', cmd: 'sqlmigrate', desc: 'Print SQL for a migration', icon: '🧾' },
+        { label: 'sqlflush', cmd: 'sqlflush', desc: 'Print SQL to flush the database', icon: '🧹' },
+        { label: 'sqlsequencereset', cmd: 'sqlsequencereset', desc: 'Print SQL to reset sequences', icon: '🔢' },
+        { label: 'squashmigrations', cmd: 'squashmigrations', desc: 'Squash multiple migrations into one', icon: '🗜' },
+        { label: 'inspectdb', cmd: 'inspectdb', desc: 'Introspect database and create models', icon: '🔬' },
+        { label: 'flush', cmd: 'flush', desc: 'Flush the database (delete all data)', icon: '💥' },
+        { label: 'loaddata', cmd: 'loaddata', desc: 'Load fixture data into the database', icon: '📥' },
+        { label: 'dumpdata', cmd: 'dumpdata', desc: 'Dump database data to fixtures', icon: '📤' },
       ],
     },
     {
-      group: 'Project / Email',
+      group: 'Static & Files',
+      icon: '🗂',
       commands: [
-        { label: 'sendtestemail', cmd: 'sendtestemail', desc: 'Send a test email' },
-        { label: 'createsuperuser', cmd: 'createsuperuser', desc: 'Create a superuser' },
+        { label: 'collectstatic', cmd: 'collectstatic', desc: 'Collect static files into STATIC_ROOT', icon: '📦' },
+        { label: 'findstatic', cmd: 'findstatic', desc: 'Find static files', icon: '🔍' },
+      ],
+    },
+    {
+      group: 'Users & Sessions',
+      icon: '👤',
+      commands: [
+        { label: 'createsuperuser', cmd: 'createsuperuser', desc: 'Create a superuser (admin) account', icon: '👑' },
+        { label: 'changepassword', cmd: 'changepassword', desc: 'Change a user password', icon: '🔑' },
+        { label: 'clearsessions', cmd: 'clearsessions', desc: 'Delete expired sessions', icon: '🧽' },
+        { label: 'sendtestemail', cmd: 'sendtestemail', desc: 'Send a test email', icon: '✉' },
+      ],
+    },
+    {
+      group: 'Internationalization',
+      icon: '🌐',
+      commands: [
+        { label: 'makemessages', cmd: 'makemessages', desc: 'Create message files for translation', icon: '🗺' },
+        { label: 'compilemessages', cmd: 'compilemessages', desc: 'Compile message files to .mo format', icon: '📚' },
       ],
     },
   ];
@@ -574,11 +585,17 @@ export function IDEView({
   // ── Dropdown state ───────────────────────────────────────────────────────
   const [showCommandDropdown, setShowCommandDropdown] = useState(false);
   const dropdownAnchorRef = useRef<HTMLButtonElement>(null);
+  // FIX: the outside-click guard must cover the WHOLE dropdown (button +
+  // panel), not just the button. Watching only the button meant every
+  // `mousedown` on a dropdown ITEM unmounted the panel before the item's
+  // onClick could fire — the commands looked like dead buttons.
+  const dropdownWrapRef = useRef<HTMLDivElement>(null);
 
-  // Click outside to close dropdown
+  // Click outside to close dropdown (button + panel both count as "inside")
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (dropdownAnchorRef.current && !dropdownAnchorRef.current.contains(e.target as Node)) {
+      const wrap = dropdownWrapRef.current;
+      if (wrap && !wrap.contains(e.target as Node)) {
         setShowCommandDropdown(false);
       }
     };
@@ -652,8 +669,10 @@ export function IDEView({
 
   const runQuickCommand = (cmd: string) => runCommandInTerminal(cmd);
 
-  const runDropdownCommand = (cmd: string) => {
-    runCommandInTerminal(`python3 manage.py ${cmd}`);
+  const runDropdownCommand = (cmd: { cmd: string; raw?: boolean }) => {
+    // Raw commands (venv, pip, django-admin) are typed verbatim; manage.py
+    // commands get the prefix and the cd-to-Django-root handling.
+    runCommandInTerminal(cmd.raw ? cmd.cmd : `python3 manage.py ${cmd.cmd}`);
     setShowCommandDropdown(false);
   };
 
@@ -680,42 +699,16 @@ export function IDEView({
     setLivePreviewUrl(info.url);
   };
 
-  // Centralized external navigation handler — routes ALL external links
-  // to the embedded browser tab. Exposed on window for any component to use.
-  const externalNavigate = (url: string) => {
-    onBrowserNavigate(url);
-  };
-
-  // Set global handler on mount so any component can call
-  // window.__tto_external_navigate(url) to open in embedded browser
-  useEffect(() => {
-    (window as any).__tto_external_navigate = externalNavigate;
-    return () => {
-      delete (window as any).__tto_external_navigate;
-    };
-  }, []);
-
+  // Local navigate: sync the IDE's sidebar browser tab + open/keep the
+  // App-level overlay. History + visibility live in App (tab-switch safe).
   const onBrowserNavigate = (url: string) => {
-    setBrowserUrl(url);
-    setBrowserHistory((prev) => {
-      const current = prev[browserHistoryIndex];
-      if (url === current) return prev;
-      return [...prev.slice(0, browserHistoryIndex + 1), url];
-    });
-    setBrowserHistoryIndex((prev) => prev + 1);
+    setBrowserUrl?.(url);
     setSidebarTab('browser');
     setSidebarHidden(false);
-    // Any external navigation should surface the browser LARGE so the user
-    // can actually see the site.
-    setBrowserOpen(true);
+    onBrowserNavigateProp?.(url);
   };
 
   const closeLivePreview = () => setLivePreview(false);
-
-  const closeBrowser = () => {
-    setBrowserOpen(false);
-    setSidebarTab('explorer');
-  };
 
   return (
     <div className="ide-container">
@@ -750,8 +743,11 @@ export function IDEView({
               setSidebarTab('explorer');
             }}
             title="Explorer (Cmd+Shift+E)"
+            aria-label="Explorer"
           >
-            📁
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M4 20h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-8L9.6 4.6A1.5 1.5 0 0 0 8.5 4H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1z" />
+            </svg>
           </button>
           <button
             className={`ide-activity-btn ${sidebarTab === 'search' ? 'active' : ''}`}
@@ -760,8 +756,12 @@ export function IDEView({
               setSidebarTab('search');
             }}
             title="Search (Cmd+Shift+F)"
+            aria-label="Search"
           >
-            🔍
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
           </button>
           <button
             className={`ide-activity-btn ${sidebarTab === 'git' ? 'active' : ''}`}
@@ -770,8 +770,14 @@ export function IDEView({
               setSidebarTab('git');
             }}
             title="Source Control (Cmd+Shift+G)"
+            aria-label="Source Control"
           >
-            ⎇
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="6" cy="6" r="2.6" />
+              <circle cx="6" cy="18" r="2.6" />
+              <circle cx="18" cy="9" r="2.6" />
+              <path d="M6 8.6v6.8M15.4 9H12a4 4 0 0 0-4 4v2.4" />
+            </svg>
           </button>
           <button
             className={`ide-activity-btn ${sidebarTab === 'runner' ? 'active' : ''}`}
@@ -780,8 +786,11 @@ export function IDEView({
               setSidebarTab('runner');
             }}
             title="Run / Compile (Cmd+Shift+R)"
+            aria-label="Run"
           >
-            ▶
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M7 5.5v13l10-6.5z" />
+            </svg>
           </button>
           <button
             className={`ide-activity-btn ${sidebarTab === 'golive' ? 'active' : ''}`}
@@ -790,14 +799,19 @@ export function IDEView({
               setSidebarTab('golive');
             }}
             title="Go Live"
+            aria-label="Go Live"
           >
-            🌐
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M3 12h18M12 3c2.6 2.5 4 5.6 4 9s-1.4 6.5-4 9c-2.6-2.5-4-5.6-4-9s1.4-6.5 4-9z" />
+            </svg>
           </button>
           <button
             className={`ide-activity-btn ide-activity-google ${sidebarTab === 'browser' ? 'active' : ''}`}
             onClick={() => {
               setSidebarTab('browser');
-              setBrowserOpen(true);
+              // Open the App-level overlay (survives tab switches).
+              onBrowserNavigateProp?.(browserUrl);
             }}
             title="Browser (Ctrl+Shift+B)"
             aria-label="Google browser"
@@ -834,8 +848,12 @@ export function IDEView({
               setSettingsOpen((o) => !o);
             }}
             title="Settings"
+            aria-label="Settings"
           >
-            ⚙
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3.2" />
+              <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z" />
+            </svg>
           </button>
         </div>
 
@@ -922,7 +940,7 @@ export function IDEView({
             {sidebarTab === 'browser' && (
               <EmbeddedBrowser
                 url={browserUrl}
-                onUrlChange={setBrowserUrl}
+                onUrlChange={setBrowserUrl ?? (() => {})}
                 onNavigate={onBrowserNavigate}
                 initialHistory={browserHistory}
                 initialHistoryIndex={browserHistoryIndex}
@@ -1204,44 +1222,6 @@ export function IDEView({
               />
             </div>
           )}
-
-          {/* Large Browser overlay — fills the editor center so the user can
-              actually SEE and USE the web (DuckDuckGo, docs, etc.) instead of
-              the 240px sidebar iframe that looked blank. */}
-          {browserOpen && (
-            <div className="ide-browser-overlay">
-              <div className="ide-browser-overlay-header">
-                <span className="ide-browser-overlay-title">🌐 Browser</span>
-                <div style={{ flex: 1 }} />
-                <button
-                  className="ide-browser-overlay-btn"
-                  title="Open in sidebar (small)"
-                  onClick={() => {
-                    setBrowserOpen(false);
-                    setSidebarTab('browser');
-                  }}
-                >
-                  ⛶
-                </button>
-                <button
-                  className="ide-browser-overlay-close"
-                  title="Close browser"
-                  onClick={closeBrowser}
-                >
-                  ✕
-                </button>
-              </div>
-              <div className="ide-browser-overlay-body">
-                <EmbeddedBrowser
-                  url={browserUrl}
-                  onUrlChange={setBrowserUrl}
-                  onNavigate={onBrowserNavigate}
-                  initialHistory={browserHistory}
-                  initialHistoryIndex={browserHistoryIndex}
-                />
-              </div>
-            </div>
-          )}
         </div>
       </div>
 
@@ -1276,7 +1256,7 @@ export function IDEView({
           </div>
           <div style={{ flex: 1 }} />
           {/* More ▾ Dropdown */}
-          <div className="ide-term-dropdown" style={{ position: 'relative' }}>
+          <div className="ide-term-dropdown" style={{ position: 'relative' }} ref={dropdownWrapRef}>
             <button
               ref={dropdownAnchorRef}
               className="ide-term-quick-btn"
@@ -1290,15 +1270,20 @@ export function IDEView({
               <div className="ide-command-dropdown" onKeyDown={handleDropdownKeyDown} role="menu">
                 {djangoCommandGroups.map((group) => (
                   <div key={group.group} className="ide-command-dropdown-group">
-                    <div className="ide-command-dropdown-group-label">{group.group}</div>
+                    <div className="ide-command-dropdown-group-label">
+                      <span aria-hidden="true">{group.icon}</span> {group.group}
+                    </div>
                     {group.commands.map((cmd) => (
                       <button
                         key={cmd.cmd}
                         className="ide-command-dropdown-item"
                         role="menuitem"
-                        onClick={() => runDropdownCommand(cmd.cmd)}
+                        onClick={() => runDropdownCommand(cmd)}
                         title={cmd.desc}
                       >
+                        <span className="ide-command-dropdown-icon" aria-hidden="true">
+                          {cmd.icon}
+                        </span>
                         <span className="ide-command-dropdown-cmd">{cmd.label}</span>
                         <span className="ide-command-dropdown-desc">{cmd.desc}</span>
                       </button>

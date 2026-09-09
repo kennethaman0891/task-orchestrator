@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """tto-web backend - FastAPI + WebSocket server for Terminal Task Orchestrator."""
 import asyncio
+import base64
 import io
 import ipaddress
 import json
@@ -227,12 +228,25 @@ async def send_notification(payload: dict):
 # are stripped before the response reaches the webview.
 
 def _is_ip_private(ip_str: str) -> bool:
-    """Return True if *ip_str* is a private / reserved / loopback address."""
+    """Return True if *ip_str* is a private / reserved / link-local address.
+
+    Loopback (127.x, ::1) is intentionally NOT blocked: the whole point of the
+    embedded browser in a dev tool is opening the developer's OWN localhost
+    servers (Django runserver, Vite, Docker, APIs, dashboards…). LAN/private
+    ranges remain blocked by default — a hostile page rendered through the
+    proxy must not be able to probe the user's home network. Set
+    TTO_ALLOW_PRIVATE_BROWSE=1 to also allow private/LAN targets.
+    """
     try:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
         return False
-    return addr.is_private or addr.is_loopback or addr.is_link_local
+    return addr.is_private or addr.is_reserved or addr.is_link_local
+
+
+def _browse_allow_private() -> bool:
+    """Env opt-in: TTO_ALLOW_PRIVATE_BROWSE=1 .. LAN targets through /api/browse."""
+    return os.environ.get("TTO_ALLOW_PRIVATE_BROWSE", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _validate_browse_url(raw_url: str) -> str:
@@ -249,27 +263,52 @@ def _validate_browse_url(raw_url: str) -> str:
     if not hostname:
         raise ValueError("Missing hostname")
 
-    # Block obvious loopback / private hostnames before DNS resolution.
-    if hostname in ("localhost", "169.254.169.254"):
+    allow_private = _browse_allow_private()
+
+    # Always block the cloud-metadata endpoints — even with private browsing
+    # enabled — they are link-local and would hand provider credentials to any
+    # page rendered through the proxy.
+    if hostname in ("169.254.169.254", "metadata.google.internal", "metadata"):
         raise ValueError("Access to internal/loopback hosts is forbidden")
-    # Handle 172.16-31.x.x range
-    if hostname.startswith("172."):
-        try:
-            second = int(hostname.split(".")[1])
-            if 16 <= second <= 31:
-                raise ValueError("Access to internal/loopback hosts is forbidden")
-        except (IndexError, ValueError):
-            pass
-    for prefix in ("127.", "10.", "192.168.", "169.254."):
-        if hostname.startswith(prefix):
-            raise ValueError("Access to internal/loopback hosts is forbidden")
+
+    # Loopback (localhost, 127.x, ::1) is ALWAYS allowed: it is the developer's
+    # own machine, and the sidecar itself is bound to 127.0.0.1. No block here.
+
+    # Default (private browsing OFF): block private/LAN hostnames before DNS.
+    if not allow_private:
+        # Handle 172.16-31.x.x range
+        if hostname.startswith("172."):
+            try:
+                second = int(hostname.split(".")[1])
+                if 16 <= second <= 31:
+                    raise ValueError(
+                        "Private/LAN addresses are blocked. "
+                        "Set TTO_ALLOW_PRIVATE_BROWSE=1 to allow them."
+                    )
+            except (IndexError, ValueError):
+                pass
+        for prefix in ("10.", "192.168.", "169.254."):
+            if hostname.startswith(prefix):
+                raise ValueError(
+                    "Private/LAN addresses are blocked. "
+                    "Set TTO_ALLOW_PRIVATE_BROWSE=1 to allow them."
+                )
 
     # Resolve the hostname and verify the IP isn't private (DNS rebinding guard).
     try:
         resolved = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
         for family, _, _, _, sockaddr in resolved:
-            if _is_ip_private(sockaddr[0]):
-                raise ValueError("Target resolves to a private/internal address")
+            # Loopback resolutions (e.g. "localhost") are fine; the user owns them.
+            try:
+                if ipaddress.ip_address(sockaddr[0]).is_loopback:
+                    continue
+            except ValueError:
+                pass
+            if _is_ip_private(sockaddr[0]) and not allow_private:
+                raise ValueError(
+                    "Target resolves to a private/internal address. "
+                    "Set TTO_ALLOW_PRIVATE_BROWSE=1 to allow it."
+                )
     except ValueError:
         raise
     except Exception:
@@ -377,6 +416,103 @@ def _rewrite_navigation(html: str, final_url: str) -> str:
         return _rewrite_attrs_in_tag(m.group(0), final_url)
 
     return _NAV_TAG_RE.sub(_rewrite_tag, html)
+
+
+# --- /api/voice/transcribe: speech-to-text for the 🎤 mic button -------------
+# The Tauri WKWebView has no Web Speech API, so the frontend captures audio
+# (getUserMedia) and POSTs it here. We transcribe through the FIRST available
+# provider, all keyed off credentials the user ALREADY has:
+#   1. TTO_STT_URL + TTO_STT_KEY + TTO_STT_MODEL  (explicit override)
+#   2. OpenRouter  (openai/gpt-audio-mini)        via opencode auth.json
+# The response is normalized to {"text": ...} regardless of provider.
+
+def _stt_provider() -> dict:
+    """Pick the best available speech-to-text provider from local creds."""
+    url = os.environ.get("TTO_STT_URL", "").strip()
+    if url:
+        return {
+            "url": url,
+            "key": os.environ.get("TTO_STT_KEY", "").strip(),
+            "model": os.environ.get("TTO_STT_MODEL", "").strip(),
+            "provider": "custom",
+        }
+    try:
+        auth_path = Path.home() / ".local" / "share" / "opencode" / "auth.json"
+        auth = json.loads(auth_path.read_text())
+        or_key = (auth.get("openrouter") or {}).get("key", "")
+        if or_key:
+            return {
+                "url": "https://openrouter.ai/api/v1/chat/completions",
+                "key": or_key,
+                "model": "openai/gpt-audio-mini",
+                "provider": "openrouter",
+            }
+    except Exception:
+        pass
+    return {}
+
+
+@app.post("/api/voice/transcribe")
+async def voice_transcribe(request: Request):
+    """Transcribe an audio blob (webm/ogg/wav) to text for the mic button."""
+    prov = _stt_provider()
+    if not prov:
+        raise HTTPException(
+            503,
+            "No speech-to-text provider configured. Add an OpenRouter key in "
+            "opencode (opencode auth login) or set TTO_STT_URL/TTO_STT_KEY.",
+        )
+    ctype = request.headers.get("content-type", "application/octet-stream")
+    audio = await request.body()
+    if not audio:
+        raise HTTPException(400, "Empty audio upload")
+    if len(audio) > 25 * 1024 * 1024:
+        raise HTTPException(413, "Audio too large (25 MB max)")
+
+    b64 = base64.b64encode(audio).decode("ascii")
+    payload = {
+        "model": prov["model"],
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Transcribe this audio. Reply with ONLY the exact words spoken, no commentary."},
+                    {"type": "input_audio", "input_audio": {"data": b64, "format": _stt_format(ctype)}},
+                ],
+            }
+        ],
+        "max_tokens": 800,
+    }
+    req = urllib.request.Request(
+        prov["url"],
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {prov['key']}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "").strip()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, f"Transcription failed: {exc}")
+    if not text:
+        raise HTTPException(502, "Transcription returned no text")
+    return {"ok": True, "text": text, "provider": prov["provider"]}
+
+
+def _stt_format(content_type: str) -> str:
+    """Map an upload Content-Type to the OpenAI input_audio format field."""
+    ct = (content_type or "").lower()
+    if "wav" in ct:
+        return "wav"
+    if "mpeg" in ct or "mp3" in ct:
+        return "mp3"
+    # WKWebView MediaRecorder emits audio/mp4 (AAC); OpenAI-format models
+    # accept mp4 containers under the 'mp4' name on OpenRouter.
+    if "mp4" in ct or "aac" in ct or "m4a" in ct:
+        return "mp4"
+    return "webm"
 
 
 @app.get("/api/browse")
@@ -575,6 +711,22 @@ class TerminalInfo(BaseModel):
 
 OPencode_DB = Path.home() / ".local/share/opencode/opencode.db"
 
+def _clean_model_field(model: str) -> str:
+    """opencode stores the model as a JSON descriptor like
+    '{"id":"auto/coding:free","providerID":"omniroute",...}' in some rows and
+    a plain 'provider/model' key in others.  UI code expects the plain key —
+    normalize here so raw JSON never leaks into the UI."""
+    model = (model or "").strip()
+    if model.startswith("{"):
+        try:
+            d = json.loads(model)
+            model = str(d.get("id") or d.get("modelID") or "")
+        except Exception:
+            m = re.search(r'"id"\s*:\s*"([^"]+)"', model)
+            model = m.group(1) if m else ""
+    return model.strip()
+
+
 def get_session_tokens(directory: str):
     """Read token usage for the most recent opencode session in a directory."""
     if not OPencode_DB.exists() or not directory:
@@ -595,7 +747,7 @@ def get_session_tokens(directory: str):
                 "tokens_input": row[0] or 0,
                 "tokens_output": row[1] or 0,
                 "cost": row[2] or 0.0,
-                "model": row[3] or "",
+                "model": _clean_model_field(row[3]),
                 "session_title": row[4] or "",
             }
     except Exception:
@@ -2063,6 +2215,7 @@ def _other_agent_running(tty: str) -> bool:
 # text, so parallel terminals sharing a cwd (orchestrator splits, "send to
 # all") each resolve to their own session.
 completion_watch: Dict[str, dict] = {}  # tty -> {task_id, session_id}
+_TASK_MAX_RUNTIME_S = float(os.environ.get("TTO_TASK_MAX_RUNTIME_S", "3600"))  # 1h safety valve
 
 
 def _norm_text(s: str) -> str:
@@ -2429,14 +2582,20 @@ async def completion_loop():
     Resolves each terminal's opencode session once per task (the prompt text
     is unique per delivery), then completes when step-finish/stop appears.
     This is what stops tasks from showing 'running' forever after the agent
-    already returned to the prompt."""
+    already returned to the prompt.
+
+    Safety valve: if the agent turn NEVER finishes (hung CLI, crashed agent,
+    session never pinned) a task is auto-completed after _TASK_MAX_RUNTIME_S
+    so the UI can never stick on 'running' indefinitely."""
     while True:
         try:
+            now = time.time()
             for tty, t in list(terminals.items()):
                 ct = t.current_task
                 if not ct or ct.status != "running":
                     completion_watch.pop(tty, None)
                     continue
+                started = ct.started_at or ct.created_at or now
                 w = completion_watch.get(tty)
                 if not w or w.get("task_id") != ct.id:
                     # (Re)pin the session for this task — the prompt must have
@@ -2444,6 +2603,13 @@ async def completion_loop():
                     sid = await asyncio.to_thread(_session_for_task, tty, ct)
                     if sid:
                         completion_watch[tty] = {"task_id": ct.id, "session_id": sid}
+                    # No session after the max runtime → force-complete below.
+                    if not sid and now - started > _TASK_MAX_RUNTIME_S:
+                        completion_watch.pop(tty, None)
+                        try:
+                            await complete_task(tty, ct.id, summary="(auto-completed: no agent session)")
+                        except Exception:
+                            pass
                     continue
                 sid = w.get("session_id")
                 if not sid:
@@ -2455,6 +2621,14 @@ async def completion_loop():
                     completion_watch.pop(tty, None)
                     try:
                         await complete_task(tty, ct.id)
+                    except Exception:
+                        pass
+                    continue
+                # Turn in flight but far past the max runtime → complete anyway.
+                if now - started > _TASK_MAX_RUNTIME_S:
+                    completion_watch.pop(tty, None)
+                    try:
+                        await complete_task(tty, ct.id, summary="(auto-completed: runtime cap)")
                     except Exception:
                         pass
         except Exception:
@@ -2962,10 +3136,16 @@ def split_task_for_orchestration(
         f"Respond with ONLY a JSON array of exactly {n} strings — one sub-task "
         f"per terminal, in order. No prose, no explanation, no code fences."
     )
-    # Only pass -m when the model is a charset-safe, non-empty key; otherwise run
-    # opencode with its OWN configured default model. The old hardcoded
-    # "opencode/deepseek-v4-flash-free" key may not exist in the user's config,
-    # so `opencode run -m <unknown>` errored and returned nothing.
+
+    # PRIMARY: OmniRoute local LLM (fast, streaming, usually < 30s). A slow
+    # `opencode run` was leaving the board in "planning" for minutes.
+    raw = call_llm(system, task, max_tokens=2000)
+    items = _extract_json_array(raw)
+    if len(items) >= n:
+        return items[:n]
+
+    # FALLBACK: `opencode run` — capped at 60s. The old 180s timeout let a hung
+    # CLI block the whole orchestration; a hung run now falls through quickly.
     cmd = ["opencode", "run"]
     if safe_model:
         cmd += ["-m", safe_model]
@@ -2974,16 +3154,12 @@ def split_task_for_orchestration(
     try:
         r = subprocess.run(
             cmd,
-            capture_output=True, text=True, timeout=180,
+            capture_output=True, text=True, timeout=60,
         )
         out = r.stdout or ""
     except Exception:
         pass
     items = _extract_json_array(out)
-    if len(items) >= n:
-        return items[:n]
-    raw = call_llm(system, task, max_tokens=2000)
-    items = _extract_json_array(raw)
     if len(items) >= n:
         return items[:n]
     return _deterministic_split(task, n, labels)

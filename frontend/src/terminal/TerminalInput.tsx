@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { TerminalManager } from './TerminalManager';
 import { isTauri } from './channels';
 import { normalizeClaudeFresh } from '../lib/claude';
+import { apiBase } from '../api/base';
 
 /** Shared drop-routing flags (set by TerminalInput, read by App's drop handler). */
 declare global {
@@ -25,58 +26,116 @@ function shellQuote(p: string): string {
  * the OS) onto this field types its shell-quoted path into the line so the
  * user can see/adjust it before pressing Enter (it does NOT auto-execute).
  *
- * A 🎤 voice button (Web Speech API) lets you dictate the command instead of
- * typing it — the transcript lands in the field and you press Enter to send.
+ * A 🎤 voice button lets you dictate the command instead of typing it. The
+ * Tauri webview has NO Web Speech API, so we capture mic audio (getUserMedia),
+ * stop on the second click, and POST the blob to the sidecar's
+ * /api/voice/transcribe proxy — which uses the speech-to-text provider already
+ * configured on this machine (OpenRouter audio model via opencode creds, or a
+ * custom TTO_STT_URL). The transcript lands in the field; you press Enter to
+ * send it to the terminal's own agent.
  */
 export function TerminalInput({ sessionId }: { sessionId: string }) {
   const [val, setVal] = useState('');
   const ref = useRef<HTMLInputElement>(null);
 
-  // ── Voice input (Web Speech API; works in the Tauri webview too) ──
+  // ── Voice input: real mic capture → backend STT proxy (WKWebView has no
+  // Web Speech API, so SpeechRecognition would never work here) ──
   const [listening, setListening] = useState(false);
-  const recognitionRef = useRef<any>(null);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceError, setVoiceError] = useState('');
+  const recRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const streamRef = useRef<MediaStream | null>(null);
 
-  const stopListening = useCallback(() => {
+  const cleanup = useCallback(() => {
     try {
-      recognitionRef.current?.stop?.();
+      streamRef.current?.getTracks().forEach((t) => t.stop());
     } catch {
       /* noop */
     }
-    recognitionRef.current = null;
+    streamRef.current = null;
+    recRef.current = null;
+    chunksRef.current = [];
     setListening(false);
   }, []);
+
+  const transcribe = useCallback(async (blob: Blob, mime: string) => {
+    setVoiceBusy(true);
+    setVoiceError('');
+    try {
+      const res = await fetch(`${apiBase()}/api/voice/transcribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': mime || 'audio/webm' },
+        body: blob,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setVoiceError(data?.detail || `Transcription failed (${res.status})`);
+        return;
+      }
+      const text = (data?.text || '').trim();
+      if (text) setVal((prev) => (prev ? `${prev} ${text}` : text));
+      else setVoiceError('Heard nothing — try again closer to the mic');
+    } catch {
+      setVoiceError('Transcription failed — is the sidecar running?');
+    } finally {
+      setVoiceBusy(false);
+    }
+  }, []);
+
+  const stopListening = useCallback(() => {
+    // Stop the recorder; onstop transcribes whatever was captured.
+    try {
+      recRef.current?.stop();
+    } catch {
+      cleanup();
+    }
+  }, [cleanup]);
 
   const toggleVoice = useCallback(() => {
     if (listening) {
       stopListening();
       return;
     }
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) {
-      window.alert('Voice input is not supported in this browser');
+    setVoiceError('');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setVoiceError('Microphone capture is not available in this webview');
       return;
     }
-    try {
-      const rec = new SR();
-      rec.lang = 'en-US';
-      rec.interimResults = true;
-      rec.continuous = true;
-      rec.onresult = (e: any) => {
-        let text = '';
-        for (let i = 0; i < e.results.length; i++) {
-          text += e.results[i][0]?.transcript ?? '';
+    navigator.mediaDevices
+      .getUserMedia({ audio: true })
+      .then((stream) => {
+        streamRef.current = stream;
+        const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(
+          (m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m),
+        );
+        let rec: MediaRecorder;
+        try {
+          rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+        } catch {
+          cleanup();
+          setVoiceError('Audio recording is not supported in this webview');
+          return;
         }
-        if (text) setVal(text.trim());
-      };
-      rec.onend = () => setListening(false);
-      rec.onerror = () => setListening(false);
-      recognitionRef.current = rec;
-      rec.start();
-      setListening(true);
-    } catch {
-      setListening(false);
-    }
-  }, [listening, stopListening]);
+        chunksRef.current = [];
+        rec.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
+        };
+        rec.onstop = () => {
+          const type = rec.mimeType || mime || 'audio/webm';
+          const blob = new Blob(chunksRef.current, { type });
+          cleanup();
+          if (blob.size > 800) void transcribe(blob, type);
+          else setVoiceError('Too short — hold the conversation, then stop');
+        };
+        recRef.current = rec;
+        rec.start();
+        setListening(true);
+      })
+      .catch(() => {
+        setVoiceError('Microphone access denied — allow it in System Settings');
+      });
+  }, [listening, stopListening, transcribe, cleanup]);
 
   // Stop listening when the input unmounts.
   useEffect(() => {
@@ -176,19 +235,51 @@ export function TerminalInput({ sessionId }: { sessionId: string }) {
         value={val}
         onChange={(e) => setVal(e.target.value)}
         placeholder={
-          listening ? 'Listening… speak your command' : 'type a command… (or drop a file in)'
+          voiceBusy
+            ? 'transcribing…'
+            : listening
+              ? 'Listening… click 🔴 to finish'
+              : 'type a command… (or drop a file in)'
         }
         spellCheck={false}
         autoComplete="off"
       />
+      {voiceError && (
+        <span className="ws-input-voice-error" title={voiceError}>
+          {voiceError}
+        </span>
+      )}
       <button
         type="button"
-        className={`ws-input-voice${listening ? ' listening' : ''}`}
+        className={`ws-input-voice${listening ? ' listening' : ''}${voiceBusy ? ' busy' : ''}`}
         onClick={toggleVoice}
-        title={listening ? 'Stop voice input' : 'Speak a command instead of typing'}
+        disabled={voiceBusy}
+        title={
+          voiceBusy
+            ? 'Transcribing…'
+            : listening
+              ? 'Stop and transcribe'
+              : 'Speak a command instead of typing'
+        }
         aria-label={listening ? 'Stop voice input' : 'Voice command input'}
       >
-        {listening ? '🔴' : '🎤'}
+        {voiceBusy ? (
+          /* Transcribing: spinner */
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true" className="ws-mic-spin">
+            <path d="M12 3a9 9 0 1 0 9 9" />
+          </svg>
+        ) : listening ? (
+          /* Listening: solid stop dot */
+          <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="6" fill="currentColor" />
+          </svg>
+        ) : (
+          /* Idle: clean mic glyph */
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="9" y="2.5" width="6" height="11" rx="3" />
+            <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M8.5 21.5h7" />
+          </svg>
+        )}
       </button>
     </form>
   );

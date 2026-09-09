@@ -488,6 +488,9 @@ function OrchestratorChatMessage({
   terminals: Record<string, TerminalEntry>;
 }) {
   const age = Math.round(Date.now() / 1000 - run.created_at);
+  // Long planning runs must not look frozen — after ~20s tell the user the
+  // split is still being computed (LLM call in flight), not stuck.
+  const planningLong = run.status === 'planning' && age > 20;
   // Merge live per-split status from the terminals prop (instant WebSocket
   // updates) so the preview is truly live even between polls.
   const liveSplits = run.splits.map((s) => {
@@ -561,8 +564,10 @@ function OrchestratorChatMessage({
                   <span>.</span>
                 </span>
               </div>
-              <div className="orch-planning-sub">
-                Understanding dependencies and splitting work across terminals
+              <div className={`orch-planning-sub${planningLong ? ' orch-planning-patience' : ''}`}>
+                {planningLong
+                  ? 'Still splitting — the model is composing the sub-tasks (large goals can take ~30s)'
+                  : 'Understanding dependencies and splitting work across terminals'}
               </div>
             </div>
           )}

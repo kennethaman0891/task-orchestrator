@@ -165,6 +165,9 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
         {gitStatus.branch && <span className="git-branch">{gitStatus.branch}</span>}
       </div>
 
+      {/* Scrollable middle: file sections + diff. Header stays pinned above,
+          commit box pinned below — the missing scrollbar was the whole bug. */}
+      <div className="git-panel-scroll">
       {/* Staged files (real index state from the backend) */}
       {stagedFiles.length > 0 && (
         <div className="git-section">
@@ -247,7 +250,9 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
         </div>
       )}
 
-      {/* Commit section */}
+      </div>
+
+      {/* Commit section (pinned at the bottom) */}
       <div className="git-commit-section">
         <textarea
           className="git-commit-input"

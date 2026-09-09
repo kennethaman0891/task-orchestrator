@@ -165,6 +165,10 @@ interface Props {
   onSelectTerminal: (sessionId: string) => void;
   onSetViewMode: (mode: ViewMode) => void;
   onNewTerminal: () => void;
+  /** Chooser actions for "+ New Terminal": attach an existing session, or
+   *  open a fresh one. When absent the button falls back to instant-open. */
+  attachableSessions?: { id: string; label: string }[];
+  onAttachTerminal?: (sessionId: string) => void;
   onRenameTerminal: (sessionId: string, name: string) => void;
   /** Switch the active workspace (wires up the workspace dropdown). */
   onSelectWorkspace?: (id: string) => void;
@@ -193,6 +197,8 @@ export function WorkspaceControlPanel({
   onSetViewMode,
   onNewTerminal,
   onRenameTerminal,
+  attachableSessions,
+  onAttachTerminal,
   onSelectWorkspace,
   tokenUsage,
 }: Props) {
@@ -448,9 +454,13 @@ export function WorkspaceControlPanel({
             );
           })}
         </div>
-        <button className="wcp-new-terminal" onClick={onNewTerminal}>
-          + New Terminal
-        </button>
+        {/* + New Terminal opens a CHOOSER (attach existing / open new) instead
+            of spawning instantly — matches the empty-pane pattern in grid view. */}
+        <NewTerminalChooser
+          attachableSessions={attachableSessions}
+          onAttach={onAttachTerminal}
+          onOpenNew={onNewTerminal}
+        />
       </div>
 
       {/* ── Selected terminal details ── */}
@@ -560,9 +570,10 @@ export function WorkspaceControlPanel({
           <div className="wcp-token-header">
             <span className="wcp-token-title">Token Usage</span>
             {(() => {
-              // Try to find model from terminal tokens
+              // Try to find model from terminal tokens — cleaned: opencode rows
+              // can store '{"id":"...","providerID":...}' which must never leak.
               const entry = Object.values(terminals).find((u) => u.tokens?.cost != null);
-              const model = entry?.tokens?.model || '';
+              const model = cleanModel(entry?.tokens?.model || '');
               return model ? <span className="wcp-token-model">{model}</span> : null;
             })()}
           </div>
@@ -622,6 +633,72 @@ export function WorkspaceControlPanel({
               return null;
             })()}
           </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * "+ New Terminal" chooser — clicking the button reveals the same options the
+ * empty-pane cells offer: attach an existing session, or open a brand-new
+ * terminal. Nothing spawns until the user picks an action.
+ */
+function NewTerminalChooser({
+  attachableSessions,
+  onAttach,
+  onOpenNew,
+}: {
+  attachableSessions?: { id: string; label: string }[];
+  onAttach?: (sessionId: string) => void;
+  onOpenNew: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [open]);
+
+  return (
+    <div className="wcp-newterm" ref={wrapRef} style={{ position: 'relative' }}>
+      <button className="wcp-new-terminal" onClick={() => setOpen((v) => !v)}>
+        + New Terminal
+      </button>
+      {open && (
+        <div className="wcp-newterm-menu" role="menu">
+          <select
+            className="wcp-newterm-select"
+            value=""
+            onChange={(e) => {
+              if (e.target.value && onAttach) {
+                onAttach(e.target.value);
+                setOpen(false);
+              }
+            }}
+          >
+            <option value="">Open / attach terminal…</option>
+            {(attachableSessions ?? []).map((s) => (
+              <option key={s.id} value={s.id}>
+                🔗 {s.label}
+              </option>
+            ))}
+          </select>
+          <button
+            className="wcp-newterm-action"
+            role="menuitem"
+            onClick={() => {
+              onOpenNew();
+              setOpen(false);
+            }}
+          >
+            + Open new terminal
+          </button>
         </div>
       )}
     </div>
