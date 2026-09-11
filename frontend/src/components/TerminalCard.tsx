@@ -12,7 +12,8 @@ import {
   dismissSuggestion,
   generateSessionSummary,
 } from '../api/client';
-import { formatTokens, formatTime, cleanModel, isClosed } from '../lib/format';
+import { formatTokens, formatTime, cleanModel, isClosed, termName, shortId } from '../lib/format';
+import { permGuard } from '../lib/permGuard';
 import { StatusBadge } from './StatusBadge';
 import { TaskInput } from './TaskInput';
 
@@ -149,6 +150,11 @@ export function TerminalCard({ tty, t, onToast }: TerminalCardProps) {
   };
 
   const handleLaunchCli = async (cmd: string) => {
+    const ex = permGuard('terminalExec');
+    if (!ex.ok) {
+      onToast(ex.reason, true);
+      return;
+    }
     try {
       await launchCli(tty, cmd);
       onToast(`Launched "${cmd}" in ${tty}`);
@@ -167,13 +173,18 @@ export function TerminalCard({ tty, t, onToast }: TerminalCardProps) {
             className="tty"
             title={`${tty} — click to copy${t.cwd ? ` · ${t.cwd}` : ''}`}
             onClick={() => {
+              const cb = permGuard('clipboard');
+              if (!cb.ok) {
+                onToast(cb.reason, true);
+                return;
+              }
               navigator.clipboard.writeText(tty).catch(() => {});
               onToast(`Copied ${tty}`);
             }}
           >
             {(t as UnifiedTerminal).session_id
-              ? `${(t as UnifiedTerminal).session_id} · ${tty}`
-              : tty}
+              ? `${termName(t)} · ${shortId(tty)}`
+              : shortId(tty)}
           </span>
           {t.cwd && (
             <span className="card-cwd" title={t.cwd}>
@@ -203,8 +214,11 @@ export function TerminalCard({ tty, t, onToast }: TerminalCardProps) {
           </div>
         )}
         <div className="session-row">
-          <span className="session-tag">
-            Session: {(t as UnifiedTerminal).session_id || t.session_name || '—'}
+          <span
+            className="session-tag"
+            title={(t as UnifiedTerminal).session_id || undefined}
+          >
+            Session: {shortId((t as UnifiedTerminal).session_id) || t.session_name || '—'}
           </span>
           <span className="session-tag">Window: {t.window_name || '—'}</span>
           {t.pane_title && <span className="session-tag">Pane: {t.pane_title}</span>}

@@ -14,6 +14,8 @@ import struct
 import subprocess
 import sys
 import time
+import shutil
+import urllib.error
 import urllib.request
 from urllib.parse import urlparse, urljoin, quote
 import httpx
@@ -34,6 +36,28 @@ else:
     fcntl = None  # type: ignore[misc]
     pty = None  # type: ignore[misc]
     termios = None  # type: ignore[misc]
+
+
+def _load_dotenv_file() -> None:
+    """Minimal .env loader (no dependency): reads KEY=VALUE lines from a .env
+    next to this file and fills any env vars that aren't already set."""
+    try:
+        env_path = Path(__file__).resolve().parent / ".env"
+        if not env_path.exists():
+            return
+        for line in env_path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key = key.strip()
+            if key and key not in os.environ:
+                os.environ[key] = val.strip().strip('"').strip("'")
+    except Exception:
+        pass
+
+
+_load_dotenv_file()
 
 
 def _kill_pid(pid: int, force: bool = False):
@@ -427,7 +451,13 @@ def _rewrite_navigation(html: str, final_url: str) -> str:
 # The response is normalized to {"text": ...} regardless of provider.
 
 def _stt_provider() -> dict:
-    """Pick the best available speech-to-text provider from local creds."""
+    """Pick the best available speech-to-text provider from local creds.
+
+    Priority:
+      1. TTO_STT_URL + TTO_STT_KEY + TTO_STT_MODEL  (explicit override)
+      2. VoiceFlow / Groq Whisper (TTO_GROQ_API_KEY) — free tier, generous limit
+      3. OpenRouter  (openai/gpt-audio-mini)        via opencode auth.json
+    """
     url = os.environ.get("TTO_STT_URL", "").strip()
     if url:
         return {
@@ -435,6 +465,15 @@ def _stt_provider() -> dict:
             "key": os.environ.get("TTO_STT_KEY", "").strip(),
             "model": os.environ.get("TTO_STT_MODEL", "").strip(),
             "provider": "custom",
+        }
+    groq_key = os.environ.get("TTO_GROQ_API_KEY", "").strip()
+    if groq_key:
+        return {
+            "url": "https://api.groq.com/openai/v1/audio/transcriptions",
+            "key": groq_key,
+            "model": os.environ.get("TTO_STT_MODEL", "").strip() or "whisper-large-v3-turbo",
+            "provider": "groq",
+            "label": "VoiceFlow",
         }
     try:
         auth_path = Path.home() / ".local" / "share" / "opencode" / "auth.json"
@@ -450,6 +489,132 @@ def _stt_provider() -> dict:
     except Exception:
         pass
     return {}
+
+
+def _stt_model_candidates(prov: dict) -> list:
+    """Ordered model candidates for a provider. OpenRouter tries the configured
+    model first, then a few audio-capable chat models, so a single 404 /
+    'model not found' doesn't kill the mic button. Groq (VoiceFlow) tries the
+    configured Whisper model first, then smaller Whisper models."""
+    if prov.get("provider") == "openrouter":
+        falls = [
+            "openai/gpt-audio-mini",
+            "openai/gpt-4o-audio-preview",
+            "openai/gpt-4o-mini-audio-preview",
+        ]
+        out, seen = [], set()
+        for m in ([prov.get("model") or ""] + falls):
+            m = (m or "").strip()
+            if m and m not in seen:
+                seen.add(m)
+                out.append(m)
+        return out
+    if prov.get("provider") == "groq":
+        falls = ["whisper-large-v3-turbo", "whisper-large-v3", "whisper-medium", "whisper-small"]
+        out, seen = [], set()
+        for m in ([prov.get("model") or ""] + falls):
+            m = (m or "").strip()
+            if m and m not in seen:
+                seen.add(m)
+                out.append(m)
+        return out
+    m = (prov.get("model") or "").strip()
+    return [m] if m else []
+
+
+def _stt_format(content_type: str) -> str:
+    """Map an upload Content-Type to the OpenAI input_audio format field."""
+    ct = (content_type or "").lower()
+    if "wav" in ct:
+        return "wav"
+    if "mpeg" in ct or "mp3" in ct:
+        return "mp3"
+    # WKWebView MediaRecorder emits audio/mp4 (AAC); OpenAI-format models
+    # accept mp4 containers under the 'mp4' name on OpenRouter.
+    if "mp4" in ct or "aac" in ct or "m4a" in ct:
+        return "mp4"
+    return "webm"
+
+
+def _stt_to_wav(audio: bytes) -> bytes:
+    """Normalize arbitrary recorded audio to 16 kHz mono WAV via ffmpeg.
+
+    Every STT provider (OpenRouter, Whisper-compatible, LM Studio) accepts
+    PCM WAV, while webm/mp4/AAC from MediaRecorders is frequently rejected.
+    Returns the ORIGINAL bytes when ffmpeg is unavailable or conversion fails."""
+    try:
+        exe = shutil.which("ffmpeg")
+        if not exe or not os.path.exists(exe):
+            return audio
+        proc = subprocess.run(
+            [exe, "-nostdin", "-loglevel", "error", "-i", "-",
+             "-ac", "1", "-ar", "16000", "-f", "wav", "-"],
+            input=audio, capture_output=True, timeout=45,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            return proc.stdout
+    except Exception:
+        pass
+    return audio
+
+
+def _stt_transcribe_groq(key: str, wav: bytes, model: str) -> str:
+    """VoiceFlow path: upload the raw WAV to Groq's Whisper endpoint
+    (multipart form — same request voiceflow-app/whisperflow.rs builds).
+
+    Returns the plain transcript on success; raises urllib.error.HTTPError
+    (with a Groq error message in 'reason') otherwise."""
+    boundary = "----TTOVoiceFlowBoundary"
+    parts: list = []
+    parts.append(
+        ('--%s\r\nContent-Disposition: form-data; name="file"; '
+         'filename="audio.wav"\r\nContent-Type: audio/wav\r\n\r\n' % boundary).encode()
+        + wav
+        + b"\r\n"
+    )
+    parts.append(
+        ('--%s\r\nContent-Disposition: form-data; name="model"\r\n\r\n%s\r\n' % (boundary, model)).encode()
+    )
+    parts.append(
+        ('--%s\r\nContent-Disposition: form-data; name="response_format"\r\n\r\njson\r\n' % boundary).encode()
+    )
+    parts.append(("--%s--\r\n" % boundary).encode())
+    body = b"".join(parts)
+
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/audio/transcriptions",
+        data=body,
+        headers={
+            "Authorization": "Bearer %s" % key,
+            "Content-Type": "multipart/form-data; boundary=%s" % boundary,
+            # Groq sits behind Cloudflare which 403s the default
+            # Python-urllib UA (error 1010); send a browser-like one.
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) VoiceFlow-TTO/2.3",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=90) as resp:
+        data = json.loads(resp.read().decode("utf-8", "replace"))
+    text = (data or {}).get("text") or ""
+    return text.strip()
+
+
+def _stt_error(status_code: int, model: str, provider: str = "voice provider", extra: str = "") -> str:
+    """Turn a raw provider HTTP status into a message the user can act on."""
+    name = {"groq": "VoiceFlow (Groq Whisper)", "openrouter": "OpenRouter"}.get(provider, "Voice provider")
+    if status_code in (401, 403):
+        return (
+            f"{name} rejected your key (HTTP {status_code}). "
+            + (extra or "Check TTO_GROQ_API_KEY / opencode auth."))
+    if status_code == 402:
+        return f"{name} needs payment — add credits, then press 🎤 again."
+    if status_code == 404:
+        return f"{name} couldn't find model '{model}' (HTTP 404)."
+    if status_code == 429:
+        return f"{name} is rate-limited (429) — wait a bit and retry."
+    return f"{name} error (HTTP {status_code}).{(' ' + extra) if extra else ''}"
 
 
 @app.post("/api/voice/transcribe")
@@ -469,50 +634,77 @@ async def voice_transcribe(request: Request):
     if len(audio) > 25 * 1024 * 1024:
         raise HTTPException(413, "Audio too large (25 MB max)")
 
-    b64 = base64.b64encode(audio).decode("ascii")
-    payload = {
-        "model": prov["model"],
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": "Transcribe this audio. Reply with ONLY the exact words spoken, no commentary."},
-                    {"type": "input_audio", "input_audio": {"data": b64, "format": _stt_format(ctype)}},
-                ],
-            }
-        ],
-        "max_tokens": 800,
-    }
-    req = urllib.request.Request(
-        prov["url"],
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {prov['key']}"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-        text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "").strip()
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(502, f"Transcription failed: {exc}")
-    if not text:
-        raise HTTPException(502, "Transcription returned no text")
-    return {"ok": True, "text": text, "provider": prov["provider"]}
+    # Normalize to WAV so provider format hangs disappear; fall back to the
+    # original content type when normalization isn't possible.
+    wav = _stt_to_wav(audio)
+    b64 = base64.b64encode(wav).decode("ascii")
+    fmt = "wav" if wav is not audio else _stt_format(ctype)
 
+    candidates = _stt_model_candidates(prov)
+    if not candidates:
+        raise HTTPException(502, "Voice provider has no STT model configured.")
 
-def _stt_format(content_type: str) -> str:
-    """Map an upload Content-Type to the OpenAI input_audio format field."""
-    ct = (content_type or "").lower()
-    if "wav" in ct:
-        return "wav"
-    if "mpeg" in ct or "mp3" in ct:
-        return "mp3"
-    # WKWebView MediaRecorder emits audio/mp4 (AAC); OpenAI-format models
-    # accept mp4 containers under the 'mp4' name on OpenRouter.
-    if "mp4" in ct or "aac" in ct or "m4a" in ct:
-        return "mp4"
-    return "webm"
+    errors: list = []
+    if prov.get("provider") == "groq":
+        # ── VoiceFlow path: multipart WAV upload to Groq Whisper ──────────
+        for model in candidates:
+            try:
+                text = _stt_transcribe_groq(prov["key"], wav, model)
+                if text:
+                    return {"ok": True, "text": text, "provider": "groq", "model": model}
+                errors.append(f"{model}: provider returned no text")
+            except urllib.error.HTTPError as he:
+                extra = ""
+                try:
+                    err_json = json.loads(he.read().decode("utf-8", "replace"))
+                    msg = (err_json.get("error") or {}).get("message") or ""
+                    if msg:
+                        extra = msg[:220]
+                except Exception:
+                    pass
+                if he.code in (401, 402, 403, 429):
+                    raise HTTPException(502, _stt_error(he.code, model, "groq", extra))
+                errors.append(_stt_error(he.code, model, "groq", extra))
+            except Exception as exc:  # network / timeout / parse
+                errors.append(f"{model}: {exc}")
+        raise HTTPException(502, "Voice transcription failed: " + " | ".join(errors))
+
+    for model in candidates:
+        payload = {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Transcribe this audio. Reply with ONLY the exact words spoken, no commentary."},
+                        {"type": "input_audio", "input_audio": {"data": b64, "format": fmt}},
+                    ],
+                }
+            ],
+            "max_tokens": 800,
+        }
+        req = urllib.request.Request(
+            prov["url"],
+            data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {prov['key']}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "").strip()
+            if text:
+                return {"ok": True, "text": text, "provider": prov["provider"], "model": model}
+            errors.append(f"{model}: provider returned no text")
+        except urllib.error.HTTPError as he:
+            # Hard stops: retrying other models won't fix bad keys or missing
+            # credits. Soft stops (404 model / 400 format) try the next model.
+            if he.code in (401, 402, 403, 429):
+                raise HTTPException(502, _stt_error(he.code, model, prov.get("provider", "")))
+            errors.append(_stt_error(he.code, model, prov.get("provider", "")))
+        except Exception as exc:  # network / timeout / parse
+            errors.append(f"{model}: {exc}")
+
+    raise HTTPException(502, "Voice transcription failed: " + " | ".join(errors))
 
 
 @app.get("/api/browse")
@@ -534,25 +726,45 @@ async def browse_proxy(url: str = ""):
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
-    # ── Fetch ──
+    # ── Fetch with manual redirect following to prevent SSRF bypass ──
+    MAX_REDIRECTS = 10
+    redirect_count = 0
+    resp = None
+
     try:
         async with httpx.AsyncClient(
-            follow_redirects=True,
+            follow_redirects=False,
             timeout=httpx.Timeout(15.0),
             verify=True,
         ) as client:
-            resp = await client.get(
-                target_url,
-                headers={
-                    "User-Agent": (
-                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                        "AppleWebKit/537.36 (KHTML, like Gecko) "
-                        "Chrome/120.0.0.0 Safari/537.36"
-                    ),
-                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    "Accept-Language": "en-US,en;q=0.9",
-                },
-            )
+            current_url = target_url
+            while True:
+                resp = await client.get(
+                    current_url,
+                    headers={
+                        "User-Agent": (
+                            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                            "AppleWebKit/537.36 (KHTML, like Gecko) "
+                            "Chrome/120.0.0.0 Safari/537.36"
+                        ),
+                        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                        "Accept-Language": "en-US,en;q=0.9",
+                    },
+                )
+                if resp.is_redirect and "location" in resp.headers:
+                    redirect_count += 1
+                    if redirect_count > MAX_REDIRECTS:
+                        return JSONResponse({"error": "Too many redirects"}, status_code=400)
+                    next_url = urljoin(str(resp.url), resp.headers["location"])
+                    try:
+                        current_url = _validate_browse_url(next_url)
+                    except ValueError as exc:
+                        return JSONResponse(
+                            {"error": f"Redirect blocked by security policy: {exc}"},
+                            status_code=400,
+                        )
+                    continue
+                break
     except Exception as exc:
         return JSONResponse({"error": f"Failed to fetch target: {exc}"}, status_code=502)
 
@@ -2435,7 +2647,7 @@ def _opencode_live_status(tty: str) -> dict:
     cached = _opencode_live_cache.get(tty)
     if cached and now - cached[0] < _OPC_LIVE_TTL_S:
         return cached[1]
-    result = {"state": "off", "last_update_ms": -1, "last_text": "", "session_id": ""}
+    result = {"state": "off", "last_update_ms": -1, "last_text": "", "session_id": "", "session_slug": "", "session_title": ""}
     t = terminals.get(tty)
     cwd = t.info.cwd if t and t.info.cwd else None
     # Only report live opencode state for terminals that actually RUN
@@ -2501,6 +2713,18 @@ def _opencode_live_status(tty: str) -> dict:
         if sid and sess_ts and now * 1000 - sess_ts < _OPC_LIVE_SESSION_MAX_MS:
             result["session_id"] = sid
             result["last_update_ms"] = sess_ts
+            # Surface the opencode session's short slug + human title so the
+            # UI can render a clean, short terminal name instead of the long
+            # 29-char session id (e.g. ses_f75c638f4fferFPEGhlz7US1hR).
+            try:
+                srow = conn.execute(
+                    "SELECT slug, title FROM session WHERE id = ?", (sid,)
+                ).fetchone()
+                if srow:
+                    result["session_slug"] = (srow[0] or "").strip()
+                    result["session_title"] = (srow[1] or "").strip()
+            except Exception:
+                pass
             # Newest message + whether its assistant turn finished.  opencode
             # writes ONE assistant message PER STEP: intermediate steps get
             # time.completed at step-end (reason='tool-calls'), only the FINAL
@@ -2567,7 +2791,7 @@ def _opencode_live_status(tty: str) -> dict:
                 except Exception:
                     pass
     except Exception:
-        result = {"state": "off", "last_update_ms": -1, "last_text": "", "session_id": ""}
+        result = {"state": "off", "last_update_ms": -1, "last_text": "", "session_id": "", "session_slug": "", "session_title": ""}
     finally:
         try:
             conn.close()

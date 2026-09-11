@@ -1,11 +1,13 @@
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { CodeEditor, fileIcon } from './CodeEditor';
+import { FolderIcon, FileIcon } from '../lib/treeIcons';
 import { SearchPanel } from './SearchPanel';
 import { GitSourceControl } from './GitSourceControl';
 import { SettingsModal } from './SettingsModal';
 import { GoLivePanel } from './GoLivePanel';
 import { CodeRunner } from './CodeRunner';
 import { EmbeddedBrowser } from './EmbeddedBrowser';
+import { TreeTab } from './TreeTab';
 import { TerminalAnchor } from './TerminalHost';
 import { TerminalManager } from '../terminal/TerminalManager';
 import { listFiles, findDjangoRoot } from '../api/client';
@@ -14,8 +16,12 @@ import type { FileEntry } from '../api/client';
 import type { TerminalEntry } from '../types';
 import type { Workspace } from '../workspace';
 import { extractDropPaths } from '../terminal/dropPaths';
+import { permGuard } from '../lib/permGuard';
+import { termName } from '../lib/format';
+import { isTauri } from '../api/base';
+import { tauri } from '../terminal/channels';
 
-type SidebarTab = 'explorer' | 'search' | 'git' | 'settings' | 'golive' | 'runner' | 'browser';
+type SidebarTab = 'explorer' | 'tree' | 'search' | 'git' | 'settings' | 'golive' | 'runner' | 'browser';
 
 interface TreeNode {
   name: string;
@@ -24,6 +30,14 @@ interface TreeNode {
   children?: TreeNode[];
   size?: number | null;
   mtime?: number;
+}
+
+/** Sort dirs first, then by name (case-insensitive). */
+function sortTreeNodes(nodes: TreeNode[]): TreeNode[] {
+  return [...nodes].sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  });
 }
 
 // Simple in-memory cache to avoid re-fetching
@@ -59,6 +73,8 @@ interface Props {
   terminalSessionId?: string;
   /** Close an open file (confirms when dirty, picks the neighbour tab). */
   closeFile: (path: string) => boolean;
+  /** Set the project path on a workspace (folder-pick saves it there). */
+  onSetProjectPath?: (workspaceId: string, path: string) => void;
   /** Bumped whenever a goto-line jump is requested — forces editor remount. */
   gotoNonce?: number;
   // ── Embedded browser — LIVE AT APP LEVEL (survives tab switches) ─────────
@@ -92,6 +108,7 @@ export function IDEView({
   onEnsureTerminal,
   terminalSessionId,
   closeFile,
+  onSetProjectPath,
   gotoNonce = 0,
   browserUrl = 'https://duckduckgo.com',
   setBrowserUrl,
@@ -101,9 +118,22 @@ export function IDEView({
 }: Props) {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('explorer');
   const [sidebarHidden, setSidebarHidden] = useState(false);
+  // TREE tab takes the whole main area — remember the sidebar's prior state
+  // so leaving the tab restores it exactly.
+  const prevSidebarHidden = useRef(false);
+  useEffect(() => {
+    if (sidebarTab === 'tree') {
+      prevSidebarHidden.current = sidebarHidden;
+      setSidebarHidden(true);
+    } else {
+      setSidebarHidden(prevSidebarHidden.current);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sidebarTab]);
   const [cursorPos, setCursorPos] = useState<{ line: number; col: number } | null>(null);
   const [fileTree, setFileTree] = useState<TreeNode[]>([]);
   const [treeLoading, setTreeLoading] = useState(false);
+  const [treeError, setTreeError] = useState(false);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(new Set());
   const [sidebarWidth, setSidebarWidth] = useState(240);
@@ -114,6 +144,14 @@ export function IDEView({
 
   // In-IDE terminal panel collapse state.
   const [termCollapsed, setTermCollapsed] = useState(false);
+  // Sidebar terminal command section collapse state (persisted).
+  const [sidebarTermCollapsed, setSidebarTermCollapsed] = useState(() => {
+    try {
+      const stored = localStorage.getItem('sidebarTermCollapsed');
+      if (stored !== null) return stored === 'true';
+    } catch {}
+    return false;
+  });
   // Terminal panel height state (persisted to localStorage)
   const [termPanelHeight, setTermPanelHeight] = useState(() => {
     try {
@@ -143,50 +181,107 @@ export function IDEView({
 
   // ── Voice-to-terminal (Web Speech API; works in the Tauri webview too) ──
   const [listening, setListening] = useState(false);
-  const recognitionRef = useRef<any>(null);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const recRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const streamRef = useRef<MediaStream | null>(null);
 
-  const stopListening = useCallback(() => {
+  const cleanup = useCallback(() => {
     try {
-      recognitionRef.current?.stop?.();
+      streamRef.current?.getTracks().forEach((t) => t.stop());
     } catch {
       /* noop */
     }
-    recognitionRef.current = null;
+    streamRef.current = null;
+    recRef.current = null;
+    chunksRef.current = [];
     setListening(false);
   }, []);
+
+  const transcribe = useCallback(async (blob: Blob, mime: string) => {
+    setVoiceBusy(true);
+    try {
+      const res = await fetch(`${apiBase()}/api/voice/transcribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': mime || 'audio/webm' },
+        body: blob,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        onToast?.(data?.detail || `Transcription failed (${res.status})`, true);
+        return;
+      }
+      const text = (data?.text || '').trim();
+      if (text) {
+        setTerminalCommand((prev) => (prev ? `${prev} ${text}` : text));
+        onToast?.(`Recognized: "${text}"`);
+      } else {
+        onToast?.('Heard nothing — try again closer to the mic', true);
+      }
+    } catch {
+      onToast?.('Transcription failed — is the sidecar running?', true);
+    } finally {
+      setVoiceBusy(false);
+    }
+  }, [onToast]);
+
+  const stopListening = useCallback(() => {
+    try {
+      recRef.current?.stop();
+    } catch {
+      cleanup();
+    }
+  }, [cleanup]);
 
   const toggleVoice = useCallback(() => {
     if (listening) {
       stopListening();
       return;
     }
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) {
-      onToast?.('Voice input is not supported in this browser', true);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      onToast?.('Microphone capture is not available in this webview', true);
       return;
     }
-    try {
-      const rec = new SR();
-      rec.lang = 'en-US';
-      rec.interimResults = true;
-      rec.continuous = true;
-      rec.onresult = (e: any) => {
-        let text = '';
-        for (let i = 0; i < e.results.length; i++) {
-          text += e.results[i][0]?.transcript ?? '';
-        }
-        if (text) setTerminalCommand(text.trim());
-      };
-      rec.onend = () => setListening(false);
-      rec.onerror = () => setListening(false);
-      recognitionRef.current = rec;
-      rec.start();
-      setListening(true);
-      onToast?.('Listening… speak your command');
-    } catch {
-      onToast?.('Could not start voice input', true);
+    const mic = permGuard('microphone');
+    if (!mic.ok) {
+      onToast?.(mic.reason, true);
+      return;
     }
-  }, [listening, onToast, stopListening]);
+    navigator.mediaDevices
+      .getUserMedia({ audio: true })
+      .then((stream) => {
+        streamRef.current = stream;
+        const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(
+          (m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m),
+        );
+        let rec: MediaRecorder;
+        try {
+          rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+        } catch {
+          cleanup();
+          onToast?.('Audio recording is not supported in this webview', true);
+          return;
+        }
+        chunksRef.current = [];
+        rec.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
+        };
+        rec.onstop = () => {
+          const type = rec.mimeType || mime || 'audio/webm';
+          const blob = new Blob(chunksRef.current, { type });
+          cleanup();
+          if (blob.size > 800) void transcribe(blob, type);
+          else onToast?.('Audio too short — hold to speak, then stop', true);
+        };
+        recRef.current = rec;
+        rec.start();
+        setListening(true);
+        onToast?.('Listening… speak your command');
+      })
+      .catch(() => {
+        onToast?.('Microphone access denied — allow it in System Settings', true);
+      });
+  }, [listening, stopListening, transcribe, cleanup, onToast]);
 
   // Stop listening when the input unmounts.
   useEffect(() => {
@@ -227,24 +322,48 @@ export function IDEView({
     setCursorPos(null);
   }, [activeFile]);
 
-  const loadFileTree = async (rootPath: string) => {
+  const loadFileTree = async (rootPath: string, retries = 3) => {
     const gen = ++treeGenRef.current;
     setTreeLoading(true);
+    setTreeError(false);
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < retries; attempt++) {
+      try {
+        const result = await listFiles(rootPath);
+        if (gen !== treeGenRef.current) return; // stale
+        const nodes: TreeNode[] = (result.files || []).map((e: FileEntry) => ({
+          name: e.name,
+          path: rootPath ? `${rootPath}/${e.name}` : e.name,
+          isDir: e.is_dir,
+          size: e.size,
+          mtime: e.mtime,
+        }));
+        setFileTree(sortTreeNodes(nodes));
+        setTreeError(false);
+        if (gen === treeGenRef.current) setTreeLoading(false);
+        return; // success
+      } catch (err) {
+        lastErr = err;
+        if (gen !== treeGenRef.current) return; // stale — abandon retries
+        if (attempt < retries - 1) await new Promise((r) => setTimeout(r, 1200));
+      }
+    }
+    if (gen === treeGenRef.current) {
+      setTreeError(true);
+      setTreeLoading(false);
+      onToast(`Failed to load file tree${lastErr instanceof Error ? `: ${lastErr.message}` : ''}`, true);
+    }
+  };
+
+  // Open a native folder picker (Tauri) and set the workspace's project path;
+  // the useEffect on projectPath then calls loadFileTree automatically.
+  const pickProjectFolder = async () => {
+    if (!isTauri() || !activeId) return;
     try {
-      const result = await listFiles(rootPath);
-      if (gen !== treeGenRef.current) return; // stale — a newer load superseded this
-      const nodes: TreeNode[] = (result.files || []).map((e: FileEntry) => ({
-        name: e.name,
-        path: rootPath ? `${rootPath}/${e.name}` : e.name,
-        isDir: e.is_dir,
-        size: e.size,
-        mtime: e.mtime,
-      }));
-      setFileTree(nodes.sort((a, b) => a.name.localeCompare(b.name)));
+      const picked = await tauri.pickFolder();
+      if (picked && onSetProjectPath) onSetProjectPath(activeId, picked);
     } catch {
-      if (gen === treeGenRef.current) onToast('Failed to load file tree', true);
-    } finally {
-      if (gen === treeGenRef.current) setTreeLoading(false);
+      onToast('Failed to open folder picker.', true);
     }
   };
 
@@ -290,8 +409,7 @@ export function IDEView({
         size: e.size,
         mtime: e.mtime,
       }));
-      children.sort((a, b) => a.name.localeCompare(b.name));
-      const updatedNode = { ...node, children };
+      const updatedNode = { ...node, children: sortTreeNodes(children) };
       setFileTree((prev) => updateNode(prev, node.path, updatedNode));
       setExpandedDirs((prev) => new Set(prev).add(node.path));
     } catch {
@@ -466,10 +584,23 @@ export function IDEView({
   const availableTerminals = activeWs
     ? activeWs.panes
         .filter((p) => p.tty)
-        .map((p) => ({
-          tty: p.tty!,
-          agent: terminals?.[p.tty!]?.agent ?? '',
-        }))
+        .map((p) => {
+          const tty = p.tty!;
+          // Native sessions: pane.tty holds the Rust session id (t-9-…), but
+          // the unified terminal map is keyed by the OS tty (ttys0XX). Fall
+          // back to a session_id match — same resolution TerminalWorkspace
+          // uses — so names resolve instead of leaking the raw id.
+          const entry =
+            terminals?.[tty] ??
+            Object.values(terminals ?? {}).find(
+              (u) => (u as { session_id?: string }).session_id === tty,
+            );
+          return {
+            tty,
+            agent: entry?.agent ?? '',
+            entry,
+          };
+        })
     : [];
 
   // Files available for sending (open files + top-level file-tree files)
@@ -488,6 +619,15 @@ export function IDEView({
 
   // Badge: does the active workspace have any live terminal?
   const hasActiveTerminal = activeWs?.panes.some((p) => p.tty) ?? false;
+
+  // Short display name of the currently selected terminal (Send-to-Terminal
+  // panel title + Terminal Command selects).
+  const selectedTermName = availableTerminals.find((t) => t.tty === selectedTty)
+    ? (() => {
+        const t = availableTerminals.find((x) => x.tty === selectedTty)!;
+        return t.entry ? termName(t.entry) : t.tty;
+      })()
+    : '';
 
   // ── Django Command Groups (for dropdown) ───────────────────────────────
   // Full lifecycle: environment setup → project scaffolding → run/debug →
@@ -750,6 +890,22 @@ export function IDEView({
             </svg>
           </button>
           <button
+            className={`ide-activity-btn ${sidebarTab === 'tree' ? 'active' : ''}`}
+            onClick={() => {
+              setSidebarHidden(false);
+              setSidebarTab('tree');
+            }}
+            title="Tree — trunk & branches view"
+            aria-label="Tree view"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 22V8" />
+              <path d="M12 12c-3.5 0-6-2.5-6-6 3.5 0 6 2.5 6 6z" />
+              <path d="M12 10c3.5 0 6-2.5 6-6-3.5 0-6 2.5-6 6z" />
+              <path d="M12 16c-2.5 0-4.5-1.5-4.5-4M12 18c2.5 0 4.5-1.5 4.5-4" />
+            </svg>
+          </button>
+          <button
             className={`ide-activity-btn ${sidebarTab === 'search' ? 'active' : ''}`}
             onClick={() => {
               setSidebarHidden(false);
@@ -865,6 +1021,7 @@ export function IDEView({
           <div className="ide-sidebar-header">
             <span className="ide-sidebar-title">
               {sidebarTab === 'explorer' && 'Explorer'}
+              {sidebarTab === 'tree' && 'Tree'}
               {sidebarTab === 'search' && 'Search'}
               {sidebarTab === 'git' && 'Source Control'}
               {sidebarTab === 'runner' && 'Run / Compile'}
@@ -872,6 +1029,34 @@ export function IDEView({
               {sidebarTab === 'browser' && 'Browser'}
               {sidebarTab === 'settings' && 'Settings'}
             </span>
+            {sidebarTab === 'explorer' && projectPath && (
+              <button
+                className="ide-sidebar-reload"
+                title="Reload file tree"
+                disabled={treeLoading}
+                onClick={() => loadFileTree(projectPath)}
+              >
+                ↻
+              </button>
+            )}
+            {sidebarTab === 'explorer' && projectPath && expandedDirs.size > 0 && (
+              <button
+                className="ide-sidebar-reload"
+                title="Collapse all folders"
+                onClick={() => setExpandedDirs(new Set())}
+              >
+                ⊟
+              </button>
+            )}
+            {sidebarTab === 'explorer' && projectPath && (
+              <button
+                className="ide-sidebar-reload"
+                title="Expand all folders"
+                onClick={() => setExpandedDirs(new Set(collectAllDirPaths(fileTree)))}
+              >
+                ⊞
+              </button>
+            )}
             <button className="ide-sidebar-close" onClick={() => setSidebarHidden(true)}>
               ×
             </button>
@@ -902,13 +1087,33 @@ export function IDEView({
 
           <div className="ide-sidebar-content">
             {sidebarTab === 'explorer' && !treeLoading && (
-              <FileTree
-                nodes={fileTree}
-                onFileClick={handleFileClick}
-                activeFile={activeFile}
-                expandedDirs={expandedDirs}
-                loadingDirs={loadingDirs}
-              />
+              !projectPath ? (
+                <div className="ide-empty-state">
+                  <div>No project folder selected</div>
+                  <button
+                    className="btn"
+                    onClick={pickProjectFolder}
+                    disabled={!isTauri()}
+                  >
+                    {isTauri() ? 'Open Folder…' : 'Folder picker (desktop only)'}
+                  </button>
+                </div>
+              ) : treeError ? (
+                <div className="ide-empty-state">
+                  <div>Failed to load files</div>
+                  <button className="btn" onClick={() => loadFileTree(projectPath)}>
+                    Retry
+                  </button>
+                </div>
+              ) : (
+                <FileTree
+                  nodes={fileTree}
+                  onFileClick={handleFileClick}
+                  activeFile={activeFile}
+                  expandedDirs={expandedDirs}
+                  loadingDirs={loadingDirs}
+                />
+              )
             )}
             {sidebarTab === 'explorer' && treeLoading && (
               <div className="ide-loading">Loading files...</div>
@@ -955,113 +1160,166 @@ export function IDEView({
                 preferredTty={availableTerminals[0]?.tty}
               />
             )}
-            {/* Terminal Command Section — shown when terminals are available */}
+            {/* Terminal Command — merged panel: free-text command + file send */}
             {sidebarTab === 'explorer' && availableTerminals.length > 0 && (
-              <div className="ide-terminal-section">
-                <div className="ide-terminal-section-title">Terminal Command</div>
-                <div className="ide-terminal-term-select">
-                  <select
-                    className="ide-send-select"
-                    value={selectedTty}
-                    onChange={(e) => setSelectedTty(e.target.value)}
-                    title="Select terminal to send command to"
-                  >
-                    {availableTerminals.length === 0 && <option value="">No terminals</option>}
-                    {availableTerminals.map((t) => (
-                      <option key={t.tty} value={t.tty}>
-                        {t.tty}
-                        {t.agent ? ` · ${t.agent}` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="ide-terminal-command-row">
-                  <input
-                    ref={commandInputRef}
-                    type="text"
-                    className="ide-terminal-input"
-                    placeholder="Type command and press Enter..."
-                    value={terminalCommand}
-                    onChange={(e) => setTerminalCommand(e.target.value)}
-                    onKeyDown={handleCommandKeyDown}
-                    disabled={commandSending}
-                  />
+              <div className={`ide-terminal-section${sidebarTermCollapsed ? ' collapsed' : ''}`}>
+                <div className="ide-terminal-section-header">
                   <button
-                    className={`ide-voice-btn${listening ? ' listening' : ''}`}
-                    onClick={toggleVoice}
-                    title={listening ? 'Stop voice input' : 'Speak a command instead of typing'}
-                    aria-label={listening ? 'Stop voice input' : 'Voice command input'}
+                    className="ide-terminal-collapse-btn"
+                    onClick={() => {
+                      const next = !sidebarTermCollapsed;
+                      setSidebarTermCollapsed(next);
+                      try { localStorage.setItem('sidebarTermCollapsed', String(next)); } catch {}
+                    }}
+                    title={sidebarTermCollapsed ? 'Expand terminal command' : 'Collapse terminal command'}
+                    aria-expanded={!sidebarTermCollapsed}
                   >
-                    {listening ? '🔴' : '🎤'}
+                    {sidebarTermCollapsed ? '▸' : '▾'}
                   </button>
-                  <button
-                    className="ide-send-btn ide-terminal-send-btn"
-                    disabled={!selectedTty || !terminalCommand.trim() || commandSending}
-                    onClick={handleSendCommand}
-                    title="Send command to terminal"
-                  >
-                    {commandSending ? '⏳' : '➤'}
-                  </button>
+                  <div className="ide-terminal-section-title">
+                    Terminal Command{selectedTermName ? ` · ${selectedTermName}` : ''}
+                  </div>
                 </div>
-                <div className="ide-terminal-hint">Press Enter to send</div>
+                {!sidebarTermCollapsed && (
+                  <>
+                    <div className="ide-terminal-term-select">
+                      <select
+                        className="ide-send-select"
+                        value={selectedTty}
+                        onChange={(e) => setSelectedTty(e.target.value)}
+                        title="Select terminal to send to"
+                      >
+                        {availableTerminals.length === 0 && <option value="">No terminals</option>}
+                        {availableTerminals.map((t) => (
+                          <option key={t.tty} value={t.tty}>
+                            {t.entry ? termName(t.entry) : t.tty}
+                            {t.agent && !t.agent.includes('closed') ? ` · ${t.agent}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="ide-terminal-command-row">
+                      <input
+                        ref={commandInputRef}
+                        type="text"
+                        className="ide-terminal-input"
+                        placeholder="Type a command and press Enter..."
+                        value={terminalCommand}
+                        onChange={(e) => setTerminalCommand(e.target.value)}
+                        onKeyDown={handleCommandKeyDown}
+                        disabled={commandSending}
+                      />
+                      <button
+                        className={`ide-voice-btn${listening ? ' listening' : ''}${voiceBusy ? ' busy' : ''}`}
+                        onClick={toggleVoice}
+                        disabled={voiceBusy}
+                        title={
+                          voiceBusy
+                            ? 'Transcribing via VoiceFlow...'
+                            : listening
+                              ? 'Stop voice input'
+                              : 'Speak a command instead of typing (VoiceFlow)'
+                        }
+                        aria-label={
+                          voiceBusy ? 'Transcribing audio' : listening ? 'Stop voice input' : 'Voice command input'
+                        }
+                      >
+                        {voiceBusy ? (
+                          <svg
+                            className="ide-mic-spin"
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.4"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                            <line x1="12" y1="19" x2="12" y2="23" />
+                            <line x1="8" y1="23" x2="16" y2="23" />
+                          </svg>
+                        ) : (
+                          <svg
+                            width="13"
+                            height="13"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                            <line x1="12" y1="19" x2="12" y2="23" />
+                            <line x1="8" y1="23" x2="16" y2="23" />
+                          </svg>
+                        )}
+                        {listening && <span className="ide-voice-rec" aria-hidden="true" />}
+                      </button>
+                      <button
+                        className="ide-send-btn ide-terminal-send-btn"
+                        disabled={!selectedTty || !terminalCommand.trim() || commandSending}
+                        onClick={handleSendCommand}
+                        title="Send command to terminal"
+                      >
+                        {commandSending ? '⏳' : '➤'}
+                      </button>
+                    </div>
+                    {!!onSendToTerminal && availableFiles.length > 0 && (
+                      <div className="ide-terminal-file-row">
+                        <select
+                          className="ide-send-select"
+                          value={selectedFilePath}
+                          onChange={(e) => setSelectedFilePath(e.target.value)}
+                          title="Pick a file to send its path to the terminal"
+                        >
+                          <option value="">Send a file...</option>
+                          {availableFiles.map((f) => (
+                            <option key={f.path} value={f.path}>
+                              {f.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          className="ide-send-btn ide-terminal-send-btn"
+                          disabled={!selectedTty || !selectedFilePath || sending}
+                          onClick={handleSendToTerminal}
+                          title="Send file path to terminal"
+                        >
+                          {sending ? '⏳' : '⤵'}
+                        </button>
+                      </div>
+                    )}
+                    <div className="ide-terminal-hint">
+                      Enter sends the command · pick a file to send its path
+                    </div>
+                  </>
+                )}
               </div>
             )}
-          </div>
-
-          {/* Send-to-Terminal panel — only when explorer tab, workspaces provided, and active workspace has terminals */}
-          {sidebarTab === 'explorer' &&
-            !!workspaces &&
-            availableTerminals.length > 0 &&
-            onSendToTerminal && (
-              <div className="ide-send-panel">
-                <div className="ide-send-panel-title">Send to Terminal</div>
-                <div className="ide-send-row">
-                  <select
-                    className="ide-send-select"
-                    value={selectedTty}
-                    onChange={(e) => setSelectedTty(e.target.value)}
-                  >
-                    {availableTerminals.length === 0 && <option value="">No terminals</option>}
-                    {availableTerminals.map((t) => (
-                      <option key={t.tty} value={t.tty}>
-                        {t.tty}
-                        {t.agent ? ` · ${t.agent}` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="ide-send-row">
-                  <select
-                    className="ide-send-select"
-                    value={selectedFilePath}
-                    onChange={(e) => setSelectedFilePath(e.target.value)}
-                  >
-                    <option value="">Select a file…</option>
-                    {availableFiles.map((f) => (
-                      <option key={f.path} value={f.path}>
-                        {f.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="ide-send-row">
-                  <button
-                    className="ide-send-btn"
-                    disabled={!selectedTty || !selectedFilePath || sending}
-                    onClick={handleSendToTerminal}
-                  >
-                    {sending ? 'Sending…' : 'Send'}
-                  </button>
-                </div>
-              </div>
-            )}
+        </div>
         </div>
 
         {/* Resize Handle */}
         <div
           className={`ide-resize-h${sidebarHidden ? ' hidden' : ''}`}
           onMouseDown={handleResizeH}
-        />
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+        >
+          <div className="ide-handle-lines">
+            <span />
+            <span />
+            <span />
+          </div>
+        </div>
 
         {/* Editor Area */}
         <div className="ide-editor-area">
@@ -1184,8 +1442,23 @@ export function IDEView({
                   ) : null;
                 })()}
             </div>
-          </div>
-          {/* /ide-editor-center drop zone */}
+          </div>          {/* /ide-editor-center drop zone */}
+
+          {/* TREE view — takes over the WHOLE main area (right of the activity
+              bar) instead of squeezing into the narrow sidebar. */}
+          {sidebarTab === 'tree' && (
+            <div className="ide-tree-full">
+              <TreeTab
+                workspaces={workspaces}
+                activeId={activeId}
+                onSelectWorkspace={onSelectWorkspace ?? (() => {})}
+                projectPath={projectPath}
+                terminals={terminals ?? {}}
+                onSendCommand={onSendCommand ?? (() => {})}
+                onToast={onToast ?? (() => {})}
+              />
+            </div>
+          )}
 
           {/* Large Go Live preview — overlays the editor center so the user
               can SEE the live site big while editing. Closes back to the
@@ -1226,7 +1499,21 @@ export function IDEView({
       </div>
 
       {/* Vertical Resize Handle for Terminal Panel */}
-      {!termCollapsed && <div className="ide-resize-v" onMouseDown={handleResizeV} />}
+      {!termCollapsed && (
+        <div
+          className="ide-resize-v"
+          onMouseDown={handleResizeV}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize terminal panel"
+        >
+          <div className="ide-handle-lines">
+            <span />
+            <span />
+            <span />
+          </div>
+        </div>
+      )}
 
       {/* In-IDE Terminal Panel */}
       <div
@@ -1357,6 +1644,77 @@ export function IDEView({
   );
 }
 
+/* ── Virtual-scroll file tree ──
+   Flattens the recursive tree into a single list of {depth, node} pairs
+   and only renders rows that are visible in the viewport. For 1000+ file
+   projects this keeps DOM node count at ~40 instead of 1000+. */
+
+interface FlatRow {
+  depth: number;
+  node: TreeNode;
+  childCount: number; // total descendants (for badge)
+}
+
+/** Recursively flatten expanded dirs into a depth-first list. */
+function flattenTree(
+  nodes: TreeNode[],
+  expandedDirs: Set<string>,
+  depth = 0,
+): FlatRow[] {
+  const out: FlatRow[] = [];
+  for (const node of nodes) {
+    const childCount = countDescendants(node);
+    out.push({ depth, node, childCount });
+    if (node.isDir && expandedDirs.has(node.path) && node.children?.length) {
+      out.push(...flattenTree(node.children, expandedDirs, depth + 1));
+    }
+  }
+  return out;
+}
+
+/** Total descendant count (dirs + files). */
+function countDescendants(node: TreeNode): number {
+  if (!node.children?.length) return 0;
+  let c = node.children.length;
+  for (const ch of node.children) c += countDescendants(ch);
+  return c;
+}
+
+/** Collect every dir path in the tree (for collapse-all). */
+function collectAllDirPaths(nodes: TreeNode[]): string[] {
+  const out: string[] = [];
+  for (const n of nodes) {
+    if (n.isDir) {
+      out.push(n.path);
+      if (n.children?.length) out.push(...collectAllDirPaths(n.children));
+    }
+  }
+  return out;
+}
+
+const ROW_HEIGHT = 28; // px — must match .ide-tree-row height
+const OVERSCAN = 8; // extra rows above/below viewport
+
+/** Prune tree to nodes matching the query (case-insensitive, substring).
+ *  A dir whose NAME matches keeps its whole subtree; otherwise only
+ *  branches containing matches survive. */
+function filterNodes(nodes: TreeNode[], q: string): TreeNode[] {
+  const lower = q.toLowerCase();
+  const out: TreeNode[] = [];
+  for (const n of nodes) {
+    const nameMatch = n.name.toLowerCase().includes(lower);
+    let childMatches: TreeNode[] | undefined;
+    if (n.isDir && n.children?.length) {
+      childMatches = filterNodes(n.children, q);
+    }
+    if (nameMatch) out.push(n); // matched folder → whole subtree visible
+    else if (childMatches && childMatches.length > 0) {
+      out.push({ ...n, children: childMatches });
+    }
+  }
+  return out;
+}
+
 function FileTree({
   nodes,
   onFileClick,
@@ -1370,92 +1728,172 @@ function FileTree({
   expandedDirs: Set<string>;
   loadingDirs: Set<string>;
 }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewH, setViewH] = useState(0);
+  const [query, setQuery] = useState('');
+
+  const rows = useMemo(() => {
+    const q = query.trim();
+    if (!q) return flattenTree(nodes, expandedDirs);
+    const filtered = filterNodes(nodes, q);
+    const allDirs = new Set(collectAllDirPaths(filtered));
+    return flattenTree(filtered, allDirs); // show every match, fully expanded
+  }, [nodes, expandedDirs, query]);
+
+  const totalH = rows.length * ROW_HEIGHT;
+  const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+  const endIdx = Math.min(rows.length, Math.ceil((scrollTop + viewH) / ROW_HEIGHT) + OVERSCAN);
+  const visible = rows.slice(startIdx, endIdx);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([entry]) => setViewH(entry.contentRect.height));
+    ro.observe(el);
+    setViewH(el.clientHeight);
+    return () => ro.disconnect();
+  }, []);
+
+  const onScroll = useCallback(() => {
+    setScrollTop(containerRef.current?.scrollTop ?? 0);
+  }, []);
+
   return (
-    <div className="ide-file-tree">
-      {nodes.map((node) => (
-        <TreeNodeItem
-          key={node.path}
-          node={node}
-          onFileClick={onFileClick}
-          activeFile={activeFile}
-          expandedDirs={expandedDirs}
-          loadingDirs={loadingDirs}
+    <div className="ide-file-tree-wrap">
+      <div className="ide-tree-filter">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="M21 21l-4.3-4.3" strokeLinecap="round" />
+        </svg>
+        <input
+          className="ide-tree-filter-input"
+          placeholder="Filter files…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          spellCheck={false}
         />
-      ))}
+        {query ? (
+          <button className="ide-tree-filter-clear" title="Clear filter" onClick={() => setQuery('')}>
+            ✕
+          </button>
+        ) : null}
+        {query.trim() && (
+          <span className="ide-tree-filter-count">
+            {rows.length === 1 ? '1 match' : `${rows.length} matches`}
+          </span>
+        )}
+      </div>
+      <div className="ide-file-tree-virtual" ref={containerRef} onScroll={onScroll}>
+        <div className="ide-file-tree-spacer" style={{ height: totalH }}>
+          {visible.map((row, i) => (
+            <TreeRow
+              key={row.node.path}
+              row={row}
+              onFileClick={onFileClick}
+              activeFile={activeFile}
+              expandedDirs={expandedDirs}
+              loadingDirs={loadingDirs}
+              style={{ top: (startIdx + i) * ROW_HEIGHT }}
+            />
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
 
-function TreeNodeItem({
-  node,
+function TreeRow({
+  row,
   onFileClick,
   activeFile,
   expandedDirs,
   loadingDirs,
+  style,
 }: {
-  node: TreeNode;
+  row: FlatRow;
   onFileClick: (node: TreeNode) => void;
   activeFile: string | null;
   expandedDirs: Set<string>;
   loadingDirs: Set<string>;
+  style: React.CSSProperties;
 }) {
+  const { depth, node, childCount } = row;
   const isExpanded = expandedDirs.has(node.path);
   const isLoading = loadingDirs.has(node.path);
   const isFile = !node.isDir;
 
-  const handleDragStart = (e: React.DragEvent<HTMLButtonElement>) => {
-    // Sidebar drag source: mirror the dropPaths.ts convention (same formats
-    // FileBrowser/terminal drops expect). Directories are NOT draggable —
-    // only openable files.
-    e.stopPropagation(); // don't let the click also fire
+  // Indent guide lines — one subtle vertical rule per ancestor level.
+  const indentBg = useMemo(() => {
+    if (depth === 0) return undefined;
+    const stops: string[] = [];
+    for (let l = 1; l <= depth; l++) {
+      const x = l * 14 + 4;
+      stops.push(
+        `linear-gradient(to right, transparent 0, transparent ${x}px, rgba(255,255,255,0.055) ${x}px, transparent ${x + 1}px)`,
+      );
+    }
+    return { backgroundImage: stops.join(', ') };
+  }, [depth]);
+
+  const handleDragStart = (e: React.DragEvent<HTMLDivElement>) => {
+    e.stopPropagation();
     e.dataTransfer.setData('text/plain', node.path);
     e.dataTransfer.setData('application/x-tto-file', node.path);
     e.dataTransfer.effectAllowed = 'copy';
     e.currentTarget.classList.add('dragging');
   };
-
-  const handleDragEnd = (e: React.DragEvent<HTMLButtonElement>) => {
+  const handleDragEnd = (e: React.DragEvent<HTMLDivElement>) => {
     e.currentTarget.classList.remove('dragging');
   };
 
   return (
-    <div className="ide-tree-item">
-      {/* Directories route through onFileClick too — it lazy-loads children then
-          expands (and collapses when re-clicked). Files just open. */}
-      <button
-        className={`ide-tree-row ${node.path === activeFile ? 'active' : ''}`}
-        onClick={() => onFileClick(node)}
-        draggable={isFile}
-        onDragStart={isFile ? handleDragStart : undefined}
-        onDragEnd={isFile ? handleDragEnd : undefined}
-      >
-        {node.isDir ? (
-          <>
-            <span className="ide-tree-toggle" title={isExpanded ? 'Collapse' : 'Expand'}>
-              {isLoading ? '⟳' : isExpanded ? '▾' : '▸'}
-            </span>
-            <span className="ide-tree-icon">📁</span>
-          </>
-        ) : (
-          <span className="ide-tree-icon" style={{ flex: '0 0 20px' }} />
-        )}
-        <span className="ide-tree-name">{node.name}</span>
-        {isLoading && <span className="ide-tree-loading">⏳</span>}
-      </button>
-      {node.isDir && isExpanded && node.children && node.children.length > 0 && (
-        <div className="ide-tree-children">
-          {node.children.map((child) => (
-            <TreeNodeItem
-              key={child.path}
-              node={child}
-              onFileClick={onFileClick}
-              activeFile={activeFile}
-              expandedDirs={expandedDirs}
-              loadingDirs={loadingDirs}
-            />
-          ))}
-        </div>
+    <div
+      className={`ide-tree-row ${node.path === activeFile ? 'active' : ''}`}
+      style={{
+        ...style,
+        ...indentBg,
+        paddingLeft: depth * 14 + 8,
+        position: 'absolute',
+        width: '100%',
+        height: ROW_HEIGHT,
+        boxSizing: 'border-box',
+      }}
+      onClick={() => onFileClick(node)}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onFileClick(node);
+        }
+      }}
+      draggable={isFile}
+      onDragStart={isFile ? handleDragStart : undefined}
+      onDragEnd={isFile ? handleDragEnd : undefined}
+    >
+      {node.isDir ? (
+        <>
+          <span
+            className={`ide-tree-toggle${isExpanded ? ' open' : ''}`}
+            title={isExpanded ? 'Collapse' : 'Expand'}
+          >
+            {isLoading ? '⟳' : '▸'}
+          </span>
+          <span className="ide-tree-icon">
+            <FolderIcon open={isExpanded} />
+          </span>
+        </>
+      ) : (
+        <span className="ide-tree-icon">
+          <FileIcon name={node.name} />
+        </span>
       )}
+      <span className="ide-tree-name">{node.name}</span>
+      {node.isDir && childCount > 0 && (
+        <span className="ide-tree-badge">{childCount}</span>
+      )}
+      {isLoading && <span className="ide-tree-loading">⏳</span>}
     </div>
   );
 }

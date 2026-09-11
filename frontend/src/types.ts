@@ -53,6 +53,10 @@ export interface TerminalEntry {
     last_update_ms: number;
     last_text: string;
     session_id?: string;
+    /** Short human-friendly session name (e.g. "jolly-mountain") from opencode. */
+    session_slug?: string;
+    /** Human session title (e.g. "Memorizing 21AI44 cheatsheet") from opencode. */
+    session_title?: string;
   };
   current_task: Task | null;
   next_task: Task | null;

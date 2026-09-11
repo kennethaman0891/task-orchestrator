@@ -1,5 +1,5 @@
 import type { TerminalEntry, UnifiedTerminal } from '../types';
-import { formatTokens, isClosed, cleanModel } from '../lib/format';
+import { formatTokens, isClosed, cleanModel, termName } from '../lib/format';
 import { StatusBadge } from './StatusBadge';
 
 /** Deterministic hue for an agent name → each agent gets its own badge color. */
@@ -30,9 +30,7 @@ export function TerminalTable({ terminals }: { terminals: Record<string, Termina
               title={closed ? 'CLOSED' : 'LIVE'}
             />
             <span className="tty-name" title={ut.session_id ? `${ut.session_id} · ${tty}` : tty}>
-              {ut.session_name || ut.session_id
-                ? `${ut.session_name}${ut.session_id ? ` (${ut.session_id})` : ''}`
-                : tty}
+              {termName(ut)}
             </span>
           </td>
           <td>

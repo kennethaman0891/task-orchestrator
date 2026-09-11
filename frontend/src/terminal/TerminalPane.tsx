@@ -9,6 +9,7 @@ import { TerminalManager } from './TerminalManager';
 import { isTauri } from './channels';
 import { extractDropPaths, gateDragOver, routeTerminalDrop } from './dropPaths';
 import { normalizeClaudeFresh } from '../lib/claude';
+import { permGuard } from '../lib/permGuard';
 
 /** Cross-platform monospace font stack. */
 const MONO_FONT =
@@ -377,10 +378,14 @@ export function TerminalPane({
 
     // Persistent watcher: re-fit when container size changes.
     // Throttled to 500ms — fast enough for layout transitions, slow enough
-    // to avoid resize storms during CSS grid reflows.
+    // to avoid resize storms during CSS grid reflows. Skips hidden/parked
+    // terminals (clientWidth=0) so parked slots don't burn CPU measuring
+    // invisible DOM.
     let lastFitW = -1;
     let lastFitH = -1;
     const fitWatcher = window.setInterval(() => {
+      // Skip parked/hidden terminals — no DOM measurement needed.
+      if (!host.isConnected || host.clientWidth === 0) return;
       const w = host.clientWidth;
       const h = host.clientHeight;
       if (w !== lastFitW || h !== lastFitH) {
@@ -882,6 +887,11 @@ export function TerminalPane({
               className="tp-menu-item"
               onClick={() => {
                 term?.focus();
+                const cb = permGuard('clipboard');
+                if (!cb.ok) {
+                  closeMenu();
+                  return;
+                }
                 navigator.clipboard.writeText(selectedText);
                 closeMenu();
               }}
@@ -892,6 +902,11 @@ export function TerminalPane({
             <button
               className="tp-menu-item"
               onClick={() => {
+                const cb = permGuard('clipboard');
+                if (!cb.ok) {
+                  closeMenu();
+                  return;
+                }
                 navigator.clipboard
                   .readText()
                   .then((t) => TerminalManager.write(sessionId, normalizeClaudeFresh(t)))

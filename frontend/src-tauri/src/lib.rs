@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
-use tauri::{Emitter, Manager, WindowEvent, WebviewWindow, webview::PageLoadPayload};
+use tauri::{Emitter, Manager, WindowEvent};
 
 /// Resolve the user's home directory across platforms.
 ///
@@ -267,6 +267,8 @@ pub fn run() {
             ipc::workspace_index_set,
             ipc::workspace_index_get,
             ipc::sidecar_status,
+            ipc::sidecar_port,
+            ipc::open_devtools,
             gateway_ipc::gateway_status,
             gateway_ipc::gateway_pair,
             gateway_ipc::gateway_pair_status,
@@ -275,6 +277,7 @@ pub fn run() {
             gateway_ipc::gateway_identity,
             ipc::pick_folder,
             ipc::get_home_dir,
+            ipc::path_exists,
             ipc::get_launch_cwd,
             ipc::ego_lite_status,
             ipc::django_extract_zip,

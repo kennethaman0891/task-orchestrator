@@ -1,7 +1,7 @@
 import { useMemo, useState, useRef, useEffect } from 'react';
 import type { Workspace } from '../workspace';
 import type { UnifiedTerminal } from '../types';
-import { isClosed, formatTokens, cleanModel } from '../lib/format';
+import { isClosed, formatTokens, cleanModel, termName } from '../lib/format';
 import { TerminalManager } from '../terminal/TerminalManager';
 
 export type ViewMode = 'focus' | 'split' | 'grid';
@@ -53,7 +53,7 @@ function deriveTaskStatus(
   const ocText = (oc?.last_text ?? '').trim();
   const ocRecent =
     oc != null && oc.last_update_ms > 0 && Date.now() - oc.last_update_ms < 3 * 60_000;
-  const ocQuestion = ocState === 'waiting' && ocRecent && ocText.endsWith('?');
+  const ocQuestion = ocState === 'waiting' && ocRecent && /\?\s*$/.test(ocText);
 
   const tui = TerminalManager.isTui(tty);
   const lastOut = TerminalManager.outputAt(tty);
@@ -67,11 +67,16 @@ function deriveTaskStatus(
   const recentLines = hasRenderer ? TerminalManager.lastLines(tty, 3).join(' ') : '';
   const bufferAsks =
     /[?]\s*$/.test(recentLines) ||
-    /\b(allow|access|permission|permit|proceed|continue|confirm|yes\/no)\b/i.test(recentLines);
+    /\b(allow|access|permission|permit|proceed|continue|confirm|yes\/no|reject|deny|approve|authori[sz]e)\b/i.test(recentLines);
   const taskInFlight = st.length > 0;
   // Quiet full-screen TUI + active context + visible question ⇒ asking.
   const askedQuietly =
     tui && quietShort && bufferAsks && (taskInFlight || ocState === 'working' || claude);
+  // Broader: CLI is paused in ANY mode (TUI or regular) with a question
+  // visible in the buffer — covers non-TUI permission prompts that
+  // `askedQuietly` misses because it requires TUI mode.
+  const pausedAsking =
+    quietShort && bufferAsks && (taskInFlight || ocState === 'working' || ocState === 'waiting' || claude);
 
   // Task reached a terminal state → OVER / STOPPED (outranks everything: a
   // completed task may have just printed its final lines).
@@ -99,20 +104,20 @@ function deriveTaskStatus(
   // App-tracked task in flight → RUNNING, or ASKING when the CLI paused on a
   // question. Never flickers to STOPPED between output bursts.
   if (taskInFlight) {
-    return askedQuietly || ocQuestion ? 'asking' : 'running';
+    return askedQuietly || pausedAsking || ocQuestion ? 'asking' : 'running';
   }
 
   // No app task. Ask opencode what it is doing right now.
   if (ocState === 'working') {
-    return askedQuietly ? 'asking' : 'running';
+    return askedQuietly || pausedAsking ? 'asking' : 'running';
   }
   if (ocState === 'waiting') {
-    // The DB is authoritative: the turn FINISHED and the CLI is at its
-    // prompt — that is ASKING (recent '?' question) or STOPPED. Ignore
-    // renderer recency here: the final response/prompt render just touched
-    // the buffer, and a TUI that redraws its status line would otherwise
-    // keep the row stuck on RUNNING forever at an idle prompt.
-    if (ocQuestion) return 'asking';
+    // The DB says the turn FINISHED and the CLI is at its prompt.
+    // That is ASKING when the buffer shows a question, or STOPPED
+    // otherwise. Use ocQuestion (DB text ends in ?) OR
+    // pausedAsking/bufferAsks (renderer shows a question in the buffer)
+    // so non-TUI permission prompts are caught too.
+    if (ocQuestion || pausedAsking || bufferAsks) return 'asking';
     return 'stopped';
   }
 
@@ -120,7 +125,7 @@ function deriveTaskStatus(
   // a permission/question prompt on screen = asking.
   if (claude) {
     if (recentOutput) return 'running';
-    if (askedQuietly) return 'asking';
+    if (askedQuietly || pausedAsking) return 'asking';
     return 'stopped';
   }
 
@@ -174,6 +179,10 @@ interface Props {
   onSelectWorkspace?: (id: string) => void;
   /** Token usage summary from the sidecar. */
   tokenUsage?: { totals: { used: number; available: number; left: number } } | null;
+  /** Quick-launch N terminals with a given command into a project path. */
+  onQuickLaunch?: (path: string, cmd: string, count: number) => void;
+  /** Default project path pre-filled in the quick-launch form. */
+  defaultProjectPath?: string;
 }
 
 /**
@@ -201,6 +210,8 @@ export function WorkspaceControlPanel({
   onAttachTerminal,
   onSelectWorkspace,
   tokenUsage,
+  onQuickLaunch,
+  defaultProjectPath,
 }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -246,12 +257,6 @@ export function WorkspaceControlPanel({
       const agent = entry?.agent || '';
       const model = entry?.model || '';
       const shortModel = model ? cleanModel(model) : '';
-      const sessionTitle =
-        renamedMap[tty || ''] ||
-        entry?.session_name ||
-        entry?.pane_title ||
-        entry?.tokens?.session_title ||
-        '';
       // Live lifecycle + task state → the right-side status badge.
       const status = deriveTaskStatus(tty, entry, closed);
 
@@ -259,7 +264,7 @@ export function WorkspaceControlPanel({
         num: i + 1,
         paneId: pane.id,
         sessionId: tty,
-        label: sessionTitle || tty || `Terminal ${i + 1}`,
+        label: renamedMap[tty || ''] || termName(entry) || tty || `Terminal ${i + 1}`,
         agent,
         model: shortModel,
         status,
@@ -460,6 +465,8 @@ export function WorkspaceControlPanel({
           attachableSessions={attachableSessions}
           onAttach={onAttachTerminal}
           onOpenNew={onNewTerminal}
+          onQuickLaunch={onQuickLaunch}
+          defaultProjectPath={defaultProjectPath}
         />
       </div>
 
@@ -648,13 +655,21 @@ function NewTerminalChooser({
   attachableSessions,
   onAttach,
   onOpenNew,
+  onQuickLaunch,
+  defaultProjectPath,
 }: {
   attachableSessions?: { id: string; label: string }[];
   onAttach?: (sessionId: string) => void;
   onOpenNew: () => void;
+  onQuickLaunch?: (path: string, cmd: string, count: number) => void;
+  defaultProjectPath?: string;
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const [showQuickLaunch, setShowQuickLaunch] = useState(false);
+  const [qlPath, setQlPath] = useState(defaultProjectPath || '');
+  const [qlCmd, setQlCmd] = useState('opencode');
+  const [qlCount, setQlCount] = useState(4);
 
   useEffect(() => {
     if (!open) return;
@@ -672,33 +687,97 @@ function NewTerminalChooser({
       </button>
       {open && (
         <div className="wcp-newterm-menu" role="menu">
-          <select
-            className="wcp-newterm-select"
-            value=""
-            onChange={(e) => {
-              if (e.target.value && onAttach) {
-                onAttach(e.target.value);
-                setOpen(false);
-              }
-            }}
-          >
-            <option value="">Open / attach terminal…</option>
-            {(attachableSessions ?? []).map((s) => (
-              <option key={s.id} value={s.id}>
-                🔗 {s.label}
-              </option>
-            ))}
-          </select>
-          <button
-            className="wcp-newterm-action"
-            role="menuitem"
-            onClick={() => {
-              onOpenNew();
-              setOpen(false);
-            }}
-          >
-            + Open new terminal
-          </button>
+          {showQuickLaunch ? (
+            /* ── Quick Launch form ── */
+            <div className="wcp-ql">
+              <div className="wcp-ql-title">⚡ Quick Launch</div>
+              <input
+                className="wcp-ql-input"
+                placeholder="/path/to/project"
+                value={qlPath}
+                onChange={(e) => setQlPath(e.target.value)}
+                autoFocus
+              />
+              <input
+                className="wcp-ql-input"
+                placeholder="Command (e.g. opencode, claude)"
+                value={qlCmd}
+                onChange={(e) => setQlCmd(e.target.value)}
+              />
+              <div className="wcp-ql-row">
+                <label className="wcp-ql-label">Terminals:</label>
+                <input
+                  className="wcp-ql-num"
+                  type="number"
+                  min={1}
+                  max={16}
+                  value={qlCount}
+                  onChange={(e) => setQlCount(parseInt(e.target.value) || 4)}
+                />
+              </div>
+              <div className="wcp-ql-actions">
+                <button
+                  className="btn primary small"
+                  onClick={() => {
+                    if (onQuickLaunch && qlPath.trim()) {
+                      onQuickLaunch(qlPath.trim(), qlCmd.trim(), qlCount);
+                      setOpen(false);
+                      setShowQuickLaunch(false);
+                    }
+                  }}
+                  disabled={!qlPath.trim()}
+                >
+                  ⚡ Launch
+                </button>
+                <button
+                  className="btn small"
+                  onClick={() => setShowQuickLaunch(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            /* ── Default menu ── */
+            <>
+              <select
+                className="wcp-newterm-select"
+                value=""
+                onChange={(e) => {
+                  if (e.target.value && onAttach) {
+                    onAttach(e.target.value);
+                    setOpen(false);
+                  }
+                }}
+              >
+                <option value="">Open / attach terminal…</option>
+                {(attachableSessions ?? []).map((s) => (
+                  <option key={s.id} value={s.id}>
+                    🔗 {s.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="wcp-newterm-action"
+                role="menuitem"
+                onClick={() => {
+                  onOpenNew();
+                  setOpen(false);
+                }}
+              >
+                + Open new terminal
+              </button>
+              {onQuickLaunch && (
+                <button
+                  className="wcp-newterm-action ql-toggle"
+                  role="menuitem"
+                  onClick={() => setShowQuickLaunch(true)}
+                >
+                  ⚡ Quick Launch…
+                </button>
+              )}
+            </>
+          )}
         </div>
       )}
     </div>

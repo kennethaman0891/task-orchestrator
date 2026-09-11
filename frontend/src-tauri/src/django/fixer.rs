@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::{AnalysisReport, FixReport, Issue, IssueSeverity};
+use super::{AnalysisReport, FixReport, Issue};
 
 /// Auto-fix all fixable issues in a project.
 pub fn fix_project(report: &AnalysisReport) -> Result<FixReport, String> {

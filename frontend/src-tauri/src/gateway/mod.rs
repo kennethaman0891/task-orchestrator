@@ -383,14 +383,46 @@ async fn handle_message(
     let _ = app;
 }
 
-/// List a directory (scoped: absolute paths only; hidden entries included).
+/// Validate and canonicalize a path, enforcing that it resides strictly within $HOME.
+fn safe_resolve_path(raw_path: &str) -> Result<std::path::PathBuf, &'static str> {
+    if raw_path.trim().is_empty() {
+        return Err("empty_path");
+    }
+    let home = crate::home_dir()
+        .canonicalize()
+        .map_err(|_| "home_dir_error")?;
+
+    let candidate = if raw_path == "~" {
+        home.clone()
+    } else if let Some(stripped) = raw_path.strip_prefix("~/") {
+        home.join(stripped)
+    } else {
+        std::path::PathBuf::from(raw_path)
+    };
+
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|_| "not_found")?;
+
+    if !canonical.starts_with(&home) {
+        return Err("access_denied");
+    }
+
+    Ok(canonical)
+}
+
+/// List a directory (scoped: within $HOME; hidden entries included).
 fn handle_file_list(path: &str) -> serde_json::Value {
-    let dir = std::path::Path::new(path);
+    let dir = match safe_resolve_path(path) {
+        Ok(p) => p,
+        Err("access_denied") => return json!({ "ok": false, "error": "access_denied" }),
+        Err(_) => return json!({ "ok": false, "error": "not_a_directory" }),
+    };
     if !dir.is_dir() {
         return json!({ "ok": false, "error": "not_a_directory" });
     }
     let mut entries: Vec<serde_json::Value> = Vec::new();
-    if let Ok(read) = std::fs::read_dir(dir) {
+    if let Ok(read) = std::fs::read_dir(&dir) {
         for entry in read.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
@@ -407,21 +439,25 @@ fn handle_file_list(path: &str) -> serde_json::Value {
         let bd = b["isDir"].as_bool().unwrap_or(false);
         bd.cmp(&ad).then(a["name"].as_str().cmp(&b["name"].as_str()))
     });
-    json!({ "ok": true, "path": path, "entries": entries })
+    json!({ "ok": true, "path": dir.to_string_lossy(), "entries": entries })
 }
 
-/// Read a file (text-safe; binary returned as base64 with a flag).
+/// Read a file (scoped: within $HOME; text-safe; binary returned as base64 with a flag).
 fn handle_file_read(path: &str) -> serde_json::Value {
-    let p = std::path::Path::new(path);
+    let p = match safe_resolve_path(path) {
+        Ok(p) => p,
+        Err("access_denied") => return json!({ "ok": false, "error": "access_denied" }),
+        Err(_) => return json!({ "ok": false, "error": "not_a_file" }),
+    };
     if !p.is_file() {
         return json!({ "ok": false, "error": "not_a_file" });
     }
-    match std::fs::read(p) {
+    match std::fs::read(&p) {
         Ok(bytes) => {
             if bytes.iter().all(|b| b.is_ascii() || *b >= 0x20 || *b == b'\n' || *b == b'\r' || *b == b'\t') {
-                json!({ "ok": true, "path": path, "text": String::from_utf8_lossy(&bytes).to_string() })
+                json!({ "ok": true, "path": p.to_string_lossy(), "text": String::from_utf8_lossy(&bytes).to_string() })
             } else {
-                json!({ "ok": true, "path": path, "base64": encode_b64(&bytes), "binary": true })
+                json!({ "ok": true, "path": p.to_string_lossy(), "base64": encode_b64(&bytes), "binary": true })
             }
         }
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
@@ -438,4 +474,32 @@ fn decode_b64(s: &str) -> Vec<u8> {
     base64::engine::general_purpose::STANDARD
         .decode(s.trim())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sandboxed_file_read_blocks_etc_passwd() {
+        let resp = handle_file_read("/etc/passwd");
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"], "access_denied");
+    }
+
+    #[test]
+    fn test_sandboxed_file_list_blocks_root() {
+        let resp = handle_file_list("/etc");
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"], "access_denied");
+    }
+
+    #[test]
+    fn test_sandboxed_file_read_blocks_path_traversal() {
+        let home = crate::home_dir();
+        let traversal = format!("{}/../../../../etc/passwd", home.display());
+        let resp = handle_file_read(&traversal);
+        assert_eq!(resp["ok"], false);
+        assert_eq!(resp["error"], "access_denied");
+    }
 }

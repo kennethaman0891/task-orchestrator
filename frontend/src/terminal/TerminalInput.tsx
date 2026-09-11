@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { TerminalManager } from './TerminalManager';
 import { isTauri } from './channels';
 import { normalizeClaudeFresh } from '../lib/claude';
+import { permGuard } from '../lib/permGuard';
 import { apiBase } from '../api/base';
 
 /** Shared drop-routing flags (set by TerminalInput, read by App's drop handler). */
@@ -98,8 +99,9 @@ export function TerminalInput({ sessionId }: { sessionId: string }) {
       return;
     }
     setVoiceError('');
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setVoiceError('Microphone capture is not available in this webview');
+    const mic = permGuard('microphone');
+    if (!mic.ok) {
+      setVoiceError(mic.reason);
       return;
     }
     navigator.mediaDevices

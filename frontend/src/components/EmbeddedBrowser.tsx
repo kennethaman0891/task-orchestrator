@@ -1,6 +1,7 @@
 import { useState, useRef } from 'react';
 import './EmbeddedBrowser.css';
 import { apiBase } from '../api/base';
+import { isPermEnabled } from '../lib/permissions';
 
 /**
  * Check whether the Tauri runtime is present. The app also runs as a plain
@@ -11,26 +12,37 @@ function isTauriRuntime(): boolean {
 }
 
 /**
- * Open `rawUrl` in a REAL native browser window (Tauri WebviewWindow).
+ * Open `rawUrl` in a REAL native browser window with TTO branding.
  * Unlike the embedded iframe (which goes through the /api/browse proxy and is
  * subject to X-Frame-Options / sandbox / third-party cookie limits), a native
  * webview loads the URL directly — so logins, downloads, file uploads and
  * JS-heavy apps all work like a normal browser.
+ *
+ * The window loads the TTO-branded browser shell (this app bundle with
+ * ?tto-shell=1&url=...) which renders a title bar with the TTO logo +
+ * centered URL and spawns a child webview that loads the real site natively.
  */
 async function openInNewWindow(rawUrl: string): Promise<boolean> {
   if (isTauriRuntime()) {
     try {
       const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
       const label = `tto-browser-${Date.now()}-${Math.round(Math.random() * 1e4)}`;
+      // Load the app bundle with shell mode params — the shell renders the
+      // branded header and spawns a child webview for the actual URL.
+      const shellUrl = `${window.location.origin}/?tto-shell=1&url=${encodeURIComponent(rawUrl)}`;
       new WebviewWindow(label, {
-        url: rawUrl,
-        title: `Browser — ${rawUrl}`,
+        url: shellUrl,
+        title: 'TTO Browser',
         width: 1280,
         height: 860,
+        titleBarStyle: 'overlay',
+        hiddenTitle: true,
+        backgroundColor: '#0b0c0b',
+        devtools: true, // Enable inspector for debugging
       });
       return true;
     } catch (err) {
-      console.error('popout failed, falling back to window.open:', err);
+      console.error('popout failed:', err);
     }
   }
   window.open(rawUrl, '_blank', 'noopener,noreferrer');
@@ -74,6 +86,7 @@ export function EmbeddedBrowser({
   onNavigate,
   onClose,
 }: EmbeddedBrowserProps) {
+  const browserAllowed = isPermEnabled('embeddedBrowser');
   const url = controlledUrl || DEFAULT_HOME;
 
   const [editing, setEditing] = useState<string | null>(null); // address-bar draft
@@ -88,7 +101,13 @@ export function EmbeddedBrowser({
   const normalize = (raw: string): string => {
     let target = raw.trim();
     if (!target) return url;
-    if (!/^[a-z][a-z0-9+.-]*:/i.test(target)) target = 'https://' + target;
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+      if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/.*)?$/i.test(target)) {
+        target = 'http://' + target;
+      } else {
+        target = 'https://' + target;
+      }
+    }
     try {
       const parsed = new URL(target);
       if (!parsed.hostname) throw new Error('no host');
@@ -126,9 +145,14 @@ export function EmbeddedBrowser({
 
   return (
     <div className="embedded-browser">
+      {!browserAllowed && (
+        <div className="browser-disabled-note">
+          🛡 The embedded browser is disabled in Settings → Permissions.
+        </div>
+      )}
       {/* ── Toolbar ── */}
       <div className="browser-toolbar">
-        <button className="browser-btn" onClick={handleReload} title="Reload" disabled={loading}>
+        <button className="browser-btn" onClick={handleReload} title="Reload" disabled={loading || !browserAllowed}>
           ↻
         </button>
 
@@ -136,7 +160,7 @@ export function EmbeddedBrowser({
           className="browser-btn"
           onClick={handlePopout}
           title="Open in a real browser window (full browsing — logins, downloads, JS apps)"
-          disabled={popoutState === 'opening'}
+          disabled={popoutState === 'opening' || !browserAllowed}
         >
           {popoutState === 'opening' ? '…' : '⧉'}
         </button>
@@ -160,6 +184,14 @@ export function EmbeddedBrowser({
             spellCheck={false}
           />
         </form>
+
+        <button
+          className="browser-btn"
+          onClick={() => window.open(`${window.location.origin}/?tto-shell=1&url=${encodeURIComponent(url)}`, '_blank', 'width=1280,height=860')}
+          title="Open in new window with DevTools (F12)"
+        >
+          🔍
+        </button>
 
         {onClose && (
           <button className="browser-btn" onClick={onClose} title="Close browser">
@@ -192,7 +224,7 @@ export function EmbeddedBrowser({
             </div>
           </div>
         )}
-        {!loadFailed && (
+        {!loadFailed && browserAllowed && (
           <iframe
             key={`${url}|${reloadNonce.current}`}
             className="browser-webview"

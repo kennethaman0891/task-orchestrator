@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import { isTauri, tauri, type GatewayIdentity } from '../terminal/channels';
 
 /**
@@ -29,6 +30,27 @@ export function DevicesView({ onToast }: { onToast: (msg: string, error?: boolea
   const [pairing, setPairing] = useState<{ code: string; expiresAt: number } | null>(null);
   const [busy, setBusy] = useState('');
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const qrRef = useRef<HTMLCanvasElement>(null);
+
+  // Render the pairing QR — payload contract from gateway/src/pairing.ts and
+  // the TTO mobile spec: ONLY { gatewayUrl, code }. The phone (Android/iOS)
+  // scans it to confirm pairing; the desktop polls, sees `used`, and claims
+  // its credential automatically — no typing, no port forwarding.
+  useEffect(() => {
+    if (!pairing || !qrRef.current) return;
+    const payload = JSON.stringify({
+      gatewayUrl: gatewayUrl.trim(),
+      code: pairing.code,
+    });
+    QRCode.toCanvas(qrRef.current, payload, {
+      width: 176,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#0b0b0b', light: '#ffffff' },
+    }).catch(() => {
+      /* QR render failure is non-fatal — the code text is still shown */
+    });
+  }, [pairing, gatewayUrl]);
 
   const refresh = useCallback(async () => {
     if (!isTauri()) return;
@@ -143,8 +165,21 @@ export function DevicesView({ onToast }: { onToast: (msg: string, error?: boolea
             </button>
           ) : (
             <div className="devices-pairing">
-              <div className="devices-pairing-code" title="Approve this code on the gateway">
-                {pairing.code}
+              <div className="devices-qr-row">
+                <canvas
+                  ref={qrRef}
+                  className="devices-qr"
+                  aria-label="Pairing QR code — scan with the TTO mobile app"
+                />
+                <div className="devices-qr-side">
+                  <div className="devices-pairing-code" title="Approve this code on the gateway">
+                    {pairing.code}
+                  </div>
+                  <div className="devices-qr-hint">
+                    Scan with the <b>TTO mobile app</b> (Android / iOS) to pair this computer
+                    with your phone — or type the code on the gateway's web page.
+                  </div>
+                </div>
               </div>
               <div className="devices-pairing-hint">
                 Approve this code on your phone / the gateway web page within the expiry window.

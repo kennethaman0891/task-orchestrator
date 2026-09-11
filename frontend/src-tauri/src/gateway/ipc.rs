@@ -11,15 +11,13 @@
 //! Pairing never sends the private key off-device. The frontend only ever
 //! sees non-secret values (connection state, pairing code, device name).
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::sync::Arc;
 
 use base64::Engine;
-use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::State;
 
-use crate::gateway::identity::DeviceIdentity;
 use crate::AppState;
 
 #[derive(Serialize)]
@@ -314,6 +312,7 @@ fn parse_url(url: &str) -> Option<ParsedUrl> {
     Some(ParsedUrl { host, port, path: path.to_string(), tls })
 }
 
+#[allow(dead_code)]
 pub(crate) fn encode_b64(data: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(data)
 }

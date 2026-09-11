@@ -123,6 +123,10 @@ export const tauri = {
   sidecarStatus(): Promise<boolean> {
     return invoke<boolean>('sidecar_status');
   },
+  /** Port the sidecar is currently serving on (8765 default, 8766 fallback). */
+  sidecarPort(): Promise<number> {
+    return invoke<number>('sidecar_port');
+  },
 
   // --- workspace wizard ---
   pickFolder(): Promise<string | null> {
@@ -132,6 +136,12 @@ export const tauri = {
   // --- launch CWD (the directory the user ran `tto` from) ---
   getLaunchCwd(): Promise<string | null> {
     return invoke<string | null>('get_launch_cwd');
+  },
+
+  // --- filesystem helpers ---
+  /** True when a path exists on disk (guards `cd` injection into terminals). */
+  pathExists(path: string): Promise<boolean> {
+    return invoke<boolean>('path_exists', { path });
   },
 
   // --- ego-lite browser automation ---

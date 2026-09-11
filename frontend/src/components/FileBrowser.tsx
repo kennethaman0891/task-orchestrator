@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { listFiles, type FileEntry, uploadProject } from '../api/client';
 import { apiBase } from '../api/base';
 import { splitPath } from '../lib/format';
+import { FolderIcon, FileIcon } from '../lib/treeIcons';
 import { usePointerFileDrag, type PointerDragItem } from '../hooks/usePointerFileDrag';
 import { CreateItemModal } from './CreateItemModal';
 
@@ -385,6 +386,7 @@ function FileTree({
   setCreateModal,
   openCreateFileModal,
   openCreateFolderModal,
+  filter,
 }: {
   path: string;
   setPath: (p: string) => void;
@@ -401,6 +403,7 @@ function FileTree({
   setCreateModal: (v: { type: 'file' | 'folder'; contextPath?: string } | null) => void;
   openCreateFileModal: () => void;
   openCreateFolderModal: () => void;
+  filter?: string;
 }) {
   const [files, setFiles] = useState<FileEntry[] | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -409,6 +412,7 @@ function FileTree({
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [dragOver, setDragOver] = useState(false);
+  const [filterQuery, setFilterQuery] = useState('');
   // Track whether a double-click is imminent so onClick doesn't open the file
   // while the user is trying to rename it.
   const pendingDblClickRef = useRef(false);
@@ -551,6 +555,13 @@ function FileTree({
   const dirs = files.filter((f) => f.is_dir);
   const fileItems = files.filter((f) => !f.is_dir);
 
+  // Root level owns the filter query; nested levels inherit the ancestor's
+  // query via the `filter` prop so expanding a dir keeps the filter applied.
+  const query = filter ?? filterQuery;
+  const q = query.trim().toLowerCase();
+  const showingDirs = q ? dirs.filter((d) => d.name.toLowerCase().includes(q)) : dirs;
+  const showingFiles = q ? fileItems.filter((f) => f.name.toLowerCase().includes(q)) : fileItems;
+
   return (
     <>
       <div
@@ -569,6 +580,25 @@ function FileTree({
             <span className="fb-tb-path" title={path}>
               {path}
             </span>
+            <div className="fb-filter">
+              <input
+                className="fb-filter-input"
+                placeholder="Filter files…"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                spellCheck={false}
+              />
+              {filterQuery && (
+                <button
+                  className="fb-filter-clear"
+                  title="Clear filter"
+                  onClick={() => setFilterQuery('')}
+                >
+                  ✕
+                </button>
+              )}
+              {q && <span className="fb-filter-count">{(showingDirs.length + showingFiles.length) === 1 ? '1 match' : `${showingDirs.length + showingFiles.length} matches`}</span>}
+            </div>
             <span className="fb-tb-actions">
               <button className="fb-tb-btn" title="New file" onClick={openCreateFileModal}>
                 📄
@@ -612,7 +642,7 @@ function FileTree({
           </div>
         )}
         {loading && <div className="sidebar-placeholder">Loading...</div>}
-        {dirs.map((d) => {
+        {showingDirs.map((d) => {
           const full = path ? `${path}/${d.name}` : d.name;
           const isOpen = !!expanded[full];
           return (
@@ -640,7 +670,10 @@ function FileTree({
               }}
               onContextMenu={(e) => handleContextMenu(e, d)}
             >
-              <span className="fb-toggle">{isOpen ? '▾' : '▸'}</span>
+              <span className={`fb-toggle${isOpen ? ' open' : ''}`}>▸</span>
+              <span className="fb-ic">
+                <FolderIcon open={isOpen} />
+              </span>
               {renaming === full ? (
                 <input
                   className="fb-rename-input"
@@ -663,17 +696,17 @@ function FileTree({
                   }}
                   title={`${full} — double-click to open folder`}
                 >
-                  📁 {d.name}
+                  {d.name}
                 </span>
               )}
             </div>
           );
         })}
-        {dirs.map((d) => {
+        {showingDirs.map((d) => {
           const full = path ? `${path}/${d.name}` : d.name;
           if (!expanded[full]) return null;
           return (
-            <div key={`sub-${full}`} style={{ paddingLeft: 12 }}>
+            <div key={`sub-${full}`} className="fb-children">
               <FileTree
                 path={full}
                 setPath={setPath}
@@ -690,11 +723,12 @@ function FileTree({
                 setCreateModal={setCreateModal}
                 openCreateFileModal={openCreateFileModal}
                 openCreateFolderModal={openCreateFolderModal}
+                filter={query}
               />
             </div>
           );
         })}
-        {fileItems.map((f) => {
+        {showingFiles.map((f) => {
           const full = path ? `${path}/${f.name}` : f.name;
           return (
             <div
@@ -733,9 +767,14 @@ function FileTree({
                   onClick={(e) => e.stopPropagation()}
                 />
               ) : (
-                <span className="fb-name" title={full}>
-                  {f.name}
-                </span>
+                <>
+                  <span className="fb-ic">
+                    <FileIcon name={f.name} />
+                  </span>
+                  <span className="fb-name" title={full}>
+                    {f.name}
+                  </span>
+                </>
               )}
               {f.size != null && (
                 <span className="fb-size">

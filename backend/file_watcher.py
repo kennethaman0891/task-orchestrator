@@ -85,14 +85,21 @@ def _is_excluded(path: Path, root: Path) -> bool:
 
 
 async def _scan_directory(root: Path, broadcast_fn: Callable[[dict], None]) -> None:
-    """Scan directory and broadcast changes."""
+    """Scan directory and broadcast changes with directory pruning."""
     current_files: Set[str] = set()
 
-    for path in root.rglob("*"):
-        if _is_excluded(path, root):
-            continue
-        if path.is_file():
-            rel = str(path.relative_to(root))
+    for dirpath, dirnames, filenames in os.walk(root):
+        # Prune excluded directories in-place so os.walk avoids descending into them
+        dirnames[:] = [d for d in dirnames if d not in EXCLUDED_DIRS]
+
+        base = Path(dirpath)
+        for fname in filenames:
+            path = base / fname
+            try:
+                rel = str(path.relative_to(root))
+            except ValueError:
+                continue
+
             mtime = _get_mtime(path)
             current_files.add(rel)
 
@@ -108,9 +115,6 @@ async def _scan_directory(root: Path, broadcast_fn: Callable[[dict], None]) -> N
                 _file_mtime_cache[rel] = mtime
             else:
                 _file_mtime_cache.pop(rel, None)
-        elif path.is_dir():
-            prefix = str(path) + "/"
-            _file_mtime_cache.update({k: v for k, v in _file_mtime_cache.items() if not k.startswith(prefix)})
 
     for rel in list(_file_mtime_cache.keys()):
         if rel not in current_files:

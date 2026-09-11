@@ -17,7 +17,6 @@ use serde::Deserialize;
 use tauri::Emitter;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::sidecar::SIDECAR_ADDR;
 use crate::terminal::manager::TerminalManager;
 
 #[derive(Deserialize, Debug)]
@@ -54,7 +53,7 @@ async fn run_once(
     app: &tauri::AppHandle,
     manager: &Arc<TerminalManager>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let url = format!("ws://{SIDECAR_ADDR}/ws/command-relay");
+    let url = format!("ws://{}/ws/command-relay", crate::sidecar::sidecar_addr());
     log::info!("[relay] connecting to {url}");
 
     let (ws, _resp) = tokio_tungstenite::connect_async(&url).await?;

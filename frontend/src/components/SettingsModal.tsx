@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiBase } from '../api/base';
+import { loadPerms, savePerms, type PermKey, type PermState } from '../lib/permissions';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -266,6 +267,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     'checking',
   );
   const [backendUp, setBackendUp] = useState<'checking' | 'ok' | 'down'>('checking');
+  const [perms, setPerms] = useState<PermState>(loadPerms);
   const searchRef = useRef<HTMLInputElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
 
@@ -332,6 +334,15 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     probePerms().catch(() => {});
   }, [probePerms]);
 
+  // Re-probe live OS/capability status every time the Permissions tab is
+  // opened, so toggles always reflect current reality (user may have granted
+  // or revoked in macOS System Settings since the modal was mounted).
+  useEffect(() => {
+    if (activeCategory === 'permissions') {
+      probePerms().catch(() => {});
+    }
+  }, [activeCategory, probePerms]);
+
   // Current workspace root (folder-access row) — read from the shared workspaces store.
   useEffect(() => {
     try {
@@ -393,12 +404,13 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       saveSetting('stt-model', settings.sttModel);
       saveSetting('telemetry-enabled', settings.telemetryEnabled);
       saveSetting('keybindings', settings.shortcuts);
+      savePerms(perms);
     } catch {}
 
     setSaveToast({ show: true, msg: 'Settings saved' });
     setTimeout(() => setSaveToast({ show: false, msg: '' }), 2200);
     onClose();
-  }, [settings, onClose]);
+  }, [settings, perms, onClose]);
 
   const update = <K extends keyof SettingsState>(key: K, value: SettingsState[K]) => {
     setSettings((prev) => ({ ...prev, [key]: value }));
@@ -853,23 +865,42 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
       <div className="setting-group">
         <div className="setting-group-title">Voice (Speech-to-Text)</div>
+        <div className="voiceflow-banner">
+          <img
+            src="/voiceflow-logo.png"
+            alt="VoiceFlow logo"
+            className="voiceflow-logo"
+            width="44"
+            height="44"
+          />
+          <div className="voiceflow-banner-info">
+            <div className="voiceflow-banner-title">
+              VoiceFlow <span className="conn-badge ok">● Active</span>
+            </div>
+            <div className="perm-detail">
+              The 🎤 button transcribes through VoiceFlow — free Groq Whisper
+              (whisper-large-v3-turbo, ~14,400 min/month). Handled by the sidecar
+              via <span className="mono">TTO_GROQ_API_KEY</span>.
+            </div>
+          </div>
+        </div>
         <div className="setting-row">
-          <label htmlFor="stt-url">Custom STT endpoint</label>
+          <label htmlFor="stt-url">Custom STT endpoint (advanced override)</label>
           <input
             id="stt-url"
             type="text"
-            placeholder="Optional — auto-detects OpenRouter from opencode creds"
+            placeholder="Optional — auto-uses VoiceFlow (Groq Whisper)"
             value={settings.sttUrl}
             onChange={(e) => update('sttUrl', e.target.value)}
             className="setting-input"
           />
         </div>
         <div className="setting-row">
-          <label htmlFor="stt-model">STT model</label>
+          <label htmlFor="stt-model">STT model (advanced override)</label>
           <input
             id="stt-model"
             type="text"
-            placeholder="e.g. openai/gpt-audio-mini"
+            placeholder="e.g. whisper-large-v3-turbo"
             value={settings.sttModel}
             onChange={(e) => update('sttModel', e.target.value)}
             className="setting-input"
@@ -877,9 +908,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         </div>
         <div className="setting-row">
           <span className="setting-hint">
-            The 🎤 button records your voice and transcribes it through the sidecar. Leave empty to
-            auto-detect a provider from your existing opencode credentials; set TTO_STT_URL /
-            TTO_STT_KEY (or these fields) to use a custom Whisper-compatible service.
+            Leave the endpoint empty to use VoiceFlow (Groq Whisper) automatically. Set a
+            custom endpoint + model to route the 🎤 button to any Whisper-compatible service
+            instead (TTO_STT_URL / TTO_STT_KEY).
           </span>
         </div>
       </div>
@@ -994,25 +1025,87 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         setMicState('denied');
       }
     };
+    /** One working Enable/Disable radio pair for an enforceable permission. */
+    const permRadioRow = (
+      key: PermKey,
+      label: string,
+      detail: string,
+      status: React.ReactNode,
+      onEnable?: () => void,
+    ) => (
+      <div className="setting-row perm-toggle-row">
+        <div className="perm-toggle-info">
+          <label htmlFor={`perm-${key}`}>{label}</label>
+          <span className="perm-detail">{detail}</span>
+        </div>
+        <div className="perm-actions">
+          {status}
+          <div
+            className="perm-radio-group"
+            role="radiogroup"
+            aria-label={`${label} — enable or disable`}
+          >
+            <label className="perm-radio" htmlFor={`perm-${key}-on`}>
+              <input
+                type="radio"
+                id={`perm-${key}-on`}
+                name={`perm-${key}`}
+                checked={perms[key]}
+                onChange={() => {
+                  setPerms((p) => ({ ...p, [key]: true }));
+                  onEnable?.();
+                }}
+              />
+              <span>Enable</span>
+            </label>
+            <label className="perm-radio" htmlFor={`perm-${key}-off`}>
+              <input
+                type="radio"
+                id={`perm-${key}-off`}
+                name={`perm-${key}`}
+                checked={!perms[key]}
+                onChange={() => setPerms((p) => ({ ...p, [key]: false }))}
+              />
+              <span>Disable</span>
+            </label>
+          </div>
+        </div>
+      </div>
+    );
+    const disabledBadge = (key: PermKey) =>
+      perms[key] ? null : <span className="conn-badge warn">● Disabled in TTO</span>;
     return (
       <>
-        <p className="setting-note">
-          Grant each permission once — TTO remembers it and never asks again. These cover the
-          voice button, file explorer, terminal execution, and the embedded browser.
-        </p>
+        <div className="perm-section-actions">
+          <p className="setting-note">
+            Grant each permission once — TTO remembers it and never asks again. Use the toggles to
+            enable or disable each capability inside TTO; changes apply after Save Settings. Toggling
+            a permission ON also re-checks its live status on this device.
+          </p>
+          <button
+            className="btn small perm-refresh"
+            onClick={() => void probePerms().catch(() => {})}
+          >
+            ↻ Refresh status
+          </button>
+        </div>
         <div className="setting-group">
           <div className="setting-group-title">System</div>
-          <div className="setting-row">
-            <label htmlFor="perm-mic">Microphone (voice commands)</label>
-            <div className="perm-actions">
+          {permRadioRow(
+            'microphone',
+            'Microphone (voice commands)',
+            'Voice dictation in terminals and the IDE',
+            <>
               {badge(micState, ['granted'], ['checking', 'prompt'])}
-              {micState !== 'granted' && (
+              {disabledBadge('microphone')}
+              {perms['microphone'] && micState !== 'granted' && (
                 <button className="btn small" id="perm-mic" onClick={requestMic}>
                   Enable mic
                 </button>
               )}
-            </div>
-          </div>
+            </>,
+            () => void probePerms().catch(() => {}),
+          )}
           <div className="setting-row">
             <label>Folder access (File Explorer)</label>
             <div className="perm-actions">
@@ -1020,27 +1113,40 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
               {badge(wsRoot ? 'granted' : 'prompt', ['granted'], ['prompt'])}
             </div>
           </div>
-          <div className="setting-row">
-            <label>Clipboard</label>
-            <div className="perm-actions">
+          {permRadioRow(
+            'clipboard',
+            'Clipboard',
+            'Copy / paste in terminals and copy buttons',
+            <>
               {badge(clipState, ['granted'], ['checking'])}
-            </div>
-          </div>
+              {disabledBadge('clipboard')}
+            </>,
+            () => void probePerms().catch(() => {}),
+          )}
         </div>
         <div className="setting-group">
           <div className="setting-group-title">Exec &amp; Network</div>
-          <div className="setting-row">
-            <label>Terminal execution (OpenCode CLI)</label>
-            <div className="perm-actions">
+          {permRadioRow(
+            'terminalExec',
+            'Terminal execution (OpenCode CLI)',
+            'Launching and restarting the CLI agent in terminals',
+            <>
               {badge(opencodeFound, ['ok'], ['checking'])}
-            </div>
-          </div>
+              {disabledBadge('terminalExec')}
+            </>,
+          )}
           <div className="setting-row">
             <label>Backend sidecar (folders, git, browser proxy)</label>
             <div className="perm-actions">
               {badge(backendUp, ['ok'], ['checking'])}
             </div>
           </div>
+          {permRadioRow(
+            'embeddedBrowser',
+            'Embedded browser',
+            'In-IDE browser panel and its pop-out window',
+            <>{disabledBadge('embeddedBrowser')}</>,
+          )}
         </div>
         <div className="setting-group">
           <div className="setting-group-title">macOS</div>

@@ -2,13 +2,12 @@ import { useEffect, useRef, useCallback, useState } from 'react';
 import {
   EditorView,
   keymap,
-  lineNumbers,
-  GutterMarker,
   highlightActiveLine,
   highlightSpecialChars,
+  gutter,
+  GutterMarker,
 } from '@codemirror/view';
-import { EditorState, RangeSet, type Range } from '@codemirror/state';
-import { ViewPlugin, type ViewUpdate } from '@codemirror/view';
+import { EditorState } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { javascript } from '@codemirror/lang-javascript';
 import { python } from '@codemirror/lang-python';
@@ -43,64 +42,43 @@ const simpleLinter = linter(() => {
 
 /**
  * Blank-line-aware gutter numbering (user requirement): a line with NO content
- * gets no number and does NOT increment the count — line 3 is what would
- * otherwise be line 4 if line 3 is empty. Blank lines show a faint dot so the
- * gutter still reads as "this line exists".
+ * gets no number and does NOT increment the count. Blank lines show a faint
+ * dot so the gutter still reads as "this line exists".
  */
-class BlankDotMarker extends GutterMarker {
+class LineNumberMarker extends GutterMarker {
+  constructor(readonly num: number | null, readonly isEmpty: boolean) {
+    super();
+  }
   toDOM() {
-    const span = document.createElement('span');
-    span.className = 'cm-blank-line-dot';
-    span.textContent = '·';
-    return span;
+    if (this.isEmpty) {
+      const dot = document.createElement('span');
+      dot.className = 'cm-line-num-empty';
+      dot.textContent = '·';
+      return dot;
+    }
+    const el = document.createElement('span');
+    el.className = 'cm-line-num';
+    el.textContent = String(this.num);
+    return el;
   }
 }
-const blankDot = new BlankDotMarker();
 
 function contentAwareLineNumbers() {
-  const base = lineNumbers({
-    formatNumber: (lineNo: number, state: EditorState) => {
-      const text = state.doc.line(lineNo).text;
-      if (text.trim().length === 0) return ''; // blank → no number
-      // Count content lines up to and including this one.
-      let n = 0;
-      for (let i = 1; i <= lineNo; i++) {
-        if (state.doc.line(i).text.trim().length > 0) n++;
-      }
-      return String(n);
-    },
-  });
-  // Mark blank lines with a faint dot in the gutter. lineNumberMarkers is a
-  // FACET of RangeSet<GutterMarker>, so feed it a ViewPlugin that publishes
-  // its marker set through a facet input (EditorView.viewPlugin is the
-  // supported bridge for dynamic marker sets).
-  const blankMarkerPlugin = ViewPlugin.fromClass(
-    class {
-      markers: RangeSet<GutterMarker>;
-      constructor(view: EditorView) {
-        this.markers = this.build(view);
-      }
-      update(update: ViewUpdate) {
-        if (update.docChanged || update.viewportChanged) {
-          this.markers = this.build(update.view);
-        }
-      }
-      build(view: EditorView) {
-        const b: Range<GutterMarker>[] = [];
-        for (const { from, to } of view.visibleRanges) {
-          for (let pos = from; pos <= to; ) {
-            const line = view.state.doc.lineAt(pos);
-            if (line.text.trim().length === 0) {
-              b.push(blankDot.range(line.from));
-            }
-            pos = line.to + 1;
-          }
-        }
-        return RangeSet.of(b, true);
-      }
-    },
-  );
-  return [base, blankMarkerPlugin];
+  let seqCounter = 0;
+  return [
+    gutter({
+      class: 'cm-line-numbers-gutter',
+      lineMarker(view, line) {
+        const lineText = view.state.doc.sliceString(line.from, line.to).trim();
+        const isEmpty = lineText.length === 0;
+        if (!isEmpty) seqCounter++;
+        return new LineNumberMarker(isEmpty ? null : seqCounter, isEmpty);
+      },
+      lineMarkerChange(update) {
+        return update.docChanged;
+      },
+    }),
+  ];
 }
 
 /**
@@ -372,7 +350,7 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
       const state = EditorState.create({
         doc,
         extensions: [
-          lineNumbers(),
+          ...contentAwareLineNumbers(),
           highlightActiveLine(),
           highlightSpecialChars(),
           history(),

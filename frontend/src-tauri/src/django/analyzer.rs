@@ -164,7 +164,7 @@ fn analyze_urls(
 
 /// Analyze views.py for view functions and classes.
 fn analyze_views(
-    content: &str,
+    _content: &str,
     lines: &[&str],
     file: &str,
     views: &mut Vec<ViewInfo>,
@@ -172,7 +172,6 @@ fn analyze_views(
 ) {
     let re_def = Regex::new(r#"^(?:async\s+)?def\s+(\w+)\s*\("#).unwrap();
     let re_class = Regex::new(r#"^class\s+(\w+)\s*\(([^)]*)\):"#).unwrap();
-    let re_import_model = Regex::new(r#"from\s+[\w.]+\.models\s+import\s+(.+)?"#).unwrap();
 
     for (i, line) in lines.iter().enumerate() {
         let line_num = i + 1;
@@ -343,7 +342,7 @@ fn analyze_models(
 }
 
 /// Analyze settings.py for required configuration.
-fn analyze_settings(content: &str, lines: &[&str], file: &str, issues: &mut Vec<Issue>) {
+fn analyze_settings(content: &str, _lines: &[&str], file: &str, issues: &mut Vec<Issue>) {
     let required = [
         ("SECRET_KEY", "Django secret key is required"),
         ("INSTALLED_APPS", "INSTALLED_APPS must be configured"),

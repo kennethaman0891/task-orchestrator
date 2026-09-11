@@ -6,15 +6,21 @@ import {
   addTask,
   clearOrchestratorRuns,
   compileTodo,
+  fetchAgentConfig,
+  fetchAgentStatus,
   fetchModels,
   fetchModelLimits,
   getOrchestratorRuns,
   runOrchestrator,
+  toggleRunAgent,
+  updateAgentConfig,
   type AvailableModel,
   type ModelLimit,
   type TodoCompileResponse,
 } from '../api/client';
-import { isClosed } from '../lib/format';
+import type { AgentConfig, AgentStatus } from '../types';
+import { isClosed, termName } from '../lib/format';
+import { permGuard } from '../lib/permGuard';
 
 interface Props {
   terminals: Record<string, TerminalEntry>;
@@ -47,6 +53,225 @@ function workspaceLiveEntries(
     }
   }
   return out;
+}
+
+/* ============================ AGENT PANEL ============================
+ * Expandable panel showing agent config (max retries, stall timeout, etc.),
+ * live agent status (loop running, active runs, total actions), and the
+ * global enable/disable toggle.  Config edits are persisted immediately.
+ * ===================================================================== */
+function AgentPanel({ onToast }: { onToast: (msg: string, error?: boolean) => void }) {
+  const [open, setOpen] = useState(false);
+  const [config, setConfig] = useState<AgentConfig | null>(null);
+  const [status, setStatus] = useState<AgentStatus | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<Partial<AgentConfig>>({});
+  const [saving, setSaving] = useState(false);
+  const pollRef = useRef(0);
+
+  // Load config + status on mount and when opened
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const [cfg, st] = await Promise.all([fetchAgentConfig(), fetchAgentStatus()]);
+        if (!cancelled) {
+          setConfig(cfg);
+          setStatus(st);
+        }
+      } catch {
+        /* silent */
+      }
+    };
+    load();
+    // Poll status every 5s while open
+    const iv = open ? window.setInterval(() => { pollRef.current++; load(); }, 5000) : undefined;
+    return () => { cancelled = true; if (iv) clearInterval(iv); };
+  }, [open]);
+
+  const toggleGlobal = async (enabled: boolean) => {
+    try {
+      const res = await updateAgentConfig({ enabled });
+      setConfig(res.config);
+      onToast(`Agent ${enabled ? 'enabled' : 'disabled'} globally`);
+    } catch {
+      onToast('Failed to toggle agent', true);
+    }
+  };
+
+  const saveConfig = async () => {
+    setSaving(true);
+    try {
+      const res = await updateAgentConfig(draft);
+      setConfig(res.config);
+      setEditing(false);
+      setDraft({});
+      onToast('Agent config updated');
+    } catch {
+      onToast('Failed to save config', true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const startEdit = () => {
+    if (!config) return;
+    setDraft({
+      auto_retry: config.auto_retry,
+      max_retries: config.max_retries,
+      stall_timeout: config.stall_timeout,
+      chain_mode: config.chain_mode,
+      synthesis: config.synthesis,
+    });
+    setEditing(true);
+  };
+
+  const st = status;
+  const loopOk = st?.loop_running ?? false;
+  const totalActions = st?.total_actions ?? 0;
+  const agentRuns = st?.agent_runs ?? 0;
+
+  return (
+    <div className="agent-panel">
+      <button className="agent-panel-toggle" onClick={() => setOpen(!open)}>
+        <span className="agent-panel-icon">🤖</span>
+        <span className="agent-panel-title">Agent</span>
+        <span className={`agent-panel-dot ${loopOk ? 'on' : 'off'}`} />
+        {totalActions > 0 && <span className="agent-panel-count">{totalActions} actions</span>}
+        <span className="agent-panel-arrow">{open ? '▾' : '▸'}</span>
+      </button>
+
+      {open && config && (
+        <div className="agent-panel-body">
+          {/* Status row */}
+          <div className="agent-status-row">
+            <span className={`agent-status-badge ${loopOk ? 'live' : 'off'}`}>
+              {loopOk ? '● loop active' : '○ loop stopped'}
+            </span>
+            {st && (
+              <>
+                <span className="agent-status-stat">{st.active_runs} run{st.active_runs !== 1 ? 's' : ''}</span>
+                <span className="agent-status-stat">{agentRuns} agent</span>
+                <span className="agent-status-stat">{totalActions} total actions</span>
+              </>
+            )}
+          </div>
+
+          {/* Global toggle */}
+          <label className="agent-panel-row">
+            <span className="agent-panel-label">Global enable</span>
+            <button
+              className={`agent-switch ${config.enabled ? 'on' : ''}`}
+              onClick={() => toggleGlobal(!config.enabled)}
+            >
+              <span className="agent-switch-knob" />
+            </button>
+          </label>
+
+          {/* Config controls (read-only or editing) */}
+          <div className="agent-config">
+            <div className="agent-config-header">
+              <span className="agent-config-title">Configuration</span>
+              {!editing ? (
+                <button className="agent-config-edit" onClick={startEdit}>✎ Edit</button>
+              ) : (
+                <span className="agent-config-editing">
+                  <button className="agent-config-save" onClick={saveConfig} disabled={saving}>
+                    {saving ? '…' : '✓ Save'}
+                  </button>
+                  <button className="agent-config-cancel" onClick={() => { setEditing(false); setDraft({}); }}>
+                    ✕
+                  </button>
+                </span>
+              )}
+            </div>
+            <div className="agent-config-grid">
+              <label className="agent-config-item">
+                <span>Auto-retry</span>
+                {editing ? (
+                  <button
+                    className={`agent-switch sm ${(draft.auto_retry ?? config.auto_retry) ? 'on' : ''}`}
+                    onClick={() => setDraft((d) => ({ ...d, auto_retry: !(d.auto_retry ?? config.auto_retry) }))}
+                  >
+                    <span className="agent-switch-knob" />
+                  </button>
+                ) : (
+                  <span className={`agent-config-val ${config.auto_retry ? 'on' : ''}`}>
+                    {config.auto_retry ? 'on' : 'off'}
+                  </span>
+                )}
+              </label>
+
+              <label className="agent-config-item">
+                <span>Max retries</span>
+                {editing ? (
+                  <input
+                    type="number"
+                    className="agent-config-input"
+                    min={0}
+                    max={10}
+                    value={draft.max_retries ?? config.max_retries}
+                    onChange={(e) => setDraft((d) => ({ ...d, max_retries: parseInt(e.target.value) || 0 }))}
+                  />
+                ) : (
+                  <span className="agent-config-val">{config.max_retries}</span>
+                )}
+              </label>
+
+              <label className="agent-config-item">
+                <span>Stall timeout</span>
+                {editing ? (
+                  <input
+                    type="number"
+                    className="agent-config-input"
+                    min={30}
+                    max={3600}
+                    step={30}
+                    value={draft.stall_timeout ?? config.stall_timeout}
+                    onChange={(e) => setDraft((d) => ({ ...d, stall_timeout: parseInt(e.target.value) || 600 }))}
+                  />
+                ) : (
+                  <span className="agent-config-val">{config.stall_timeout}s</span>
+                )}
+              </label>
+
+              <label className="agent-config-item">
+                <span>Chain mode</span>
+                {editing ? (
+                  <button
+                    className={`agent-switch sm ${(draft.chain_mode ?? config.chain_mode) ? 'on' : ''}`}
+                    onClick={() => setDraft((d) => ({ ...d, chain_mode: !(d.chain_mode ?? config.chain_mode) }))}
+                  >
+                    <span className="agent-switch-knob" />
+                  </button>
+                ) : (
+                  <span className={`agent-config-val ${config.chain_mode ? 'on' : ''}`}>
+                    {config.chain_mode ? 'on' : 'off'}
+                  </span>
+                )}
+              </label>
+
+              <label className="agent-config-item">
+                <span>Auto-summary</span>
+                {editing ? (
+                  <button
+                    className={`agent-switch sm ${(draft.synthesis ?? config.synthesis) ? 'on' : ''}`}
+                    onClick={() => setDraft((d) => ({ ...d, synthesis: !(d.synthesis ?? config.synthesis) }))}
+                  >
+                    <span className="agent-switch-knob" />
+                  </button>
+                ) : (
+                  <span className={`agent-config-val ${config.synthesis ? 'on' : ''}`}>
+                    {config.synthesis ? 'on' : 'off'}
+                  </span>
+                )}
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 /* ============================ ORCHESTRATOR ============================
@@ -157,6 +382,11 @@ function OrchestratorPanel({
   const live = useMemo(() => workspaceLiveEntries(ws, terminals), [ws, terminals]);
 
   const send = async () => {
+    const ex = permGuard('terminalExec');
+    if (!ex.ok) {
+      onToast(ex.reason, true);
+      return;
+    }
     const text = taskText.trim();
     if (!text) {
       onToast('Write a task first', true);
@@ -174,7 +404,7 @@ function OrchestratorPanel({
         const modelOverride = terminalModels[t.tty] || '';
         return {
           tty: t.tty,
-          label: u.session_id && u.session_id !== t.tty ? `${u.session_id} · ${t.tty}` : t.tty,
+          label: termName(u) || t.tty,
           model: modelOverride || t.model || '',
         };
       });
@@ -298,8 +528,7 @@ function OrchestratorPanel({
         <div className="orch-chat-chips" ref={chipWrapperRef}>
           {live.map((t) => {
             const u = t as UnifiedTerminal;
-            const label =
-              u.session_id && u.session_id !== t.tty ? `${u.session_id} · ${t.tty}` : t.tty;
+            const label = termName(u) || t.tty;
             const selectedModel = terminalModels[t.tty] || t.model || '';
             const isOpen = openModelFor === t.tty;
             const shortModel = selectedModel
@@ -344,7 +573,7 @@ function OrchestratorPanel({
 
         {hasRuns &&
           orderedRuns.map((run) => (
-            <OrchestratorChatMessage key={run.id} run={run} terminals={terminals} />
+            <OrchestratorChatMessage key={run.id} run={run} terminals={terminals} onToast={onToast} />
           ))}
       </div>
 
@@ -471,6 +700,79 @@ function OrchestratorPanel({
   );
 }
 
+/** Visual timeline of agent actions — grouped by type, with connecting dots. */
+function AgentActionTimeline({ actions }: { actions: AgentAction[] }) {
+  const [expanded, setExpanded] = useState(actions.length <= 8);
+  const shown = expanded ? actions : actions.slice(-6);
+  const hiddenCount = actions.length - shown.length;
+
+  const iconFor = (type: string): string => {
+    switch (type) {
+      case 'retry': return '🔄';
+      case 'stall_warning': return '⚠️';
+      case 'give_up': return '❌';
+      case 'toggle': return '🤖';
+      case 'completed': return '✅';
+      case 'synthesis': return '📝';
+      case 'partial_complete': return '⚡';
+      default: return '📋';
+    }
+  };
+
+  const labelFor = (type: string): string => {
+    switch (type) {
+      case 'retry': return 'Retry';
+      case 'stall_warning': return 'Stall warning';
+      case 'give_up': return 'Gave up';
+      case 'toggle': return 'Agent toggle';
+      case 'completed': return 'Completed';
+      case 'synthesis': return 'Synthesis';
+      case 'partial_complete': return 'Partial';
+      default: return 'Action';
+    }
+  };
+
+  return (
+    <div className="orch-agent-timeline">
+      <div className="orch-agent-timeline-head">
+        <span className="orch-agent-timeline-title">🤖 Agent Timeline</span>
+        <span className="orch-agent-timeline-count">{actions.length} action{actions.length !== 1 ? 's' : ''}</span>
+        {!expanded && hiddenCount > 0 && (
+          <button className="orch-agent-timeline-expand" onClick={() => setExpanded(true)}>
+            Show {hiddenCount} earlier
+          </button>
+        )}
+        {expanded && actions.length > 8 && (
+          <button className="orch-agent-timeline-expand" onClick={() => setExpanded(false)}>
+            Collapse
+          </button>
+        )}
+      </div>
+      <div className="orch-agent-timeline-track">
+        {!expanded && hiddenCount > 0 && <div className="orch-agent-timeline-fade" />}
+        {shown.map((action, i) => (
+          <div key={i} className={`orch-agent-tl-entry orch-agent-tl-${action.type}`}>
+            <div className="orch-agent-tl-dot-col">
+              <span className="orch-agent-tl-dot" />
+              {i < shown.length - 1 && <span className="orch-agent-tl-line" />}
+            </div>
+            <div className="orch-agent-tl-content">
+              <div className="orch-agent-tl-head">
+                <span className="orch-agent-tl-icon">{iconFor(action.type)}</span>
+                <span className="orch-agent-tl-label">{labelFor(action.type)}</span>
+                <span className="orch-agent-tl-time">
+                  {new Date(action.timestamp * 1000).toLocaleTimeString()}
+                </span>
+              </div>
+              <div className="orch-agent-tl-msg">{action.message}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 const SPLIT_STATUS: Record<string, { label: string; cls: string }> = {
   running: { label: '● running', cls: 'orch-st-running' },
   queued: { label: '○ queued', cls: 'orch-st-queued' },
@@ -483,10 +785,13 @@ const SPLIT_STATUS: Record<string, { label: string; cls: string }> = {
 function OrchestratorChatMessage({
   run,
   terminals,
+  onToast,
 }: {
   run: OrchestratorRun;
   terminals: Record<string, TerminalEntry>;
+  onToast: (msg: string, error?: boolean) => void;
 }) {
+  const [togglingAgent, setTogglingAgent] = useState(false);
   const age = Math.round(Date.now() / 1000 - run.created_at);
   // Long planning runs must not look frozen — after ~20s tell the user the
   // split is still being computed (LLM call in flight), not stuck.
@@ -634,40 +939,30 @@ function OrchestratorChatMessage({
             </div>
           )}
 
-          {/* ── AGENT ACTION LOG ── */}
+          {/* ── AGENT ACTION TIMELINE ── */}
           {run.agent_enabled && run.agent_actions && run.agent_actions.length > 0 && (
-            <div className="orch-agent-log">
-              <div className="orch-agent-log-title">
-                🤖 Agent Actions ({run.agent_actions.length})
-              </div>
-              <div className="orch-agent-log-entries">
-                {run.agent_actions.map((action: AgentAction, i: number) => (
-                  <div key={i} className={`orch-agent-entry orch-agent-${action.type}`}>
-                    <span className="orch-agent-time">
-                      {new Date(action.timestamp * 1000).toLocaleTimeString()}
-                    </span>
-                    <span className="orch-agent-type">
-                      {action.type === 'retry'
-                        ? '🔄'
-                        : action.type === 'stall_warning'
-                          ? '⚠️'
-                          : action.type === 'give_up'
-                            ? '❌'
-                            : action.type === 'toggle'
-                              ? '🤖'
-                              : action.type === 'completed'
-                                ? '✅'
-                                : action.type === 'synthesis'
-                                  ? '📝'
-                                  : action.type === 'partial_complete'
-                                    ? '⚠️'
-                                    : '📋'}
-                    </span>
-                    <span className="orch-agent-msg">{action.message}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <AgentActionTimeline actions={run.agent_actions} />
+          )}
+
+          {/* ── PER-RUN AGENT TOGGLE ── */}
+          {run.status !== 'done' && run.status !== 'failed' && (
+            <button
+              className="orch-run-agent-toggle"
+              disabled={togglingAgent}
+              onClick={async () => {
+                setTogglingAgent(true);
+                try {
+                  await toggleRunAgent(run.id, !run.agent_enabled);
+                  onToast(`Agent ${!run.agent_enabled ? 'enabled' : 'disabled'} for this run`);
+                } catch {
+                  onToast('Failed to toggle agent for this run', true);
+                } finally {
+                  setTogglingAgent(false);
+                }
+              }}
+            >
+              🤖 {run.agent_enabled ? 'Agent ON' : 'Agent OFF'}
+            </button>
           )}
 
           {/* ── SYNTHESIZED SUMMARY ── */}
@@ -825,6 +1120,11 @@ function EmergencyTodo({
 
   const copy = async () => {
     if (!result) return;
+    const cb = permGuard('clipboard');
+    if (!cb.ok) {
+      onToast(cb.reason, true);
+      return;
+    }
     try {
       await navigator.clipboard.writeText(result.prompt);
       onToast('Prompt copied');
@@ -861,7 +1161,15 @@ function EmergencyTodo({
         title="Emergency: fit a long to-do list into any model's context window"
       >
         <span className="te-icon">🆘</span>
-        <span className="te-title">Emergency To-do → Fitted Prompt</span>
+        <span className="te-titles">
+          <span className="te-title">Emergency To-do → Fitted Prompt</span>
+          <span className="te-sub">Compress a long to-do list into any model's context window</span>
+        </span>
+        {result && !open && (
+          <span className={`te-status ${result.stats.fits ? 'ok' : 'bad'}`}>
+            {result.stats.fits ? '✓ fits' : '✗ over'}
+          </span>
+        )}
         <span className="te-hint">{open ? '▲' : '▼'}</span>
       </button>
       {open && (
@@ -869,7 +1177,7 @@ function EmergencyTodo({
           <div className="te-grid">
             <div className="te-left">
               <label className="te-label" htmlFor="te-todo">
-                Raw to-do list
+                ✏️ Raw to-do list
               </label>
               <textarea
                 id="te-todo"
@@ -882,9 +1190,9 @@ function EmergencyTodo({
                 onChange={(e) => setTodoText(e.target.value)}
               />
               <div className="te-ctx-row">
-                <span className="te-label">Attach context:</span>
+                <span className="te-label">🧩 Attach context:</span>
                 {(Object.keys(useCtx) as (keyof typeof useCtx)[]).map((k) => (
-                  <label key={k} className="te-check">
+                  <label key={k} className={`te-check${useCtx[k] ? ' checked' : ''}`}>
                     <input
                       type="checkbox"
                       checked={useCtx[k]}
@@ -902,7 +1210,7 @@ function EmergencyTodo({
             </div>
             <div className="te-right">
               <label className="te-label" htmlFor="te-model">
-                Target model
+                🎯 Target model
               </label>
               <select
                 id="te-model"
@@ -961,12 +1269,15 @@ function EmergencyTodo({
 
           {result && (
             <div className="te-result">
-              <div className={`te-badge ${result.stats.fits ? 'te-fit' : 'te-over'}`}>
-                {result.stats.fits
-                  ? result.stats.compressed
-                    ? `⚠ compressed ${fmtNum(result.stats.original_est)} → ${fmtNum(result.stats.est_tokens)} tok — fits ${fmtNum(result.stats.context_limit)} ctx`
-                    : `✓ ${fmtNum(result.stats.est_tokens)} tok — fits ${fmtNum(result.stats.context_limit)} ctx · ${fmtNum(result.stats.output_limit)} out`
-                  : `✗ ${fmtNum(result.stats.est_tokens)} tok still over budget ${fmtNum(result.stats.budget)} — trim the list`}
+              <div className="te-result-head">
+                <span className="te-label">✨ Fitted prompt</span>
+                <span className={`te-badge ${result.stats.fits ? 'te-fit' : 'te-over'}`}>
+                  {result.stats.fits
+                    ? result.stats.compressed
+                      ? `⚠ compressed ${fmtNum(result.stats.original_est)} → ${fmtNum(result.stats.est_tokens)} tok — fits ${fmtNum(result.stats.context_limit)} ctx`
+                      : `✓ ${fmtNum(result.stats.est_tokens)} tok — fits ${fmtNum(result.stats.context_limit)} ctx · ${fmtNum(result.stats.output_limit)} out`
+                    : `✗ ${fmtNum(result.stats.est_tokens)} tok still over budget ${fmtNum(result.stats.budget)} — trim the list`}
+                </span>
               </div>
               <textarea className="te-prompt" rows={10} readOnly value={result.prompt} />
               {result.stats.steps.length > 0 && (
@@ -989,8 +1300,7 @@ function EmergencyTodo({
                   <option value="">Send to terminal…</option>
                   {liveEntries.map((t) => {
                     const u = t as UnifiedTerminal;
-                    const label =
-                      u.session_id && u.session_id !== t.tty ? `${u.session_id} · ${t.tty}` : t.tty;
+                    const label = termName(u) || t.tty;
                     return (
                       <option key={t.tty} value={t.tty}>
                         {label}
@@ -1014,6 +1324,7 @@ function EmergencyTodo({
 export function KanbanBoard({ terminals, onToast, workspaces = [], activeId }: Props) {
   return (
     <div className="kanban-wrap">
+      <AgentPanel onToast={onToast} />
       <OrchestratorPanel
         workspaces={workspaces}
         terminals={terminals}

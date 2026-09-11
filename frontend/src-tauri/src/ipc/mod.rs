@@ -246,21 +246,33 @@ pub async fn workspace_index_get(
 
 // --- Python sidecar health (Phase 4) ---
 
+/// Health check with IDENTITY verification. A plain TCP/HTTP "any server
+/// answered" signal once let an orphaned `python -m http.server` squatting
+/// :8765 pose as the sidecar — the UI showed 🟢 connected while every API
+/// call returned the impostor's 404 HTML. We now require the TTO health
+/// signature (`"status"` + `"ok"` in the /api/health response body).
 #[tauri::command]
 pub async fn sidecar_status() -> bool {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::time::{timeout, Duration};
+    let addr = crate::sidecar::sidecar_addr();
+    tokio::task::spawn_blocking(move || crate::sidecar::is_real_sidecar(&addr))
+        .await
+        .unwrap_or(false)
+}
 
-    let connect = async {
-        let mut stream = tokio::net::TcpStream::connect("127.0.0.1:8765").await?;
-        let req = b"GET /api/health HTTP/1.0\r\nHost: localhost\r\n\r\n";
-        stream.write_all(req).await?;
-        let mut buf = [0u8; 64];
-        let n = stream.read(&mut buf).await?;
-        let head = String::from_utf8_lossy(&buf[..n]);
-        Ok::<_, std::io::Error>(head.starts_with("HTTP/1."))
-    };
-    timeout(Duration::from_millis(800), connect).await.map(|r| r.unwrap_or(false)).unwrap_or(false)
+/// The port the sidecar is currently serving on (8765 normally, 8766 when the
+/// default port is unusable). The frontend builds its apiBase() from this.
+#[tauri::command]
+pub async fn sidecar_port() -> u16 {
+    crate::sidecar::SIDECAR_PORT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Open the Web Inspector for the invoking window's webview (release builds
+/// too — the `devtools` cargo feature is enabled). Used by the browser
+/// pop-out's Inspect button so users can debug remote pages.
+#[tauri::command]
+pub async fn open_devtools(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.open_devtools();
+    Ok(())
 }
 
 // --- Folder picker (workspace wizard) ---
@@ -296,6 +308,15 @@ pub async fn get_home_dir() -> Option<String> {
     let s = home.to_string_lossy().to_string();
     if s.is_empty() { return None; }
     Some(s)
+}
+
+/// True when a filesystem path exists. Used by the frontend to avoid
+/// injecting `cd <workspace path>` into terminals when the workspace
+/// directory was deleted/moved (the PTY spawn already falls back to HOME,
+/// but the injected cd would fail noisily and leave users confused).
+#[tauri::command]
+pub async fn path_exists(path: String) -> bool {
+    !path.is_empty() && std::path::Path::new(&path).exists()
 }
 
 // --- ego-lite browser automation status ---

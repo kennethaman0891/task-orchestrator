@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { Workspace } from '../workspace';
 import { modifierLabel } from '../lib/format';
+import { permGuard } from '../lib/permGuard';
 
 export interface MemoryEntry {
   id: string;
@@ -115,6 +116,11 @@ export function WorkspaceMemory({ workspaces, activeId, onToast }: Props) {
   }, [editingId, editText]);
 
   const exportMemory = useCallback(() => {
+    const cb = permGuard('clipboard');
+    if (!cb.ok) {
+      onToast(cb.reason, true);
+      return;
+    }
     const md = wsEntries
       .map((e) => {
         const check = e.done ? '[x]' : '[ ]';

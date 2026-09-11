@@ -14,12 +14,14 @@ import {
   waitForOpencodeBoot,
   type AvailableModel,
 } from '../api/client';
-import { formatTokens, isClosed } from '../lib/format';
+import { formatTokens, isClosed, termName } from '../lib/format';
 import { parseMentions, type MentionTerminal } from '../lib/tags';
+import { permGuard } from '../lib/permGuard';
 import { StatusBadge } from './StatusBadge';
 import { TaskInput, type TaskMention } from './TaskInput';
 import { WireOverlay, type WireConnection } from './WireOverlay';
 import { isTauri, tauri } from '../terminal/channels';
+import { isPermEnabled } from '../lib/permissions';
 
 interface Props {
   workspaces: Workspace[];
@@ -287,6 +289,10 @@ export function WorkspaceTaskCenter({
     }
     setApplying(tty);
     try {
+      if (!isPermEnabled('terminalExec')) {
+        onToast('Terminal execution is disabled in Settings → Permissions', true);
+        return;
+      }
       const oldPid = (entry as unknown as { opencode_pid?: number })?.opencode_pid || 0;
       if (!opencodeRunning) {
         // No agent yet — just launch opencode on the model.
@@ -436,7 +442,7 @@ export function WorkspaceTaskCenter({
     .filter(Boolean)
     .map((e) => ({
       tty: (e as UnifiedTerminal).tty,
-      name: (e as UnifiedTerminal).session_id || (e as UnifiedTerminal).tty,
+      name: termName(e as UnifiedTerminal),
     }));
 
   const taskMentions: TaskMention[] = resolved
@@ -444,7 +450,7 @@ export function WorkspaceTaskCenter({
     .filter(Boolean)
     .map((e) => {
       const u = e as UnifiedTerminal;
-      return { tty: u.tty, name: u.session_id || u.tty, label: u.session_id || u.tty };
+      return { tty: u.tty, name: termName(u), label: termName(u) };
     });
 
   /**
@@ -509,7 +515,7 @@ export function WorkspaceTaskCenter({
   const mentionLabel = (tty: string) => {
     const e = resolved.find((r) => r.res?.tty === tty)?.res?.entry;
     const u = e as UnifiedTerminal | undefined;
-    return u?.session_id || tty;
+    return u ? termName(u) : tty;
   };
 
   /** The terminal's currently selected model — pinned onto every task so the
@@ -694,39 +700,17 @@ export function WorkspaceTaskCenter({
     );
   };
 
-  /* ---------------- no workspaces ---------------- */
-  if (!ws) {
-    return (
-      <div className="tcm-empty-full">
-        <div className="tcm-empty-icon">◫</div>
-        <div className="tcm-empty-title">NO WORKSPACES</div>
-        <div className="tcm-empty-sub">
-          Create a workspace to assign tasks
-          <br />
-          and manage your AI terminals.
-        </div>
-        {onCreate && (
-          <button className="tcm-btn-primary" onClick={onCreate}>
-            + Create Workspace
-          </button>
-        )}
-      </div>
-    );
-  }
-
   const selectedRes = selected?.res ?? null;
   const selectedEntry = selectedRes?.entry ?? null;
   const selectedClosed = selectedEntry ? isClosed(selectedEntry) : false;
   const selectedLabel = selectedEntry
-    ? selectedEntry.session_id && selectedEntry.session_id !== selectedRes!.tty
-      ? `${selectedEntry.session_id} · ${selectedRes!.tty}`
-      : selectedRes!.tty
+    ? `${termName(selectedEntry)}${selectedEntry.session_id && selectedEntry.session_id !== selectedRes!.tty ? ` · ${selectedRes!.tty}` : ''}`
     : '';
 
   // Fire auto-suggest when the selected terminal's last task completes.
-  // Lives after `selectedRes` because the effect deps evaluate during render.
+  // Must run unconditionally before any early returns to satisfy the Rules of Hooks.
   useEffect(() => {
-    if (!selectedRes) return;
+    if (!ws || !selectedRes) return;
     const u = selectedRes.entry;
     if (!u) return;
     const done = lastDone(selectedRes.tty);
@@ -750,10 +734,31 @@ export function WorkspaceTaskCenter({
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    ws?.id,
     selectedRes?.tty,
     selectedRes?.entry?.history?.length,
     selectedRes?.entry?.current_task?.status,
   ]);
+
+  /* ---------------- no workspaces ---------------- */
+  if (!ws) {
+    return (
+      <div className="tcm-empty-full">
+        <div className="tcm-empty-icon">◫</div>
+        <div className="tcm-empty-title">NO WORKSPACES</div>
+        <div className="tcm-empty-sub">
+          Create a workspace to assign tasks
+          <br />
+          and manage your AI terminals.
+        </div>
+        {onCreate && (
+          <button className="tcm-btn-primary" onClick={onCreate}>
+            + Create Workspace
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="tcm">
@@ -858,9 +863,7 @@ export function WorkspaceTaskCenter({
               const closed = entry ? isClosed(entry) : false;
               const st = entry ? sideStatus(entry) : { text: 'EMPTY', kind: 'empty' };
               const label = entry
-                ? entry.session_id && entry.session_id !== res!.tty
-                  ? `${entry.session_id} · ${res!.tty}`
-                  : res!.tty
+                ? `${termName(entry)}${entry.session_id && entry.session_id !== res!.tty ? ` · ${res!.tty}` : ''}`
                 : 'empty';
               const short =
                 entry?.current_task &&
@@ -964,6 +967,11 @@ export function WorkspaceTaskCenter({
                       className="tcm-detail-name"
                       title={`${selectedRes.tty} — click to copy`}
                       onClick={() => {
+                        const cb = permGuard('clipboard');
+                        if (!cb.ok) {
+                          onToast(cb.reason, true);
+                          return;
+                        }
                         navigator.clipboard.writeText(selectedRes.tty).catch(() => {});
                         onToast(`Copied ${selectedRes.tty}`);
                       }}

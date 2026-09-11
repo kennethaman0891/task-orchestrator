@@ -128,6 +128,49 @@ function TerminalPanePortal({
   // unmounts across view switches.
   const [slotEl, setSlotEl] = useState<HTMLDivElement | null>(null);
 
+  // ── Stable callback identities ─────────────────────────────────────────
+  // App re-creates some handlers (and inline closures like onDrop) on every
+  // render. Passing them straight to TerminalPaneMemo would bust its memo for
+  // EVERY mounted pane on every focus/view change — the root cause of
+  // sluggish tab/terminal switching. These ref-backed wrappers keep the
+  // memoized pane's props stable while always invoking the latest handlers.
+  const handlersRef = useRef({
+    onToast,
+    onRestart,
+    onKill,
+    onNewTerminal,
+    onTuiChange,
+    onLinkClick,
+    onDrop,
+  });
+  handlersRef.current = { onToast, onRestart, onKill, onNewTerminal, onTuiChange, onLinkClick, onDrop };
+  const stableOnToast = useCallback(
+    (msg: string, error?: boolean) => handlersRef.current.onToast?.(msg, error),
+    [],
+  );
+  const stableOnRestart = useCallback(
+    (sid: string) => handlersRef.current.onRestart?.(sid),
+    [],
+  );
+  const stableOnKill = useCallback((sid: string) => handlersRef.current.onKill?.(sid), []);
+  const stableOnNewTerminal = useCallback(
+    () => handlersRef.current.onNewTerminal?.(),
+    [],
+  );
+  const stableOnTuiChange = useCallback(
+    (active: boolean, paneId: string) => handlersRef.current.onTuiChange?.(active, paneId),
+    [],
+  );
+  const stableOnLinkClick = useCallback(
+    (target: string, lineNumber?: number, isUrl?: boolean) =>
+      handlersRef.current.onLinkClick?.(target, lineNumber, isUrl),
+    [],
+  );
+  const stableOnDrop = useCallback(
+    (paths: string[]) => handlersRef.current.onDrop?.(sessionId, paths),
+    [],
+  );
+
   useEffect(() => {
     const node = document.createElement('div');
     node.className = 'th-slot';
@@ -160,15 +203,15 @@ function TerminalPanePortal({
     <TerminalPaneMemo
       sessionId={sessionId}
       paneId={state.paneId}
-      onToast={onToast}
-      onRestart={onRestart}
-      onKill={onKill}
-      onNewTerminal={onNewTerminal}
-      onTuiChange={onTuiChange}
-      onLinkClick={view === 'workspace' ? onLinkClick : undefined}
+      onToast={stableOnToast}
+      onRestart={stableOnRestart}
+      onKill={stableOnKill}
+      onNewTerminal={stableOnNewTerminal}
+      onTuiChange={stableOnTuiChange}
+      onLinkClick={view === 'workspace' ? stableOnLinkClick : undefined}
       visible={state.visible}
       focused={state.focused}
-      onDrop={onDrop ? (paths) => onDrop(sessionId, paths) : undefined}
+      onDrop={stableOnDrop}
     />,
     slotEl,
   );

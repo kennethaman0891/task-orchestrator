@@ -17,6 +17,7 @@ const FOCUS_CHECK_MS = 100; // focus push cadence
 export class TerminalScheduler {
   private tuiState = new Map<string, boolean>();
   private focusState = new Map<string, boolean>();
+  private visState = new Map<string, boolean>();
   private running = false;
   private timer: number | null = null;
 
@@ -72,10 +73,17 @@ export class TerminalScheduler {
     }
 
     // Push visibility to Rust so hidden panes get the background budget there.
+    // Only send when a session's visibility actually CHANGED — the old loop
+    // fired one IPC invoke per session every ~500 ms forever, adding constant
+    // bridge chatter that competed with user interactions (tab switching).
     const now = Date.now();
     if (now % FOCUS_CHECK_MS < TUI_CHECK_MS) {
       for (const handle of TerminalManager.all()) {
-        TerminalManager.setVisible(handle.sessionId, handle.visible);
+        const prev = this.visState.get(handle.sessionId);
+        if (prev !== handle.visible) {
+          this.visState.set(handle.sessionId, handle.visible);
+          TerminalManager.setVisible(handle.sessionId, handle.visible);
+        }
       }
     }
   }

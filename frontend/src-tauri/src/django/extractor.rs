@@ -16,7 +16,7 @@ pub fn extract_zip(zip_path: &str) -> Result<ProjectInfo, String> {
 
     // Create temp extraction directory
     let extract_dir = tempfile::tempdir().map_err(|e| format!("Temp dir failed: {e}"))?;
-    let extract_path = extract_dir.into_path();
+    let extract_path = extract_dir.keep();
 
     // Extract all files
     for i in 0..archive.len() {

@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { TerminalAnchor } from './TerminalHost';
 import { TerminalInput } from '../terminal/TerminalInput';
 import { TerminalManager } from '../terminal/TerminalManager';
 import { isTauri } from '../terminal/channels';
 import { extractDropPaths } from '../terminal/dropPaths';
-import { cleanModel, isClosed } from '../lib/format';
+import { cleanModel, isClosed, termName } from '../lib/format';
 import { normalizeClaudeFresh } from '../lib/claude';
+import { permGuard } from '../lib/permGuard';
 import type { UnifiedTerminal } from '../types';
 import { DropChipStrip, type DropChip } from './DroppedFileChip';
 
@@ -71,8 +72,13 @@ interface Props {
  *
  * The terminal output area uses `flex: 1; min-height: 0` to consume ALL
  * remaining vertical space.  xterm.js handles its own scrolling natively.
+ *
+ * Memoized: its props are either stable primitives (sessionId, viewMode,
+ * visible, pendingLines), stable memoized arrays (sessionIds,
+ * splitSessionIds) or stable callbacks — so focus changes re-render ONLY the
+ * active pane (via TerminalHost) instead of this whole viewport.
  */
-export function TerminalWorkspace({
+export const TerminalWorkspace = memo(function TerminalWorkspace({
   sessionId,
   sessionIds,
   splitSessionIds,
@@ -106,7 +112,7 @@ export function TerminalWorkspace({
   const model = entry?.model || (entry as any)?.applied_model || '';
   const shortModel = model ? cleanModel(model) : '';
   const cwd = entry?.cwd || '';
-  const title = entry?.session_name || sessionId || '';
+  const title = termName(entry) || sessionId || '';
   const isRunning = entry && !isClosed(entry);
   const statusText = isRunning ? 'Running' : entry ? 'Exited' : 'No terminal';
   const statusClass = isRunning ? 'running' : entry ? 'exited' : 'empty';
@@ -119,7 +125,7 @@ export function TerminalWorkspace({
       const e = sid
         ? terminals[sid] || Object.values(terminals).find((u) => u.session_id === sid)
         : undefined;
-      return e?.session_name || sid || 'Terminal';
+      return e ? termName(e) : sid || 'Terminal';
     },
     [terminals],
   );
@@ -182,6 +188,10 @@ export function TerminalWorkspace({
 
   const handleCopy = useCallback(() => {
     if (!sessionId) return;
+    if (!permGuard('clipboard').ok) {
+      setMenuOpen(false);
+      return;
+    }
     const handle = TerminalManager.get(sessionId);
     if (handle?.term) {
       const sel = handle.term.getSelection();
@@ -192,6 +202,10 @@ export function TerminalWorkspace({
 
   const handlePaste = useCallback(() => {
     if (!sessionId) return;
+    if (!permGuard('clipboard').ok) {
+      setMenuOpen(false);
+      return;
+    }
     navigator.clipboard
       .readText()
       .then((text) => {
@@ -442,4 +456,4 @@ export function TerminalWorkspace({
       )}
     </div>
   );
-}
+});

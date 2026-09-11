@@ -11,28 +11,81 @@
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
-/// Sidecar address the whole app agrees on (see ipc::sidecar_status).
-pub const SIDECAR_ADDR: &str = "127.0.0.1:8765";
+/// The port the sidecar is actually serving on. Normally 8765; when something
+/// else refuses to vacate the port, the sidecar falls back to 8766 and this
+/// is updated so every consumer (relay, IPC health, frontend via the
+/// `sidecar_port` command) follows. Reset to the default at each launch so a
+/// one-off fallback never sticks across app restarts.
+pub static SIDECAR_PORT: AtomicU16 = AtomicU16::new(8765);
 
-/// True when something already answers on the sidecar port.
-pub fn already_running() -> bool {
-    let Ok(addr) = SIDECAR_ADDR.parse() else {
+/// Current sidecar address as `host:port` (re-read each call).
+pub fn sidecar_addr() -> String {
+    format!("127.0.0.1:{}", SIDECAR_PORT.load(Ordering::Relaxed))
+}
+
+/// Check whether the process listening on `addr` is OUR FastAPI sidecar.
+///
+/// A plain TCP connect is NOT enough: any unrelated program can squat the
+/// port (we once saw an orphaned `python -m http.server 8765` own it, which
+/// made the whole UI — browser proxy, files, tasks — render that impostor's
+/// 404 pages). The real sidecar answers `GET /api/health` with a JSON body
+/// containing `"status":"ok"`; we require that before trusting the port.
+pub fn is_real_sidecar(addr: &str) -> bool {
+    let Ok(mut stream) = TcpStream::connect(addr) else {
         return false;
     };
-    TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+    use std::io::{Read, Write};
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    if stream.write_all(b"GET /api/health HTTP/1.0\r\nHost: localhost\r\n\r\n").is_err() {
+        return false;
+    }
+    // Read in a loop: uvicorn writes headers and body separately, so a single
+    // read can return only the headers and miss the JSON health signature.
+    // With HTTP/1.0 the server closes the connection after the response, so
+    // the loop terminates quickly in every case.
+    let mut body: Vec<u8> = Vec::with_capacity(256);
+    let mut buf = [0u8; 512];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                body.extend_from_slice(&buf[..n]);
+                if body.len() > 4096 || body.windows(8).any(|w| w == b"\"status\"") {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let text = String::from_utf8_lossy(&body);
+    // Signature: HTTP OK + the health JSON marks it as the TTO sidecar.
+    text.starts_with("HTTP/1.") && text.contains("\"status\"") && text.contains("ok")
+}
+
+/// True when the REAL sidecar (not an impostor) already answers on the port.
+pub fn already_running() -> bool {
+    is_real_sidecar(&format!("127.0.0.1:{}", SIDECAR_PORT.load(Ordering::Relaxed)))
 }
 
 /// Start the Python backend if it isn't running.
 /// Returns `Some(child)` when we spawned it (the caller should kill it on app
 /// exit), `None` when it was already running or spawn failed.
 pub fn spawn_if_needed() -> Option<Child> {
+    // Reset the fallback: a port override from a previous run must never
+    // leak into this launch (state lives only for this process).
+    SIDECAR_PORT.store(8765, Ordering::Relaxed);
+
     if already_running() {
         log("sidecar already running — not spawning");
         return None;
     }
-    // Kill any orphaned sidecar processes from a previous crashed run
+    // Kill any orphaned sidecar processes from a previous crashed run. This
+    // also evicts impostors: anything listening on the port that does not
+    // pass the health identity check (the spawn path below then verifies the
+    // REAL sidecar came up, falling back to 8766 if the port stays blocked).
     kill_stale_sidecars();
 
     let home = crate::home_dir();
@@ -79,37 +132,100 @@ pub fn spawn_if_needed() -> Option<Child> {
         }
     };
 
-    // Log sidecar stdout/stderr so failures are diagnosable.
+    // Log sidecar stdout/stderr so failures are diagnosable. Re-opened per
+    // spawn (default port + fallback) so no handle is moved twice.
     let log_path = home.join(".local/share/tto/sidecar.log");
     if let Some(parent) = log_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let Ok(log_file) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) else {
-        log("could not open sidecar.log");
-        return None;
-    };
-    let Ok(err_file) = log_file.try_clone() else {
-        return None;
+    let open_log = || {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
     };
 
-    match Command::new(&python)
-        .arg(&script)
-        .current_dir(&backend_dir)
-        .stdout(Stdio::from(log_file))
-        .stderr(Stdio::from(err_file))
-        .spawn()
-    {
-        Ok(child) => {
-            log(&format!("spawned sidecar: {} {} (pid {})", python.display(), script.display(), child.id()));
-            Some(child)
+    // Spawn the sidecar on `port` and wait up to 10 s for it to pass the
+    // health identity check. Returns the child only on success, so the caller
+    // stops exactly the process we verified. A child that dies during startup
+    // (e.g. the port was still squatted) or never becomes healthy is killed.
+    fn spawn_and_await(
+        python: &PathBuf,
+        script: &PathBuf,
+        backend_dir: &PathBuf,
+        port: &str,
+        log_file: std::fs::File,
+    ) -> Option<Child> {
+        let mut child = match Command::new(python)
+            .arg(script)
+            .current_dir(backend_dir)
+            .env("TTO_PORT", port)
+            .stdout(Stdio::from(
+                log_file
+                    .try_clone()
+                    .expect("clone sidecar.log handle"),
+            ))
+            .stderr(Stdio::from(log_file))
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                log(&format!("failed to spawn sidecar on :{port}: {e}"));
+                return None;
+            }
+        };
+        for _ in 0..40 {
+            if child.try_wait().map(|s| s.is_some()).unwrap_or(false) {
+                log(&format!("sidecar process exited during startup on :{port}"));
+                return None;
+            }
+            if is_real_sidecar(&format!("127.0.0.1:{port}")) {
+                return Some(child);
+            }
+            std::thread::sleep(Duration::from_millis(250));
         }
-        Err(e) => {
-            log(&format!("failed to spawn sidecar {}: {e}", python.display()));
+        // Never became healthy — kill it so we never leak a half-started
+        // process holding resources.
+        let _ = child.kill();
+        let _ = child.wait();
+        None
+    }
+
+    match open_log() {
+        Ok(lf) => match spawn_and_await(&python, &script, &backend_dir, "8765", lf) {
+            Some(c) => {
+                log("sidecar health-verified on 127.0.0.1:8765");
+                Some(c)
+            }
+            None => {
+                log("sidecar not healthy on 8765 — retrying on port 8766");
+                match open_log() {
+                    Ok(lf2) => match spawn_and_await(&python, &script, &backend_dir, "8766", lf2) {
+                        Some(c) => {
+                            SIDECAR_PORT.store(8766, Ordering::Relaxed);
+                            log("sidecar health-verified on fallback 127.0.0.1:8766");
+                            Some(c)
+                        }
+                        None => {
+                            log("sidecar failed on fallback port too");
+                            None
+                        }
+                    },
+                    Err(_) => {
+                        log("could not open sidecar.log");
+                        None
+                    }
+                }
+            }
+        },
+        Err(_) => {
+            log("could not open sidecar.log");
             None
         }
     }
 }
 
+/// True when something answers on 8765 but it is NOT our sidecar.
 /// Best-effort graceful stop (SIGTERM / taskkill) for a sidecar we spawned.
 pub fn stop(child: &mut Child) {
     #[cfg(not(target_os = "windows"))]
@@ -165,9 +281,10 @@ fn kill_stale_sidecars() {
         return;
     }
 
-    // Unix path (macOS / Linux).
+    // Unix path (macOS / Linux). Cover both the default and fallback ports
+    // (multiple -i flags are OR'd together).
     let Ok(output) = Command::new("lsof")
-        .args(["-ti", ":8765", "-sTCP:LISTEN"])
+        .args(["-t", "-i", ":8765", "-i", ":8766", "-sTCP:LISTEN"])
         .output()
     else {
         return;

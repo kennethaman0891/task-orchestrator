@@ -200,7 +200,11 @@ export function Sidebar({
                     title="Rename workspace"
                     onClick={(e) => {
                       e.stopPropagation();
-                      editing ? commitRename(ws.id) : startRename(ws);
+                      if (editing) {
+                        commitRename(ws.id);
+                      } else {
+                        startRename(ws);
+                      }
                     }}
                   >
                     ✎
@@ -222,7 +226,9 @@ export function Sidebar({
                     className="sidebar-ws-path-row"
                     onClick={(e) => {
                       e.stopPropagation();
-                      editingPathId !== ws.id && startEditPath(ws);
+                      if (editingPathId !== ws.id) {
+                        startEditPath(ws);
+                      }
                     }}
                     title={ws.projectPath || 'Click to set project folder'}
                   >

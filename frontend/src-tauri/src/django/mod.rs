@@ -124,6 +124,7 @@ pub struct FixReport {
 }
 
 /// Summary of all projects processed.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BatchResult {
     pub projects: Vec<AnalysisReport>,

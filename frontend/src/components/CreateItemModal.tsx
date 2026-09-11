@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { open } from '@tauri-apps/plugin-dialog';
+import { FolderIcon, FileIcon } from '../lib/treeIcons';
 
 export type CreateItemType = 'file' | 'folder';
 
@@ -12,10 +13,19 @@ interface CreateItemModalProps {
   onConfirm: (name: string, targetPath?: string) => void;
 }
 
-/**
- * CreateItemModal — a clean, accessible modal for creating new files/folders.
- * Replaces the basic window.prompt() with a proper dialog that matches the app's design.
- */
+/** Extract base name from path for smart defaults. */
+function pathBase(path: string): string {
+  const last = path.split(/[/\\]/).filter(Boolean).pop();
+  return last || '';
+}
+
+/** Derive a smart default name from the current directory path. */
+function smartDefault(type: CreateItemType, path: string): string {
+  const base = pathBase(path);
+  if (!base) return '';
+  return type === 'file' ? `${base}.ts` : base;
+}
+
 export function CreateItemModal({
   isOpen,
   type,
@@ -30,37 +40,47 @@ export function CreateItemModal({
 
   const title = type === 'file' ? 'New File' : 'New Folder';
   const placeholder = type === 'file' ? 'e.g., component.tsx' : 'e.g., components';
-  const icon = type === 'file' ? '📄' : '📁';
 
-  // Focus input when modal opens
+  // Ext colour: accent for file, amber for folder
+  const accentColor = type === 'file' ? 'var(--accent)' : '#f5c542';
+
+  // Extract extension preview state
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')) : '';
+  const hasExt = ext.length > 0;
+
+  // Focus + smart default when modal opens
   useEffect(() => {
     if (isOpen) {
-      setName('');
-      setPickedPath(null); // fresh modal always starts at the default path
-      // Defer focus to next tick so ref is attached
+      const def = smartDefault(type, currentPath);
+      setName(def);
+      setPickedPath(null);
       window.setTimeout(() => inputRef.current?.focus(), 0);
     }
-  }, [isOpen]);
+  }, [isOpen, type, currentPath]);
 
-  // Handle Escape to close
+  // Escape → close; Ctrl/Cmd+Enter → submit
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        const trimmed = name.trim();
+        if (trimmed) {
+          onConfirm(trimmed, pickedPath ?? currentPath);
+          onClose();
+        }
+      }
     };
     if (isOpen) {
       document.addEventListener('keydown', onKey);
-      // Prevent body scroll
       document.body.style.overflow = 'hidden';
     }
     return () => {
       document.removeEventListener('keydown', onKey);
       document.body.style.overflow = '';
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, name, pickedPath, currentPath, onClose, onConfirm]);
 
-  // Optional "Browse…" — open the native macOS folder picker so the user can
-  // choose WHERE the new file/folder is created. Cancelling does nothing and
-  // keeps the current path. Only a non-empty string result is accepted.
   const handleBrowse = async () => {
     try {
       const dir = await open({
@@ -68,13 +88,11 @@ export function CreateItemModal({
         title: 'Choose destination folder',
         defaultPath: currentPath,
       });
-      if (dir === null) return; // cancelled — keep default path
+      if (dir === null) return;
       const picked = Array.isArray(dir) ? dir[0] : dir;
       if (picked && picked.trim() !== '') setPickedPath(picked);
-    } catch (err) {
-      // Dialog unavailable (e.g. running in a plain browser outside Tauri) —
-      // fall back to the default path; the existing flow stays intact.
-      console.warn('[CreateItemModal] Browse dialog unavailable:', err);
+    } catch {
+      // Non-Tauri environments: keep default path
     }
   };
 
@@ -103,19 +121,30 @@ export function CreateItemModal({
       aria-label={title}
     >
       <form className="cim-modal" onSubmit={handleSubmit}>
+        {/* Accent top bar */}
+        <div className="cim-accent-bar" style={{ background: accentColor }} />
+
         {/* Header */}
         <div className="cim-header">
           <span className="cim-icon" aria-hidden="true">
-            {icon}
+            {type === 'file' ? <FileIcon name={name || 'file'} /> : <FolderIcon open />}
           </span>
           <h2 className="cim-title">{title}</h2>
-          <button type="button" className="cim-close" onClick={onClose} aria-label="Close">
+          <button
+            type="button"
+            className="cim-close"
+            onClick={onClose}
+            aria-label="Close"
+          >
             ×
           </button>
         </div>
 
         {/* Path context */}
-        <div className="cim-path-context" title={(pickedPath ?? currentPath) || 'Workspace root'}>
+        <div
+          className="cim-path-context"
+          title={(pickedPath ?? currentPath) || 'Workspace root'}
+        >
           <span className="cim-path-label">Create in:</span>
           <span className="cim-path-value">{(pickedPath ?? currentPath) || '/'}</span>
           {pickedPath != null && (
@@ -156,7 +185,17 @@ export function CreateItemModal({
             aria-describedby="cim-hint"
           />
           <span id="cim-hint" className="cim-hint">
-            {type === 'file' ? 'Extension determines file type' : 'Will create as directory'}
+            {type === 'file' && hasExt ? (
+              <>
+                Extension <code>{ext}</code> detected · creates{' '}
+                <span style={{ color: accentColor }}>{name}</span>
+              </>
+            ) : type === 'file' ? (
+              'Add an extension (e.g. .tsx) to pick a file type'
+            ) : (
+              'Will create as directory'
+            )}
+            <span className="cim-shortcut"> ⌘↵ to create</span>
           </span>
         </div>
 
@@ -165,7 +204,12 @@ export function CreateItemModal({
           <button type="button" className="cim-btn cim-btn-cancel" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="cim-btn cim-btn-create" disabled={!name.trim()}>
+          <button
+            type="submit"
+            className="cim-btn cim-btn-create"
+            disabled={!name.trim()}
+            style={name.trim() ? { background: accentColor } : {}}
+          >
             Create {type === 'file' ? 'File' : 'Folder'}
           </button>
         </div>

@@ -7,6 +7,15 @@
   background: var(--bg);
 }
 
+/* Shown when the embeddedBrowser permission is toggled off */
+.browser-disabled-note {
+  padding: 8px 14px;
+  font-size: 11.5px;
+  color: var(--muted, #9aa096);
+  background: rgba(255, 176, 32, 0.08);
+  border-bottom: 1px solid rgba(255, 176, 32, 0.2);
+}
+
 .browser-toolbar {
   display: flex;
   align-items: center;

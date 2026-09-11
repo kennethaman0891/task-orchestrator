@@ -36,7 +36,7 @@ import { TerminalManager } from './terminal/TerminalManager';
 import { IDEView } from './components/IDEView';
 import { EmbeddedBrowser } from './components/EmbeddedBrowser';
 import { WelcomeVideo } from './components/WelcomeVideo';
-import { isClosed, cleanModel, baseName, modifierLabel } from './lib/format';
+import { isClosed, cleanModel, baseName, modifierLabel, termName } from './lib/format';
 import { normalizeClaudeFresh } from './lib/claude';
 import {
   launchCli,
@@ -72,6 +72,7 @@ import type { SessionMeta } from './terminal/types';
 import type { UnifiedTerminal, Annotation } from './types';
 import type { FileEntry } from './api/client';
 import { useTerminalState } from './hooks/useTerminalState';
+import { isPermEnabled } from './lib/permissions';
 
 // ── Drop dedupe ──────────────────────────────────────────────────────────
 // EVERY drop path funnels into handleDrop below: the pane native capture
@@ -91,6 +92,10 @@ const DROP_DEDUPE_WINDOW_MS = 300;
 
 /** Runs the workspace-restore pass exactly once per app launch (StrictMode-safe). */
 let restoreDone = false;
+
+/** Stable empty chips array — avoids a new `[]` identity per render that
+ *  would defeat TerminalWorkspace's memo. */
+const EMPTY_CHIPS: DropChip[] = [];
 
 /**
  * Dedicated, independent IDE terminal session — NOT tied to any workspace
@@ -212,10 +217,21 @@ export default function App() {
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
 
   // ── New: focused terminal + view mode ──────────────────────────────────
-  const [focusedTerminal, setFocusedTerminal] = useState<string | null>(null);
+  const [focusedTerminal, setFocusedTerminalRaw] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>('focus');
   // Pending lines indicator for auto-scroll
   const [pendingLines, setPendingLines] = useState(0);
+  // Suppress the `terminal-updated` event immediately after a user-initiated
+  // terminal switch. setFocusedTerminal triggers setVisible/setFocus IPC which
+  // emits terminal-updated, but the session list hasn't changed — suppressing
+  // avoids a full re-render cascade (tauri.list → setNativeSessions → re-render
+  // → all TerminalPanes re-render). The flag auto-clears after 120ms.
+  const suppressRefreshRef = useRef(false);
+  const setFocusedTerminal = useCallback((id: string | null) => {
+    suppressRefreshRef.current = true;
+    setTimeout(() => { suppressRefreshRef.current = false; }, 120);
+    setFocusedTerminalRaw(id);
+  }, []);
 
   // ── Dedicated IDE terminal (independent of workspace panes) ───────────
   // Bumped to force re-renders when the module-level ideTerminalSessionId
@@ -315,14 +331,36 @@ export default function App() {
     if (!isTauri()) return;
     Scheduler.start();
     let unlisten: (() => void) | null = null;
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    let prevSnapshot = '';
     const refresh = () => {
-      tauri
-        .list()
-        .then((sessions) => {
-          setNativeSessions(sessions);
-          setSessionsLoaded(true);
-        })
-        .catch(() => {});
+      // Skip: we just switched terminals — the events are from setVisible/setFocus
+      // which don't change the session list. Saves a full re-render cascade.
+      if (suppressRefreshRef.current) return;
+      // Debounce: batch rapid-fire terminal-updated events (focus+visibility
+      // changes emit 2+ events per switch) into a single IPC round-trip.
+      if (refreshTimer) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        tauri
+          .list()
+          .then((sessions) => {
+            // Shallow-compare: skip the setNativeSessions + full re-render
+            // storm when sessions haven't actually changed (common after
+            // focus/visibility toggles that only touch atomic booleans).
+            const snap = JSON.stringify(sessions);
+            if (snap !== prevSnapshot) {
+              prevSnapshot = snap;
+              setNativeSessions(sessions);
+            }
+            // Only set loaded once — never re-trigger the startup effect.
+            setSessionsLoaded((loaded) => {
+              if (!loaded) return true;
+              return loaded;
+            });
+          })
+          .catch(() => {});
+      }, 30);
     };
     refresh();
     listenEvent('terminal-updated', refresh).then((unsub) => {
@@ -331,6 +369,7 @@ export default function App() {
     return () => {
       Scheduler.stop();
       unlisten?.();
+      if (refreshTimer) clearTimeout(refreshTimer);
     };
   }, []);
 
@@ -415,21 +454,41 @@ export default function App() {
     if (!isTauri() || !sessionsLoaded) return;
     if (restoreDone) return;
     restoreDone = true;
+    // Only ids from THIS process launch are "live". Since Rust salts session
+    // ids per process, a persisted pane.tty from an older run can never match
+    // a live id, so every stale pane is recreated below — and a pane that
+    // already holds a live id (e.g. after a dev hot-reload remount) is left
+    // untouched instead of being duplicated.
     const liveIds = new Set(nativeSessions.map((s) => s.id));
-    for (const ws of workspaces) {
-      for (const pane of ws.panes) {
-        if (!pane.tty || liveIds.has(pane.tty)) continue;
-        const key = `${ws.id}:${pane.id}`;
-        if (restoringRef.current.has(key)) continue;
-        restoringRef.current.add(key);
-        assignPane(ws.id, pane.id, null);
-        tauri
-          .create(ws.projectPath || undefined, ws.id, INITIAL_TERMINAL_COLS, INITIAL_TERMINAL_ROWS)
-          .then((meta) => assignPane(ws.id, pane.id, meta.id))
-          .catch(() => {})
-          .finally(() => restoringRef.current.delete(key));
+    (async () => {
+      // Sequential restore: one create at a time so each pane deterministically
+      // gets its own session and a single slow/failed spawn (each create runs
+      // a `ps` subprocess for the tty lookup) can't stall or interleave the
+      // rest. A failed pane stays empty (tty null) — retryable via New Terminal.
+      for (const ws of workspaces) {
+        for (const pane of ws.panes) {
+          if (!pane.tty || liveIds.has(pane.tty)) continue;
+          const key = `${ws.id}:${pane.id}`;
+          if (restoringRef.current.has(key)) continue;
+          restoringRef.current.add(key);
+          assignPane(ws.id, pane.id, null);
+          try {
+            const meta = await tauri.create(
+              ws.projectPath || undefined,
+              ws.id,
+              INITIAL_TERMINAL_COLS,
+              INITIAL_TERMINAL_ROWS,
+            );
+            assignPane(ws.id, pane.id, meta.id);
+          } catch (e) {
+            console.warn(`[tto] restore failed for pane ${pane.id}:`, e);
+            /* pane stays empty — the user can retry with New Terminal */
+          } finally {
+            restoringRef.current.delete(key);
+          }
+        }
       }
-    }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nativeSessions, sessionsLoaded]);
 
@@ -562,18 +621,46 @@ export default function App() {
   // Only live terminals appear in lists/dropdowns
   const list = Object.keys(unifiedTerminals).filter((tty) => !isClosed(unifiedTerminals[tty]));
 
+  // ── Latest-state refs (stable handler identities) ─────────────────────
+  // The callbacks below (kill/restart/tui/drop/scroll) are passed down to
+  // every terminal pane and view. If their identities change on every render,
+  // TerminalPane's memo is busted for ALL mounted panes and the entire xterm
+  // tree re-renders on every focus/view change — the root cause of sluggish
+  // tab/terminal switching with several sessions. These refs let each callback
+  // read the CURRENT state while keeping a stable useCallback identity.
+  const workspacesRef = useRef(workspaces);
+  workspacesRef.current = workspaces;
+  const focusedTerminalRef = useRef(focusedTerminal);
+  focusedTerminalRef.current = focusedTerminal;
+  const selectedPaneRef = useRef(selectedPane);
+  selectedPaneRef.current = selectedPane;
+  const expandedPaneRef = useRef(expandedPane);
+  expandedPaneRef.current = expandedPane;
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  const nativeSessionsRef = useRef(nativeSessions);
+  nativeSessionsRef.current = nativeSessions;
+  const unifiedTerminalsRef = useRef(unifiedTerminals);
+  unifiedTerminalsRef.current = unifiedTerminals;
+
   // Auto-focus the first terminal when sessions load and none is selected.
   // Prevents the blank-screen / empty-state-on-startup issue.
   useEffect(() => {
     if (focusedTerminal || !sessionsLoaded) return;
     if (isTauri()) {
       if (nativeSessions.length === 0) return;
-      setFocusedTerminal(nativeSessions[0].id);
+      // Prefer a session belonging to the ACTIVE workspace (its first pane) so
+      // the workspace view opens on the user's own terminals instead of an
+      // arbitrary session from another workspace (Rust's session map order is
+      // random, so nativeSessions[0] could be any workspace's terminal).
+      const activePaneTty = activeWs?.panes.find((p) => p.tty)?.tty ?? null;
+      setFocusedTerminal(activePaneTty || nativeSessions[0].id);
     } else {
       // Web fallback: auto-select first live sidecar terminal
       if (list.length > 0) setFocusedTerminal(list[0]);
     }
-  }, [nativeSessions, sessionsLoaded, focusedTerminal, list]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nativeSessions, sessionsLoaded, focusedTerminal, list, activeWs]);
 
   // Every workspace pane's session id (pane.tty), across ALL workspaces, deduped.
   // Passed to TerminalWorkspace so it can keep one xterm mounted per session and
@@ -692,10 +779,13 @@ export default function App() {
 
   const tcmAttachSessions = isTauri()
     ? nativeSessions.map((s) => ({ id: s.id, label: `${s.id}${s.title ? ` · ${s.title}` : ''}` }))
-    : list.map((tty) => ({
-        id: tty,
-        label: `${tty}${unifiedTerminals[tty].agent ? ` · ${unifiedTerminals[tty].agent}` : ''}`,
-      }));
+    : list.map((tty) => {
+        const u = unifiedTerminals[tty];
+        return {
+          id: tty,
+          label: `${termName(u)}${u.agent && !u.agent.includes('closed') ? ` · ${u.agent}` : ''}`,
+        };
+      });
 
   // ── Remote task delivery watcher ─────────────────────────────────────
   const deliveredTasksRef = useRef<Set<string>>(new Set());
@@ -747,6 +837,10 @@ export default function App() {
       !failedModelsRef.current.has(`${sid}:${model}`) &&
       !sessionJustCreated
     ) {
+      if (!isPermEnabled('terminalExec')) {
+        showToast('Terminal execution is disabled in Settings → Permissions', true);
+        return;
+      }
       const e = entry as unknown as { opencode_running?: boolean; opencode_pid?: number };
       const opencodeRunning = !!e?.opencode_running;
       const oldPid = e?.opencode_pid || 0;
@@ -808,6 +902,10 @@ export default function App() {
     setWorkspaces((w) => [...w, ws]);
     setActiveId(ws.id);
 
+    // Respect the Settings → Permissions toggle: when Terminal execution is
+    // disabled, still create the terminals but do not auto-launch the CLI.
+    const execOk = isPermEnabled('terminalExec');
+
     if (isTauri()) {
       const created: string[] = [];
       for (const pane of ws.panes) {
@@ -831,7 +929,7 @@ export default function App() {
         // count because each terminal_create is serialized on the Rust main thread
         // (includes a `ps` subprocess per session).
         await new Promise((r) => setTimeout(r, Math.min(1500, 500 + created.length * 120)));
-        if (config.command) {
+        if (config.command && execOk) {
           // ── Pre-resize PTY to match the expected card dimensions ──────
           // CLIs (opencode, kilo…) read TIOCGWINSZ at launch and draw their
           // layout at that size. If the PTY is still at the generous initial
@@ -937,7 +1035,7 @@ export default function App() {
           await new Promise((r) => setTimeout(r, 150));
         }
       }
-      if (config.command) {
+      if (config.command && execOk) {
         // Stagger CLI launches — same contention as the Tauri path.
         await new Promise((r) => setTimeout(r, 300));
         let wi = 0;
@@ -1025,6 +1123,29 @@ export default function App() {
     }
   }, [workspaces, assignPane]);
 
+  /** Send `cd <projectPath>` into a session, but only when the directory still
+   *  exists. The PTY spawn already falls back to HOME for missing paths; the
+   *  injected cd would otherwise print a confusing error into every terminal of
+   *  a deleted/moved workspace (e.g. /tmp workspaces after a reboot), and CLIs
+   *  like opencode refuse to start from a dead cwd. */
+  const cdIntoProject = useCallback(
+    async (sessionId: string, projectPath: string | undefined) => {
+      if (!projectPath) return;
+      try {
+        const ok = await tauri.pathExists(projectPath);
+        if (!ok) {
+          showToast('Workspace path missing — terminal opened in home directory', true);
+          return;
+        }
+      } catch {
+        /* IPC hiccup — fall through and attempt the cd anyway */
+      }
+      await new Promise((r) => setTimeout(r, 400));
+      tauri.sendCommand(sessionId, `cd ${JSON.stringify(projectPath)}`).catch(() => {});
+    },
+    [showToast],
+  );
+
   const openInPane = async (wsId: string, paneId: string) => {
     try {
       const ws = workspaces.find((w) => w.id === wsId);
@@ -1035,10 +1156,7 @@ export default function App() {
         INITIAL_TERMINAL_ROWS,
       );
       assignPane(wsId, paneId, meta.id);
-      if (ws?.projectPath) {
-        await new Promise((r) => setTimeout(r, 400));
-        tauri.sendCommand(meta.id, `cd ${JSON.stringify(ws.projectPath)}`).catch(() => {});
-      }
+      void cdIntoProject(meta.id, ws?.projectPath);
       setFocusedTerminal(meta.id);
       if (view === 'grid') setSelectedPane(paneId);
       else setView('workspace');
@@ -1126,6 +1244,11 @@ export default function App() {
           tauri.indexSet(activeWs.id, created).catch(() => {});
           await new Promise((r) => setTimeout(r, Math.min(1500, 500 + created.length * 120)));
           if (cmd) {
+            if (!isPermEnabled('terminalExec')) {
+              showToast('Terminal execution is disabled in Settings → Permissions', true);
+              setQuickLaunchPane(null);
+              return;
+            }
             let i = 0;
             for (const sid of created) {
               try {
@@ -1158,6 +1281,66 @@ export default function App() {
     [activeWs, quickLaunchPath, quickLaunchCmd, quickLaunchCount, assignPane, showToast],
   );
 
+  // WCP Quick Launch — takes explicit path/cmd/count (form state lives in WCP).
+  const handleWcpQuickLaunch = useCallback(
+    async (path: string, cmd: string, count: number) => {
+      if (!activeWs) {
+        showToast('No active workspace', true);
+        return;
+      }
+      count = Math.max(1, Math.min(16, count));
+      const emptyPanes = activeWs.panes.filter((p) => !p.tty);
+      if (emptyPanes.length === 0) {
+        showToast('All panes are occupied — close some terminals first', true);
+        return;
+      }
+      if (count > emptyPanes.length) {
+        showToast(
+          `Only ${emptyPanes.length} empty pane(s) — cannot launch ${count}`,
+          true,
+        );
+        return;
+      }
+      const targetPanes = emptyPanes.slice(0, count);
+      showToast(`Creating ${count} terminal${count > 1 ? 's' : ''}…`);
+      let createdCount = 0;
+      if (isTauri()) {
+        const created: string[] = [];
+        for (const tp of targetPanes) {
+          try {
+            const meta = await tauri.create(
+              path || undefined,
+              activeWs.id,
+              INITIAL_TERMINAL_COLS,
+              INITIAL_TERMINAL_ROWS,
+            );
+            assignPane(activeWs.id, tp.id, meta.id);
+            created.push(meta.id);
+            createdCount++;
+          } catch { /* skip failed */ }
+        }
+        if (createdCount > 0) setFocusedTerminal(created[0]);
+        // Run cmd in each new terminal after a brief settle.
+        if (cmd) {
+          for (const sid of created) {
+            setTimeout(() => {
+              void tauri.write(sid, new TextEncoder().encode(cmd + '\n'));
+            }, 800);
+          }
+        }
+      }
+      const wsName = activeWs.name || 'workspace';
+      showToast(
+        createdCount > 0
+          ? `Workspace "${wsName}" — ${createdCount} terminal${createdCount > 1 ? 's' : ''} ready` +
+              (cmd ? ` · ${cmd}` : '')
+          : 'Failed to create terminals',
+        createdCount === 0,
+      );
+    },
+    [activeWs, assignPane, setFocusedTerminal, showToast],
+  );
+
   const handleNewTerminal = useCallback(async () => {
     if (view === 'wizard') {
       setView('workspace');
@@ -1181,13 +1364,15 @@ export default function App() {
           if (view === 'grid') setSelectedPane(emptyPane.id);
           else setView('workspace');
         } else {
+          // No empty pane — never leak the freshly created session (it would
+          // keep running invisibly with no pane to bind to).
+          tauri.close(meta.id).catch(() => {});
           showToast('All panes full — close one first or increase template size');
         }
-        if (activeWs.projectPath && emptyPane) {
-          await new Promise((r) => setTimeout(r, 400));
-          tauri.sendCommand(meta.id, `cd ${JSON.stringify(activeWs.projectPath)}`).catch(() => {});
+        if (emptyPane) {
+          void cdIntoProject(meta.id, activeWs.projectPath);
+          showToast('Terminal ready');
         }
-        if (emptyPane) showToast('Terminal ready');
       } catch {
         showToast('Failed to create terminal', true);
       }
@@ -1195,7 +1380,7 @@ export default function App() {
       showToast('Open a workspace first', true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, activeWs, assignPane, showToast]);
+  }, [view, activeWs, assignPane, showToast, cdIntoProject]);
 
   const handlePaneRestart = useCallback(
     async (id: string) => {
@@ -1214,9 +1399,15 @@ export default function App() {
           panes: w.panes.map((p) => (p.tty === id ? { ...p, tty: null } : p)),
         })),
       );
+      // Read the latest state from refs so this callback keeps a STABLE
+      // identity (see the latest-state refs block above).
+      const focusedNow = focusedTerminalRef.current;
+      const workspacesNow = workspacesRef.current;
+      const selectedNow = selectedPaneRef.current;
+      const expandedNow = expandedPaneRef.current;
       // If the killed terminal was focused, focus another
-      if (focusedTerminal === id) {
-        const ws = workspaces.find((w) => w.panes.some((p) => p.tty === id));
+      if (focusedNow === id) {
+        const ws = workspacesNow.find((w) => w.panes.some((p) => p.tty === id));
         if (ws) {
           const next = ws.panes.find((p) => p.tty && p.tty !== id);
           setFocusedTerminal(next?.tty || null);
@@ -1225,14 +1416,14 @@ export default function App() {
         }
       }
       // Clear selection/expansion if the killed terminal was the active pane
-      const killedPane = workspaces.flatMap((w) => w.panes).find((p) => p.tty === id);
+      const killedPane = workspacesNow.flatMap((w) => w.panes).find((p) => p.tty === id);
       if (killedPane) {
-        if (selectedPane === killedPane.id) setSelectedPane(null);
-        if (expandedPane === killedPane.id) setExpandedPane(null);
+        if (selectedNow === killedPane.id) setSelectedPane(null);
+        if (expandedNow === killedPane.id) setExpandedPane(null);
       }
       showToast('Terminal killed');
     },
-    [showToast, focusedTerminal, workspaces, selectedPane, expandedPane],
+    [showToast],
   );
 
   const handleSendToTerminal = useCallback(
@@ -1288,26 +1479,33 @@ export default function App() {
       //   5. every known unifiedTerminals entry.
       // We then type into the first one whose session actually accepts the
       // write — so a dead/mismatched pane can no longer silently eat the drop.
+      // NOTE: reads the latest state via refs so this callback keeps a STABLE
+      // identity (see the latest-state refs block) — it flows into every
+      // terminal pane and the workspace/sidebar views.
+      const focusedNow = focusedTerminalRef.current;
+      const workspacesNow = workspacesRef.current;
+      const nativeNow = nativeSessionsRef.current;
+      const unifiedNow = unifiedTerminalsRef.current;
       const candidates: string[] = [];
       const push = (id: string | null | undefined) => {
         if (id && !candidates.includes(id)) candidates.push(id);
       };
       push(sessionId);
-      push(focusedTerminal);
-      for (const ws of workspaces) {
+      push(focusedNow);
+      for (const ws of workspacesNow) {
         for (const p of ws.panes || []) push(p.tty);
       }
-      for (const s of nativeSessions) push(s.id);
-      for (const tty of Object.keys(unifiedTerminals)) push(tty);
+      for (const s of nativeNow) push(s.id);
+      for (const tty of Object.keys(unifiedNow)) push(tty);
       // Keep only sessions that look alive.
       const live = candidates.filter((c) => {
-        const entry = unifiedTerminals[c];
+        const entry = unifiedNow[c];
         if (entry && entry.rust_status)
           return entry.rust_status !== 'exited' && entry.rust_status !== 'killed';
         if (entry) return true; // frontend-managed terminal without a rust_status yet
-        return !!nativeSessions.find((s) => s.id === c && s.status === 'running');
+        return !!nativeNow.find((s) => s.id === c && s.status === 'running');
       });
-      const paneCount = workspaces.reduce((n, w) => n + w.panes.length, 0);
+      const paneCount = workspacesNow.reduce((n, w) => n + w.panes.length, 0);
       if (live.length === 0) {
         showToast(
           `No terminal to receive the drop (live: ${nativeSessions.length}, panes: ${paneCount})`,
@@ -1322,7 +1520,7 @@ export default function App() {
         return;
       }
       for (const cand of live) {
-        const entry = unifiedTerminals[cand];
+        const entry = unifiedNow[cand];
         const realId = entry?.session_id || cand;
         try {
           await tauri.dropFiles(realId, paths);
@@ -1332,8 +1530,8 @@ export default function App() {
           const name = baseName(firstPath);
           const kind = kinds?.[0] ?? 'file';
           const entry =
-            unifiedTerminals[realId] ||
-            Object.values(unifiedTerminals).find((u) => u.session_id === realId);
+            unifiedNow[realId] ||
+            Object.values(unifiedNow).find((u) => u.session_id === realId);
           const terminalLabel = entry?.agent || entry?.session_name || realId;
           const chipId = Date.now();
           console.info(
@@ -1370,11 +1568,25 @@ export default function App() {
       }
       showToast(`Failed to drop file into terminal — no live session accepted the write`, true);
     },
-    [unifiedTerminals, workspaces, activeId, focusedTerminal, nativeSessions, showToast],
+    [showToast],
   );
 
   // ── Image preview state (shown when image files are dropped on terminal) ──
   const [imagePreview, setImagePreview] = useState<string | null>(null);
+  // Zoom + pan for the image preview overlay.
+  const [imgZoom, setImgZoom] = useState(1);
+  const [imgPan, setImgPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const imgDragStart = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+
+  // Close image preview on Escape.
+  useEffect(() => {
+    if (!imagePreview) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { setImagePreview(null); setImgZoom(1); setImgPan({ x: 0, y: 0 }); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [imagePreview]);
 
   // ── Window-level drop fallback + Tauri native drag-drop ────────────────
   // When dragging from the sidebar, the drop event may not reach the terminal
@@ -1543,19 +1755,16 @@ export default function App() {
       ideTerminalCreating = false;
       setIdeTerminalReady((v) => !v); // trigger re-render so TerminalHost mounts it
 
-      // cd into the project path once the shell prompt is ready
-      const projectPath = activeWs?.projectPath;
-      if (projectPath) {
-        setTimeout(() => {
-          tauri.sendCommand(meta.id, `cd ${JSON.stringify(projectPath)}`).catch(() => {});
-        }, 400);
-      }
+      // cd into the project path once the shell prompt is ready (guarded —
+      // a deleted workspace path must not print cd errors into the IDE
+      // terminal; the PTY spawn already fell back to HOME in that case).
+      void cdIntoProject(meta.id, activeWs?.projectPath);
       return meta.id;
     } catch {
       ideTerminalCreating = false;
       return null;
     }
-  }, [activeWs, nativeSessions, isTauri, tauri]);
+  }, [activeWs, nativeSessions, isTauri, tauri, cdIntoProject]);
 
   /**
    * Auto-create the dedicated, independent IDE terminal the moment the IDE
@@ -1702,11 +1911,13 @@ export default function App() {
 
   const handleTuiChange = useCallback(
     (active: boolean, paneId: string) => {
-      const ws = workspaces.find((w) => w.panes.some((p) => p.id === paneId));
+      // Reads latest state via refs to keep a STABLE identity (see the
+      // latest-state refs block) — this callback flows into every pane.
+      const ws = workspacesRef.current.find((w) => w.panes.some((p) => p.id === paneId));
       if (!ws) return;
       const wsId = ws.id;
       const enabled = ws?.autoExpandTui !== false;
-      const isActive = wsId === activeId;
+      const isActive = wsId === activeIdRef.current;
       if (active) {
         autoExpandRef.current.add(paneId);
         if (enabled && isActive) setExpandedPane((cur) => (cur === null ? paneId : cur));
@@ -1718,7 +1929,7 @@ export default function App() {
         });
       }
     },
-    [workspaces, activeId],
+    [],
   );
 
   const toggleManualExpand = (paneId: string) => {
@@ -2077,11 +2288,27 @@ export default function App() {
   }, [focusedTerminal, isAutoScroll, markNewOutput, getPendingLines]);
 
   const handleScrollToBottom = useCallback(() => {
-    if (focusedTerminal) {
-      markAtBottom(focusedTerminal);
+    const id = focusedTerminalRef.current;
+    if (id) {
+      markAtBottom(id);
       setPendingLines(0);
     }
-  }, [focusedTerminal, markAtBottom]);
+  }, [markAtBottom]);
+
+  /** Stable per-terminal chip handlers (see the latest-state refs block). */
+  const dismissChip = useCallback((id: number) => {
+    const key = focusedTerminalRef.current || '';
+    setDropChips((prev) => {
+      const cur = prev[key];
+      if (!cur) return prev;
+      return { ...prev, [key]: cur.filter((c) => c.id !== id) };
+    });
+  }, []);
+
+  const clearChips = useCallback(() => {
+    const key = focusedTerminalRef.current || '';
+    setDropChips((prev) => ({ ...prev, [key]: [] }));
+  }, []);
 
   const toggleAutoExpand = (id: string, enabled: boolean) => {
     setWorkspaces((prev) => prev.map((w) => (w.id === id ? { ...w, autoExpandTui: enabled } : w)));
@@ -2290,6 +2517,7 @@ export default function App() {
               onEnsureTerminal={ensureIdeTerminal}
               terminalSessionId={ideTerminalSessionId || focusedTerminal || activeWsSessionIds[0]}
               closeFile={closeFile}
+              onSetProjectPath={setProjectPath}
               gotoNonce={gotoNonce}
               // Embedded browser — App-owned so it survives tab switches.
               browserOpen={browserOpen}
@@ -2333,17 +2561,9 @@ export default function App() {
                     onScrollToBottom={handleScrollToBottom}
                     onDrop={handleDrop}
                     onToast={showToast}
-                    chips={dropChips[focusedTerminal || ''] || []}
-                    onDismissChip={(id) =>
-                      setDropChips((prev) => {
-                        const cur = prev[focusedTerminal || ''];
-                        if (!cur) return prev;
-                        return { ...prev, [focusedTerminal || '']: cur.filter((c) => c.id !== id) };
-                      })
-                    }
-                    onClearChips={() =>
-                      setDropChips((prev) => ({ ...prev, [focusedTerminal || '']: [] }))
-                    }
+                    chips={dropChips[focusedTerminal || ''] ?? EMPTY_CHIPS}
+                    onDismissChip={dismissChip}
+                    onClearChips={clearChips}
                   />
                 </div>
               }
@@ -2380,7 +2600,7 @@ export default function App() {
                         .filter((u) => !isClosed(u))
                         .map((u) => ({
                           id: (u as UnifiedTerminal).session_id || u.tty,
-                          label: u.session_name || u.agent || u.tty,
+                          label: termName(u),
                         }))}
                       onAttachTerminal={(sid) => {
                         setFocusedTerminal(sid);
@@ -2400,6 +2620,8 @@ export default function App() {
                         });
                       }}
                       tokenUsage={tokenUsage}
+                      onQuickLaunch={handleWcpQuickLaunch}
+                      defaultProjectPath={activeWs?.projectPath || ''}
                     />
                   </div>
                   {/* ── Editor: fills remaining space, scrollable ── */}
@@ -2905,13 +3127,18 @@ export default function App() {
             background: 'rgba(0,0,0,0.8)',
             backdropFilter: 'blur(8px)',
           }}
-          onClick={() => setImagePreview(null)}
+          onClick={() => { setImagePreview(null); setImgZoom(1); setImgPan({ x: 0, y: 0 }); }}
+          onWheel={(e) => {
+            if (!(e.ctrlKey || e.metaKey)) return;
+            e.preventDefault();
+            setImgZoom((z) => Math.min(6, Math.max(0.25, z + (e.deltaY < 0 ? 0.15 : -0.15))));
+          }}
         >
           <div
             style={{
               position: 'relative',
-              maxWidth: '80vw',
-              maxHeight: '80vh',
+              maxWidth: '85vw',
+              maxHeight: '85vh',
               background: '#1a1d1a',
               borderRadius: 12,
               border: '1px solid #333',
@@ -2925,25 +3152,30 @@ export default function App() {
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                padding: '8px 14px',
+                padding: '6px 14px',
                 borderBottom: '1px solid #333',
                 fontSize: 12,
                 color: '#aaa',
               }}
             >
-              <span>🖼 {imagePreview.split('/').pop()}</span>
-              <button
-                onClick={() => setImagePreview(null)}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#aaa',
-                  cursor: 'pointer',
-                  fontSize: 16,
-                }}
-              >
-                ✕
-              </button>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '45%' }}>
+                {imagePreview.split('/').pop()}
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <button onClick={() => setImgZoom((z) => Math.max(0.25, z - 0.25))} title="Zoom out (Ctrl+scroll)" style={{ background: 'none', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 14, padding: '2px 6px', borderRadius: 4 }}>−</button>
+                <button onClick={() => { setImgZoom(1); setImgPan({ x: 0, y: 0 }); }} title="Reset zoom (100%)" style={{ background: 'rgba(255,255,255,0.08)', border: 'none', color: '#ccc', cursor: 'pointer', fontSize: 11, padding: '2px 8px', borderRadius: 4, fontFamily: 'ui-monospace, monospace', minWidth: 48, textAlign: 'center' }}>
+                  {Math.round(imgZoom * 100)}%
+                </button>
+                <button onClick={() => setImgZoom((z) => Math.min(6, z + 0.25))} title="Zoom in (Ctrl+scroll)" style={{ background: 'none', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 14, padding: '2px 6px', borderRadius: 4 }}>+</button>
+                <div style={{ width: 1, height: 16, background: '#333', margin: '0 4px' }} />
+                <button
+                  onClick={() => { setImagePreview(null); setImgZoom(1); setImgPan({ x: 0, y: 0 }); }}
+                  title="Close (Esc)"
+                  style={{ background: 'none', border: 'none', color: '#aaa', cursor: 'pointer', fontSize: 16, padding: '2px 6px', borderRadius: 4 }}
+                >
+                  ✕
+                </button>
+              </div>
             </div>
             <img
               src={
@@ -2952,11 +3184,39 @@ export default function App() {
                   : `${apiBase()}/api/file/blob?path=${encodeURIComponent(imagePreview)}`
               }
               alt="Preview"
+              draggable={false}
+              onDoubleClick={() => {
+                if (imgZoom === 1) { setImgZoom(2); setImgPan({ x: 0, y: 0 }); }
+                else { setImgZoom(1); setImgPan({ x: 0, y: 0 }); }
+              }}
+              onMouseDown={(e) => {
+                if (imgZoom <= 1) return;
+                e.preventDefault();
+                imgDragStart.current = { x: e.clientX, y: e.clientY, px: imgPan.x, py: imgPan.y };
+                const onMove = (ev: MouseEvent) => {
+                  if (!imgDragStart.current) return;
+                  setImgPan({
+                    x: imgDragStart.current.px + (ev.clientX - imgDragStart.current.x),
+                    y: imgDragStart.current.py + (ev.clientY - imgDragStart.current.y),
+                  });
+                };
+                const onUp = () => {
+                  imgDragStart.current = null;
+                  window.removeEventListener('mousemove', onMove);
+                  window.removeEventListener('mouseup', onUp);
+                };
+                window.addEventListener('mousemove', onMove);
+                window.addEventListener('mouseup', onUp);
+              }}
               style={{
-                maxWidth: '75vw',
-                maxHeight: '70vh',
+                maxWidth: imgZoom > 1 ? 'none' : '75vw',
+                maxHeight: imgZoom > 1 ? 'none' : '70vh',
                 display: 'block',
                 objectFit: 'contain',
+                transform: `scale(${imgZoom}) translate(${imgPan.x / imgZoom}px, ${imgPan.y / imgZoom}px)`,
+                transition: imgDragStart.current ? 'none' : 'transform 0.15s ease',
+                cursor: imgZoom > 1 ? 'grab' : 'zoom-in',
+                userSelect: 'none',
               }}
               onError={(e) => {
                 (e.currentTarget as HTMLImageElement).style.display = 'none';

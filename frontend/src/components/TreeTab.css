@@ -1,0 +1,435 @@
+/* ── TREE tab — a botanical drawn tree (SVG) ───────────────────────────── */
+
+/* Full main-area host (right of the activity bar, above the terminal panel) */
+.ide-tree-full {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  background: var(--bg, #0d0f0d);
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Scaled-up chrome for the big canvas */
+.ide-tree-full .tree-tab-ws-select {
+  font-size: 13px;
+  padding: 8px 12px;
+}
+.ide-tree-full .tree-tab-btn {
+  font-size: 12px;
+  padding: 8px 12px;
+  flex: none;
+  min-width: 140px;
+}
+.ide-tree-full .tree-tab-filter {
+  font-size: 12.5px;
+  padding: 8px 12px;
+}
+.ide-tree-full .tree-canvas-scroll {
+  border-radius: 12px;
+}
+.ide-tree-full .tree-panel {
+  max-height: 34%;
+  padding: 10px 12px;
+}
+.ide-tree-full .tree-panel-name {
+  font-size: 13.5px;
+}
+.ide-tree-full .tree-send-target {
+  padding: 8px 11px;
+}
+
+.tree-tab {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: 8px;
+  flex: 1;
+}
+
+/* Workspace selector */
+.tree-tab-ws {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.tree-tab-ws-label {
+  font-size: 14px;
+}
+.tree-tab-ws-select {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-elev, #161816);
+  color: var(--text, #e8eae6);
+  border: 1px solid var(--border, #2a2d2a);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* Toolbar */
+.tree-tab-toolbar {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+.tree-tab-btn {
+  flex: 1;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #2a2d2a);
+  background: var(--bg-elev, #1b1d1b);
+  color: var(--text, #d7dcd4);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s;
+}
+.tree-tab-btn:hover:not(:disabled) {
+  background: var(--bg-hover, #232623);
+  border-color: var(--border-strong, #3a3e3a);
+}
+.tree-tab-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.tree-tab-btn.primary {
+  background: color-mix(in srgb, var(--accent, #f27863) 22%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #f27863) 45%, transparent);
+  color: var(--text, #eef1ea);
+}
+
+/* Filter box */
+.tree-tab-filter {
+  flex: none;
+  background: var(--bg-elev, #121412);
+  border: 1px solid var(--border, #2a2d2a);
+  border-radius: 8px;
+  color: var(--text, #e8eae6);
+  padding: 6px 10px;
+  font-size: 12px;
+}
+.tree-tab-filter:focus {
+  outline: 1px solid var(--accent, #f27863);
+}
+
+/* ── The drawn tree canvas ─────────────────────────────────────────────── */
+
+.tree-canvas-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border, #222522);
+  border-radius: 10px;
+  cursor: grab;
+  background:
+    radial-gradient(900px 400px at 50% 60%, rgba(111, 191, 115, 0.035), transparent 55%),
+    radial-gradient(600px 300px at 50% 100%, rgba(90, 120, 80, 0.025), transparent 50%),
+    var(--bg, #0d0f0d);
+}
+.tree-canvas-scroll:active {
+  cursor: grabbing;
+}
+.tree-svg {
+  display: block;
+  margin: 0 auto;
+}
+
+/* Ground — organic curve with gradient stroke */
+.tree-ground {
+  stroke: url(#tree-ground-fade);
+  stroke-width: 2;
+  fill: none;
+}
+.tree-ground-shadow {
+  fill: rgba(0, 0, 0, 0.35);
+}
+
+/* Organic limbs — thick main branches, tapering to fine twigs */
+.tree-limb {
+  stroke: #5a4a39;
+  fill: none;
+  transition: stroke 0.15s;
+  opacity: 0.95;
+}
+.tree-limb.depth-1 {
+  stroke-width: 6;
+  stroke: #4d3d2e;
+}
+.tree-limb.depth-2 {
+  stroke-width: 3.8;
+  stroke: #5a4a39;
+}
+.tree-limb.depth-3 {
+  stroke-width: 2.2;
+  stroke: #685848;
+}
+.tree-limb.depth-4 {
+  stroke-width: 1.3;
+  stroke: #7a6a58;
+}
+
+/* Trunk — organic bark fill with subtle grain stroke */
+.tree-trunk-shape {
+  fill: #6b5842;
+  stroke: #7d6950;
+  stroke-width: 1.6;
+  filter: drop-shadow(1px 2px 3px rgba(0,0,0,0.25));
+}
+.tnode:hover .tree-trunk-shape {
+  fill: #7a6550;
+}
+
+/* Branch/stem knots — slightly larger, organic feel */
+.tree-knot {
+  fill: #8a6f52;
+  stroke: #a08464;
+  stroke-width: 0.9;
+  filter: drop-shadow(0 1px 2px rgba(0,0,0,0.2));
+}
+.tnode:hover .tree-knot {
+  filter: brightness(1.3) drop-shadow(0 1px 3px rgba(0,0,0,0.3));
+}
+
+/* Leaves — organic shapes filling the dome canopy */
+.tree-leaf-shape {
+  stroke: rgba(0, 0, 0, 0.25);
+  stroke-width: 0.5;
+  filter: drop-shadow(0 1px 2px rgba(0,0,0,0.15));
+  transition: filter 0.15s;
+}
+.tnode:hover .tree-leaf-shape {
+  filter: brightness(1.25) drop-shadow(0 2px 4px rgba(0,0,0,0.3));
+}
+
+/* Labels — with paint-order stroke for readability over overlapping elements */
+.tree-nlabel {
+  font-size: 11px;
+  fill: #d0d5cc;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  pointer-events: none;
+  paint-order: stroke fill;
+  stroke: var(--bg, #0d0f0d);
+  stroke-width: 3.5px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-opacity: 0.85;
+}
+.role-trunk .tree-nlabel {
+  fill: #eef1ea;
+  font-weight: 700;
+  font-size: 12.5px;
+  stroke-width: 4px;
+}
+.tree-nlabel.plaque {
+  fill: #d8cfc0;
+  font-style: italic;
+}
+.role-branch .tree-nlabel {
+  fill: #e2d8c6;
+  font-weight: 650;
+  stroke-width: 3.5px;
+}
+.role-stem .tree-nlabel {
+  fill: #c9d0c2;
+  stroke-width: 3px;
+}
+.role-leaf .tree-nlabel {
+  fill: #b0b8a8;
+  stroke-width: 2.8px;
+}
+
+/* Interaction */
+.tnode {
+  cursor: pointer;
+}
+.tnode:hover .tree-nlabel {
+  fill: #f4f6f1;
+}
+.tnode:hover .tree-nlabel:not(.plaque) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Selection ring */
+.tree-sel-ring {
+  fill: none;
+  stroke: var(--accent, #f27863);
+  stroke-width: 1.6;
+  stroke-dasharray: 3 2;
+}
+
+.tree-svg-loading {
+  font-size: 11px;
+  fill: #9aa096;
+}
+
+/* Empty states */
+.tree-tab-empty {
+  padding: 26px 12px;
+  text-align: center;
+  color: var(--muted, #9aa096);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.tree-tab-empty-icon {
+  font-size: 26px;
+  margin-bottom: 6px;
+}
+.tree-tab-empty-sub {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+/* ── Node panel (comment + send) ───────────────────────────────────────── */
+
+.tree-panel {
+  flex: none;
+  border: 1px solid var(--border, #2a2d2a);
+  border-radius: 10px;
+  background: var(--bg-elev, #141614);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 45%;
+  overflow: auto;
+}
+.tree-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.tree-panel-role {
+  flex: none;
+  font-size: 9.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  padding: 2px 7px;
+  border-radius: 7px;
+}
+.tree-panel-role.role-trunk,
+.tree-panel-role.role-branch {
+  color: #d8c6a8;
+  background: rgba(201, 168, 111, 0.14);
+}
+.tree-panel-role.role-stem {
+  color: #b5c9a0;
+  background: rgba(143, 174, 124, 0.14);
+}
+.tree-panel-role.role-leaf {
+  color: #9fd6a2;
+  background: rgba(111, 191, 115, 0.14);
+}
+.tree-panel-name {
+  font-weight: 700;
+  font-size: 12.5px;
+  color: var(--text, #eef1ea);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-panel-tabs {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+}
+.tree-panel-tab {
+  border: 1px solid var(--border, #2a2d2a);
+  background: none;
+  border-radius: 7px;
+  color: var(--muted, #9aa096);
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.tree-panel-tab:hover {
+  color: var(--text, #eef1ea);
+  background: rgba(255, 255, 255, 0.05);
+}
+.tree-panel-tab.on {
+  color: var(--text, #eef1ea);
+  border-color: color-mix(in srgb, var(--accent, #f27863) 50%, transparent);
+  background: color-mix(in srgb, var(--accent, #f27863) 12%, transparent);
+}
+.tree-panel-path {
+  font: 500 10.5px var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  color: var(--muted, #9aa096);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tree-panel-hint {
+  font-size: 11px;
+  color: var(--muted, #9aa096);
+}
+
+/* Comment editor */
+.tree-comment-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 54px;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--border, #2a2d2a);
+  border-radius: 8px;
+  color: var(--text, #e8eae6);
+  font-size: 11.5px;
+  line-height: 1.5;
+  padding: 6px 8px;
+}
+.tree-comment-input:focus {
+  outline: 1px solid var(--accent, #f27863);
+}
+.tree-comment-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Send-to-terminal targets */
+.tree-send-empty {
+  font-size: 11px;
+  color: var(--muted, #9aa096);
+}
+.tree-send-target {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  background: none;
+  border: 1px solid var(--border, #2a2d2a);
+  border-radius: 8px;
+  color: var(--text, #d7dcd4);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+}
+.tree-send-target:hover {
+  background: color-mix(in srgb, var(--accent, #f27863) 12%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #f27863) 40%, transparent);
+}
+.tree-send-pane {
+  font-weight: 700;
+}
+.tree-send-agent {
+  color: var(--muted, #9aa096);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-send-go {
+  margin-left: auto;
+  color: var(--accent, #f27863);
+}

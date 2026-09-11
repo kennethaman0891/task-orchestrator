@@ -24,6 +24,8 @@ frontend/node_modules/
 backend/frontend
 dist/
 build/
+gateway/dist/
+gateway/dist-test/
 
 # --- Rust / Tauri ---
 frontend/src-tauri/target/
@@ -39,6 +41,12 @@ graphify-out/
 *~
 *.db
 *.sqlite3
+
+# --- Runtime state (may hold session data/tokens — never commit) ---
+backend/data/
+frontend/data/
+*state.json
+*auth.json
 
 # --- macOS data dir ---
 .local/

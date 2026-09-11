@@ -21,6 +21,17 @@ pub struct TerminalManager {
     pub app: AppHandle,
     pub sessions: Mutex<HashMap<String, Arc<TerminalSession>>>,
     counter: AtomicU64,
+    /// Per-process launch salt. Session ids are `t-{n}-{salt}` (e.g.
+    /// `t-3-8m2xq1kz`) so they are COMPACT yet UNIQUE across app launches and
+    /// concurrent instances — persisted pane ids from an older run can never
+    /// alias a live session from a newer one (the old `terminal-1..N` scheme
+    /// restarted its counter on every launch, so restore skipped panes whose
+    /// stale id collided with a fresh session, panes silently bound to
+    /// dead/wrong sessions, killing one terminal killed another, and two app
+    /// instances fought over one id space). The salt is the launch wall-clock
+    /// in base36 (8 chars, ~89-year wrap), ms resolution → each launch gets a
+    /// fresh salt.
+    salt: String,
 }
 
 /// Heuristic agent detection from the launched command (spec §26).
@@ -48,12 +59,13 @@ impl TerminalManager {
             app,
             sessions: Mutex::new(HashMap::new()),
             counter: AtomicU64::new(1),
+            salt: launch_salt(),
         }
     }
 
     fn next_id(&self) -> String {
         let n = self.counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        format!("terminal-{n}")
+        format!("t-{n}-{}", self.salt)
     }
 
     /// Create a native terminal session (spec §7: creates ONLY the new session).
@@ -542,4 +554,33 @@ fn now() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+/// Per-process unique salt: boot timestamp compacted to 8 base36 digits.
+/// Unique across app launches and concurrent instances (ms-resolution wall
+/// clock, ~89-year wrap), so a persisted pane id can never alias a live
+/// session from a different run — while keeping ids short (`t-{n}-{hash}`).
+fn launch_salt() -> String {
+    let boot = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    base36(boot as u64)
+}
+
+/// Compact base36 encoding (digits `0-9a-z`): ~33% shorter than hex for the
+/// same value (11 hex chars → 8 base36 chars), and unambiguous for display,
+/// keys, and our `t-{n}-{salt}` ids.
+fn base36(mut v: u64) -> String {
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    if v == 0 {
+        return "0".to_string();
+    }
+    let mut out = Vec::with_capacity(13);
+    while v > 0 {
+        out.push(DIGITS[(v % 36) as usize]);
+        v /= 36;
+    }
+    out.reverse();
+    String::from_utf8(out).expect("base36 digits are ASCII")
 }

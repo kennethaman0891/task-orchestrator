@@ -27,7 +27,7 @@ fn hostname() -> Option<String> {
     {
         let out = std::process::Command::new("hostname").arg("-s").output().ok()?;
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        return if s.is_empty() { None } else { Some(s) };
+        if s.is_empty() { None } else { Some(s) }
     }
     #[cfg(target_os = "windows")]
     {
@@ -37,15 +37,14 @@ fn hostname() -> Option<String> {
             .output()
             .ok()?;
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        return if s.is_empty() { None } else { Some(s) };
+        if s.is_empty() { None } else { Some(s) }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let out = std::process::Command::new("hostname").output().ok()?;
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        return if s.is_empty() { None } else { Some(s) };
+        if s.is_empty() { None } else { Some(s) }
     }
-    None
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -157,6 +156,7 @@ fn set_private_perms(_path: &PathBuf) {
 }
 
 /// DER public key as base64 (what the gateway stores).
+#[allow(dead_code)]
 pub fn public_key_b64(ident: &DeviceIdentity) -> String {
     ident.public_key_der.clone()
 }

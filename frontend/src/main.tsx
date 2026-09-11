@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { BrowserShell } from './components/BrowserShell';
 import './styles.css';
 // Dedicated OpenCode CLI stylesheet — scoped to [data-agent="opencode"] only;
 // imported SEPARATELY from styles.css (per requirement: never touch styles.css
@@ -8,38 +9,36 @@ import './styles.css';
 import './opencode.css';
 
 // ---- Diagnostic: capture errors so we can see why the page is blank ----
+// NOTE: diagnostic posts go to the sidecar's default port; they are
+// best-effort and never block rendering when the sidecar is on the fallback
+// port or not yet up.
 try {
+  const diagPost = (payload: Record<string, unknown>) => {
+    fetch('http://127.0.0.1:8765/api/diag-log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  };
   const origError = console.error;
   (console as any).error = (...args: any[]) => {
     try {
-      fetch('http://127.0.0.1:8765/api/diag-log', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ source: 'console.error', args: args.map(String) }),
-      }).catch(() => {});
+      diagPost({ source: 'console.error', args: args.map(String) });
     } catch {}
     origError.apply(console, args);
   };
   window.addEventListener('error', (e) => {
     try {
-      fetch('http://127.0.0.1:8765/api/diag-log', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          source: 'window.error',
-          message: e.message,
-          stack: e.error?.stack || '',
-        }),
-      }).catch(() => {});
+      diagPost({
+        source: 'window.error',
+        message: e.message,
+        stack: e.error?.stack || '',
+      });
     } catch {}
   });
   window.addEventListener('unhandledrejection', (e) => {
     try {
-      fetch('http://127.0.0.1:8765/api/diag-log', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ source: 'unhandledrejection', reason: String(e.reason) }),
-      }).catch(() => {});
+      diagPost({ source: 'unhandledrejection', reason: String(e.reason) });
     } catch {}
   });
   // Also log successful boot (retry a few times — the sidecar may still be
@@ -68,8 +67,10 @@ if ('serviceWorker' in navigator) {
     .catch(() => {});
 }
 
+// The "real browser" pop-out window loads this same bundle with
+// ?tto-shell=1&url=… — render the branded browser shell instead of the app.
+const isBrowserShell = new URLSearchParams(window.location.search).get('tto-shell') === '1';
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
+  <React.StrictMode>{isBrowserShell ? <BrowserShell /> : <App />}</React.StrictMode>,
 );
