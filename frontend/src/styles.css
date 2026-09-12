@@ -708,6 +708,8 @@ h1 {
   flex: none;
   opacity: 0;
   transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
 }
 .sidebar-item:hover .sidebar-item-action {
   opacity: 0.6;
@@ -4107,6 +4109,78 @@ h1 {
   flex-direction: column;
   overflow: hidden;
 }
+/* Collapse toolbar: lets the user pull the editor half down when not needed.
+   Always visible so the toggle is discoverable in both states. */
+.editor-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+}
+.editor-collapse-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: 11px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  border-radius: 5px;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+}
+.editor-collapse-toggle:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.06);
+}
+.editor-chevron {
+  font-size: 9px;
+  color: var(--accent);
+  transition: transform 0.15s ease;
+  line-height: 1;
+}
+.editor-chevron.collapsed {
+  transform: rotate(-90deg);
+}
+.editor-chevron.collapsed {
+  transform: rotate(-90deg);
+}
+/* Empty-state fills the editor half when no file is open so the right panel
+   never shows an idle blank area. */
+.editor-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+}
+.editor-empty-icon {
+  font-size: 34px;
+  opacity: 0.55;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.editor-empty-icon svg {
+  width: 34px;
+  height: 39px;
+}
+.editor-empty-title {
+  font: 600 14px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  color: var(--text);
+}
+.editor-empty-hint {
+  font: 12px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  opacity: 0.8;
+  max-width: 240px;
+}
 .editor-tabs {
   display: flex;
   gap: 0;
@@ -4157,6 +4231,8 @@ h1 {
 .editor-tab-icon {
   font-size: 11px;
   flex: none;
+  display: inline-flex;
+  align-items: center;
 }
 .editor-panel {
   background: var(--panel);
@@ -4655,6 +4731,9 @@ h1 {
   border-radius: 4px;
   opacity: 0.75;
   transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .fb-tb-btn:hover {
   background: rgba(74, 158, 255, 0.15);
@@ -4945,7 +5024,8 @@ h1 {
   font-family: var(--mono);
 }
 /* FileBrowser filter box (root toolbar) */
-.fb-filter {
+.fb-filter,
+.fb-search {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -4957,11 +5037,13 @@ h1 {
   border: 1px solid rgba(255, 255, 255, 0.07);
   border-radius: 5px;
 }
-.fb-filter:focus-within {
+.fb-filter:focus-within,
+.fb-search:focus-within {
   border-color: var(--accent);
   box-shadow: 0 0 0 1px rgba(74, 158, 255, 0.2);
 }
-.fb-filter-input {
+.fb-filter-input,
+.fb-search-input {
   flex: 1;
   min-width: 0;
   background: transparent;
@@ -4971,7 +5053,8 @@ h1 {
   font-size: 11px;
   padding: 0;
 }
-.fb-filter-input::placeholder {
+.fb-filter-input::placeholder,
+.fb-search-input::placeholder {
   color: rgba(255, 255, 255, 0.3);
 }
 .fb-filter-clear {
@@ -4992,6 +5075,25 @@ h1 {
   font-size: 9px;
   color: rgba(255, 255, 255, 0.35);
   white-space: nowrap;
+}
+/* FileBrowser SEARCH results panel */
+.fb-search svg {
+  flex: none;
+  color: rgba(255, 255, 255, 0.35);
+}
+.fb-search-results {
+  padding: 2px 0;
+}
+.fb-search-hit {
+  cursor: pointer;
+}
+.fb-search-hit:hover {
+  background: rgba(74, 158, 255, 0.1);
+}
+.fb-search-empty {
+  padding: 10px 8px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.4);
 }
 /* FileBrowser icon slot + chevron */
 .fb-ic {
@@ -5018,10 +5120,24 @@ h1 {
 .fb-error {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 8px 6px;
   font-size: 11px;
   color: var(--red);
+}
+.fb-error-hint {
+  flex-basis: 100%;
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--muted);
+  border-top: 1px dashed rgba(248, 113, 113, 0.25);
+  padding-top: 6px;
+  margin-top: 2px;
+}
+.fb-error-hint .mono {
+  font-family: var(--mono);
+  color: var(--text);
 }
 .fb-error-icon {
   flex: none;
@@ -7708,6 +7824,23 @@ h1 {
   overflow-y: auto;
   overflow-x: hidden;
   background: var(--panel);
+  /* Always-visible slim scrollbar so the bottom cards (Task Summary /
+     Token Usage) are obviously reachable, not silently cut off. */
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+.wcp::-webkit-scrollbar {
+  width: 8px;
+}
+.wcp::-webkit-scrollbar-track {
+  background: transparent;
+}
+.wcp::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 4px;
+}
+.wcp::-webkit-scrollbar-thumb:hover {
+  background: var(--accent);
 }
 
 .wcp-section {
@@ -7786,6 +7919,9 @@ h1 {
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--border);
   border-radius: 4px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
 
 /* View mode toggle */
@@ -7955,6 +8091,8 @@ h1 {
   flex: none;
   opacity: 0;
   transition: opacity 0.1s;
+  display: inline-flex;
+  align-items: center;
 }
 
 .wcp-terminal-row:hover .wcp-terminal-rename-btn {
@@ -8264,8 +8402,8 @@ h1 {
   flex-shrink: 0;
   background: rgba(20, 24, 20, 0.7);
   border: 1px solid rgba(74, 158, 255, 0.25);
-  border-radius: 10px;
-  padding: 12px;
+  border-radius: 12px;
+  padding: 16px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
   min-width: 0;
   overflow: hidden;
@@ -8275,22 +8413,22 @@ h1 {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .wcp-token-title {
-  font: 600 13px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font: 600 14px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   color: var(--text);
 }
 
 .wcp-token-model {
-  font: 500 11px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font: 500 12px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   color: var(--accent);
   background: rgba(74, 158, 255, 0.1);
   border: 1px solid rgba(74, 158, 255, 0.3);
-  border-radius: 4px;
-  padding: 2px 8px;
-  max-width: 140px;
+  border-radius: 5px;
+  padding: 3px 10px;
+  max-width: 160px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -8308,51 +8446,53 @@ h1 {
 .wcp-token-progress {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
-  margin-bottom: 10px;
-  flex-wrap: nowrap;
+  margin-bottom: 12px;
   min-width: 0;
 }
 
 .wcp-token-bar-track {
-  min-width: 60px;
-  flex: 1;
-  height: 10px;
+  flex: 1 1 60px;
+  min-width: 48px;
+  height: 16px;
   background: rgba(255, 255, 255, 0.06);
-  border-radius: 5px;
+  border-radius: 8px;
   overflow: hidden;
   position: relative;
 }
 
 .wcp-token-bar-fill {
   height: 100%;
-  background: var(--accent);
-  border-radius: 5px;
+  background: linear-gradient(90deg, rgba(74, 158, 255, 0.75), var(--accent));
+  border-radius: 8px;
   transition: width 0.3s ease;
 }
 
+/* % sits OUTSIDE the bar (sibling of the track) so it is never clipped by the
+   track's overflow:hidden and never overlaps the fill (was chopped + low
+   contrast before — the "compressed" look). */
 .wcp-token-pct {
-  position: absolute;
-  right: 6px;
-  top: 50%;
-  transform: translateY(-50%);
-  font: 600 11px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  flex: 0 0 4ch;
+  font: 600 12px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   color: var(--text);
+  text-align: right;
   pointer-events: none;
 }
 
 .wcp-token-main {
   flex: 0 0 auto;
-  font: 600 12px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  min-width: max-content;
+  font: 600 13px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   color: var(--text);
-  min-width: 100px;
   text-align: right;
+  white-space: nowrap;
 }
 
 .wcp-token-details {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
 
 .wcp-token-row {
@@ -8361,7 +8501,7 @@ h1 {
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
-  font: 12px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font: 13px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 
 .wcp-token-label {
@@ -8378,7 +8518,7 @@ h1 {
 
 .wcp-token-cost {
   border-top: 1px solid rgba(74, 158, 255, 0.15);
-  padding-top: 6px;
+  padding-top: 8px;
   margin-top: 2px;
 }
 
@@ -9033,6 +9173,8 @@ h1 {
 }
 .git-file-icon {
   font-size: 12px;
+  display: inline-flex;
+  align-items: center;
 }
 .git-file-name {
   flex: 1;
@@ -9537,6 +9679,10 @@ h1 {
 }
 .ide-titlebar {
   position: relative;
+  /* Keep the whole titlebar (incl. breadcrumb dropdowns) above .ide-body —
+     .ide-body is positioned and later in the DOM, so without this lift its
+     opaque panels paint OVER the dropdown menus. */
+  z-index: 100;
   height: 38px;
   display: flex;
   align-items: center;
@@ -9582,13 +9728,134 @@ h1 {
   letter-spacing: 0.02em;
   white-space: nowrap;
 }
-.ide-titlebar-file {
-  font-size: 12px;
-  color: var(--muted);
+/* Breadcrumb cluster — VS Code style: EVERY segment opens a dropdown of the
+   files/folders in its directory. overflow visible is REQUIRED: the dropdown
+   menus hang below the pills and would otherwise be clipped away. */
+.ide-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow: visible;
+}
+.ide-crumb-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.ide-crumb-sep {
+  flex: none;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.3);
+  padding: 0 3px;
+  user-select: none;
+}
+.ide-crumb-pill,
+.ide-crumb-file-pill {
+  flex: 0 1 auto;
+  max-width: 20ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 42ch;
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.ide-crumb-pill:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.ide-crumb-pill.open,
+.ide-crumb-file-pill.open {
+  background: rgba(74, 158, 255, 0.18);
+  color: var(--accent);
+}
+.ide-crumb-file-pill {
+  color: var(--text);
+  font-weight: 500;
+}
+.ide-crumb-file-pill:hover {
+  background: var(--hover);
+}
+/* Dropdown menu under a crumb pill */
+.ide-crumb-menu {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  min-width: 210px;
+  max-width: 320px;
+  max-height: min(280px, calc(100vh - 150px));
+  overflow-y: auto;
+  background: var(--panel, #1e2226);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  padding: 4px;
+  z-index: 1200;
+}
+.ide-crumb-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.ide-crumb-row:hover {
+  background: rgba(74, 158, 255, 0.14);
+}
+.ide-crumb-row.current {
+  background: rgba(74, 158, 255, 0.10);
+}
+.ide-crumb-row.current .ide-crumb-name {
+  color: var(--accent);
+  font-weight: 600;
+}
+.ide-crumb-row.current .ide-crumb-icon {
+  color: var(--accent);
+}
+.ide-crumb-row .ide-crumb-icon {
+  flex: none;
+  width: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+.ide-crumb-row .ide-crumb-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.ide-crumb-back {
+  color: var(--muted);
+}
+.ide-crumb-back .ide-crumb-back-icon {
+  flex: none;
+  width: 16px;
+  text-align: center;
+  font-size: 11px;
+}
+.ide-crumb-loading,
+.ide-crumb-empty {
+  padding: 8px;
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.4);
+  text-align: center;
+}
+.ide-crumb-empty {
+  font-style: italic;
 }
 .ide-body {
   display: flex;
@@ -9649,6 +9916,7 @@ h1 {
   border-right: 1px solid var(--border);
   overflow: hidden;
   min-height: 0;
+  position: relative;
 }
 .ide-sidebar.hidden {
   display: none;
@@ -9759,6 +10027,12 @@ h1 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ide-tree-search-empty {
+  padding: 14px 8px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.45);
+  text-align: center;
 }
 .ide-tree-toggle {
   font-size: 10px;
@@ -9942,6 +10216,8 @@ h1 {
 .ide-tab-icon {
   font-size: 14px;
   flex: 0 0 16px;
+  display: inline-flex;
+  align-items: center;
 }
 .ide-tab-name {
   flex: 1;
@@ -10221,6 +10497,7 @@ h1 {
 .ide-resize-h {
   position: absolute;
   right: -4px;
+  left: auto;
   top: 0;
   bottom: 0;
   width: 8px;
@@ -10727,7 +11004,7 @@ h1 {
   background-color: rgba(255, 255, 255, 0.03) !important;
 }
 
-/* ── Blank-line-aware line numbers ── */
+/* ── Content-aware line numbers (only non-empty lines numbered) ── */
 .cm-line-numbers-gutter {
   width: 4ch !important;
 }
@@ -10739,14 +11016,7 @@ h1 {
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px;
   line-height: 1.6;
-}
-.cm-line-num-empty {
-  display: block;
-  text-align: center;
-  color: rgba(255, 255, 255, 0.12);
-  font-size: 10px;
-  line-height: 1.6;
-  user-select: none;
+  min-width: 2ch;
 }
 /* Contain the minimap within the editor — prevent overflow on right edge */
 .cm-minimap {
@@ -12550,6 +12820,59 @@ h1 {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   color: var(--text);
 }
+/* Remote-access toggle (Settings → Permissions) — iOS-style switch. */
+.perm-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  flex: none;
+}
+.perm-switch input[type='checkbox'] {
+  position: absolute;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+.perm-switch-track {
+  width: 38px;
+  height: 21px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--border);
+  transition: background 0.18s;
+  position: relative;
+  display: block;
+}
+.perm-switch-track::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.18s;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+.perm-switch input:checked + .perm-switch-track {
+  background: var(--accent, #4f8cff);
+}
+.perm-switch input:checked + .perm-switch-track::after {
+  transform: translateX(17px);
+}
+.perm-switch input:focus-visible + .perm-switch-track {
+  outline: 2px solid var(--accent, #4f8cff);
+  outline-offset: 2px;
+}
+/* Stroke icons inside buttons/labels inherit currentColor; nudge vertical. */
+.settings-ico {
+  vertical-align: -2px;
+  flex: none;
+}
 .about-title {
   font-size: 22px;
   font-weight: 700;
@@ -13014,7 +13337,10 @@ h1 {
 /* ── Layout ─────────────────────────────────────────────────────────────── */
 .aw-container {
   display: flex;
-  height: 100vh;
+  /* Fill the .main-area flex shell exactly — a 100vh child only fit by
+     accident of flex-shrink and overflowed/clipped on some shell layouts. */
+  height: 100%;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -13032,7 +13358,24 @@ h1 {
   display: flex;
   flex-direction: column;
   flex: 1;
-  overflow: hidden;
+  /* The agent roster + sessions can exceed the sidebar height (26 agents ≈
+     885px). overflow:hidden made the Sessions section and "$ new session"
+     unreachable — allow scrolling so nothing disappears. */
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.aw-bubble-text .aw-caret {
+  display: inline-block;
+  width: 8px;
+  margin-left: 2px;
+  color: var(--agent-accent);
+  animation: aw-caret-blink 1s step-end infinite;
+}
+@keyframes aw-caret-blink {
+  50% {
+    opacity: 0;
+  }
 }
 
 /* ── Sidebar sections ───────────────────────────────────────────────────── */
@@ -13071,6 +13414,8 @@ h1 {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  /* Never squash rows to fit — the sidebar scrolls instead. */
+  flex: none;
 }
 .aw-agent-item {
   display: flex;
@@ -13086,6 +13431,7 @@ h1 {
   text-align: left;
   font-size: var(--agent-mono-base);
   font-family: var(--agent-mono);
+  flex-shrink: 0;
   transition:
     border-color var(--agent-transition),
     background var(--agent-transition);
@@ -13112,6 +13458,9 @@ h1 {
   font-weight: 600;
   font-size: var(--agent-mono-base);
   color: var(--agent-text-bright);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .aw-agent-model {
   display: block;
@@ -13249,8 +13598,37 @@ h1 {
   flex: none;
   transition: opacity var(--agent-transition);
 }
-.aw-session-item:hover .aw-session-delete {
+.aw-session-rename {
+  opacity: 0;
+  border: none;
+  background: none;
+  color: var(--agent-text-muted);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0 2px;
+  flex: none;
+  transition:
+    opacity var(--agent-transition),
+    color var(--agent-transition);
+}
+.aw-session-rename:hover {
+  color: var(--agent-accent);
+}
+.aw-session-item:hover .aw-session-delete,
+.aw-session-item:hover .aw-session-rename {
   opacity: 1;
+}
+.aw-session-title-input {
+  width: 100%;
+  min-width: 0;
+  background: var(--agent-code-bg);
+  border: 1px solid var(--agent-border-accent);
+  border-radius: var(--agent-radius-sm);
+  color: var(--agent-text-bright);
+  font-family: var(--agent-mono);
+  font-size: var(--agent-mono-base);
+  padding: 1px 4px;
+  outline: none;
 }
 .aw-session-delete:hover {
   color: var(--agent-red);
@@ -13300,6 +13678,29 @@ h1 {
   flex: none;
   background: var(--agent-surface);
   min-height: 32px;
+}
+.aw-hamburger {
+  border: 1px solid var(--agent-border);
+  background: transparent;
+  color: var(--agent-text-muted);
+  border-radius: var(--agent-radius-sm);
+  width: 24px;
+  height: 20px;
+  line-height: 1;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0;
+  flex: none;
+  transition:
+    border-color var(--agent-transition),
+    color var(--agent-transition);
+}
+.aw-hamburger:hover {
+  border-color: var(--agent-border-accent);
+  color: var(--agent-text-bright);
+}
+.aw-container.collapsed .aw-sidebar-wrap {
+  display: none;
 }
 .aw-header-left {
   display: flex;
@@ -14011,6 +14412,21 @@ h1 {
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
+.aw-composer-model-select {
+  font-family: var(--agent-mono);
+  font-size: var(--agent-mono-xs);
+  color: var(--agent-text-muted);
+  background: var(--agent-code-bg);
+  border: 1px solid var(--agent-border);
+  border-radius: var(--agent-radius-sm);
+  padding: 1px 4px;
+  max-width: 200px;
+  outline: none;
+  cursor: pointer;
+}
+.aw-composer-model-select:hover {
+  border-color: var(--agent-border-accent);
+}
 .aw-composer-model-name {
   font-family: var(--agent-mono);
   color: var(--agent-text-muted);
@@ -14107,7 +14523,12 @@ h1 {
 .aw-composer-agents {
   display: flex;
   gap: 4px;
-  flex-wrap: wrap;
+  /* Real opencode serves 26 agents — never wrap into a tall pile; scroll. */
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding-bottom: 2px;
+  max-width: 100%;
 }
 .aw-agent-chip {
   border: 1px solid var(--agent-border);
@@ -14341,30 +14762,38 @@ h1 {
   scrollbar-color: #4a4a4e rgba(0, 0, 0, 0.15);
 }
 
-/* Code editor scrollbar */
+/* Code editor scrollbar — styled on .cm-scroller (CodeMirror's real scroll
+   element). Styling the scroller also forces WebKit/WKWebView to show a
+   permanent scrollbar instead of its auto-hiding overlay one. */
+.editor-section .cm-scroller::-webkit-scrollbar,
 .editor-section .cm-editor::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
+.editor-section .cm-scroller::-webkit-scrollbar-track,
 .editor-section .cm-editor::-webkit-scrollbar-track {
   background: rgba(0, 0, 0, 0.15);
   border-radius: 5px;
 }
+.editor-section .cm-scroller::-webkit-scrollbar-thumb,
 .editor-section .cm-editor::-webkit-scrollbar-thumb {
   background: #4a4a4e;
   border: 2px solid transparent;
   border-radius: 5px;
   background-clip: padding-box;
 }
+.editor-section .cm-scroller::-webkit-scrollbar-thumb:hover,
 .editor-section .cm-editor::-webkit-scrollbar-thumb:hover {
   background: #6a6a6e;
   border-color: transparent;
   background-clip: padding-box;
 }
+.editor-section .cm-scroller::-webkit-scrollbar-corner,
 .editor-section .cm-editor::-webkit-scrollbar-corner {
   background: transparent;
 }
-.editor-section {
+.editor-section .cm-scroller,
+.editor-section .cm-editor {
   scrollbar-width: thin;
   scrollbar-color: #4a4a4e rgba(0, 0, 0, 0.15);
 }

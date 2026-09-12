@@ -70,6 +70,112 @@ pub fn already_running() -> bool {
     is_real_sidecar(&format!("127.0.0.1:{}", SIDECAR_PORT.load(Ordering::Relaxed)))
 }
 
+/// Minimal HTTP GET against the sidecar (plain TCP, HTTP/1.0, body returned).
+fn http_get(port: u16, path: &str) -> Option<String> {
+    let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).ok()?;
+    use std::io::{Read, Write};
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    let req = format!("GET {path} HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).ok()?;
+    let mut bytes: Vec<u8> = Vec::with_capacity(512);
+    let mut buf = [0u8; 2048];
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                bytes.extend_from_slice(&buf[..n]);
+                if bytes.len() > 65536 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned().into()
+}
+
+/// macOS-TCC-protected path class: ~/Documents, ~/Desktop, ~/Downloads.
+fn tcc_protected(path: &str) -> bool {
+    ["/Documents/", "/Desktop/", "/Downloads/"]
+        .iter()
+        .any(|d| path.contains(d))
+}
+
+/// Minimal query-string escaping (paths sent to /api/files).
+fn escape_query(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for b in path.bytes() {
+        match b {
+            b'%' => out.push_str("%25"),
+            b' ' => out.push_str("%20"),
+            b'#' => out.push_str("%23"),
+            b'&' => out.push_str("%26"),
+            b'?' => out.push_str("%3F"),
+            b'+' => out.push_str("%2B"),
+            _ => out.push(b as char),
+        }
+    }
+    out
+}
+
+/// True when every workspace folder under a macOS-TCC-protected root is still
+/// listable by the sidecar. A REAL sidecar that answers `/api/health` but
+/// fails this is TCC-broken: it is usually an orphaned sidecar from a
+/// previous app run carrying a stale macOS permission attribution, so macOS
+/// answers "Permission denied" for ~/Documents / ~/Desktop / ~/Downloads.
+/// Such a sidecar must be replaced by a fresh child spawned by the CURRENT
+/// app instance (which re-attributes everything to this app/binary).
+pub fn workspaces_listable() -> bool {
+    let port = SIDECAR_PORT.load(Ordering::Relaxed);
+    let Some(body) = http_get(port, "/api/workspaces") else {
+        return false;
+    };
+    let mut ok = true;
+    let mut rest = body.as_str();
+    let marker = "\"projectPath\"";
+    while let Some(idx) = rest.find(marker) {
+        let after = &rest[idx + marker.len()..];
+        let Some(colon) = after.find(':') else { break };
+        let Some(open) = after[colon..].find('"') else { break };
+        let val_start = colon + open + 1;
+        let Some(close) = after[val_start..].find('"') else { break };
+        let path = &after[val_start..val_start + close];
+        if tcc_protected(path) {
+            let probe = http_get(port, &format!("/api/files?path={}", escape_query(path)));
+            match probe {
+                Some(b) if !b.contains("Permission denied") => {}
+                _ => ok = false,
+            }
+        }
+        rest = &after[val_start + close..];
+    }
+    ok
+}
+
+/// Periodic supervisor tick: verify the sidecar answers health AND can still
+/// list every TCC-protected workspace folder. When the sidecar is missing, an
+/// impostor, or TCC-broken, reclaim the port and respawn a fresh child
+/// attributed to THIS app instance. Returns the new child when one was
+/// spawned (the caller stores it so it is stopped on app exit).
+pub fn supervisor_tick() -> Option<Child> {
+    if already_running() && workspaces_listable() {
+        return None;
+    }
+    if already_running() {
+        log("supervisor: sidecar answers health but workspace folders are permission-blocked — reclaiming");
+    } else {
+        log("supervisor: sidecar not healthy — reclaiming");
+    }
+    kill_stale_sidecars();
+    let child = spawn_if_needed();
+    if child.is_some() {
+        log("supervisor: fresh sidecar respawned");
+    } else {
+        log("supervisor: respawn failed — will retry next tick");
+    }
+    child
+}
+
 /// Start the Python backend if it isn't running.
 /// Returns `Some(child)` when we spawned it (the caller should kill it on app
 /// exit), `None` when it was already running or spawn failed.
@@ -79,8 +185,13 @@ pub fn spawn_if_needed() -> Option<Child> {
     SIDECAR_PORT.store(8765, Ordering::Relaxed);
 
     if already_running() {
-        log("sidecar already running — not spawning");
-        return None;
+        if workspaces_listable() {
+            log("sidecar already running and workspaces listable — not spawning");
+            return None;
+        }
+        log("sidecar answers health but workspace folders are permission-blocked — reclaiming port and respawning fresh");
+        // Fall through: kill_stale_sidecars() below evicts the TCC-broken
+        // orphan so we can spawn a child attributed to THIS app instance.
     }
     // Kill any orphaned sidecar processes from a previous crashed run. This
     // also evicts impostors: anything listening on the port that does not

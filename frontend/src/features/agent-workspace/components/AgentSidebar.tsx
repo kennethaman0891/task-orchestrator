@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { Agent } from '../types/agent';
 
 interface Props {
@@ -15,6 +16,99 @@ interface Props {
   onSelectAgent: (id: string) => void;
   onNewSession: (agentId: string) => void;
   onDeleteSession: (id: string) => void;
+  onRenameSession: (id: string, title: string) => void;
+}
+
+function SessionRow({
+  s,
+  agentIcon,
+  statusIcon,
+  active,
+  onSelect,
+  onDelete,
+  onRename,
+  timeLabel,
+}: {
+  s: { id: string; title: string; updatedAt: number };
+  agentIcon?: string;
+  statusIcon: string;
+  active: boolean;
+  onSelect: () => void;
+  onDelete: () => void;
+  onRename: (title: string) => void;
+  timeLabel: string;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+
+  const startEdit = () => {
+    setDraft(s.title);
+    setEditing(true);
+  };
+  const commit = () => {
+    setEditing(false);
+    if (draft.trim() && draft.trim() !== s.title) onRename(draft.trim());
+  };
+  const cancel = () => setEditing(false);
+
+  return (
+    <div className={`aw-session-item ${editing ? 'editing' : ''}`}>
+      <button
+        className={`aw-session-btn ${active ? 'active' : ''}`}
+        onClick={onSelect}
+        title={s.title}
+      >
+        <span className="aw-session-status">{statusIcon}</span>
+        <div className="aw-session-info">
+          {editing ? (
+            <input
+              className="aw-session-title-input"
+              value={draft}
+              autoFocus
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={commit}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commit();
+                else if (e.key === 'Escape') cancel();
+              }}
+              aria-label="Rename session"
+            />
+          ) : (
+            <span className="aw-session-title" onDoubleClick={startEdit}>
+              {s.title}
+            </span>
+          )}
+          <span className="aw-session-meta">
+            {agentIcon} · {timeLabel}
+          </span>
+        </div>
+      </button>
+      {!editing && (
+        <button
+          className="aw-session-rename"
+          onClick={(e) => {
+            e.stopPropagation();
+            startEdit();
+          }}
+          title="Rename session"
+          aria-label={`Rename session ${s.title}`}
+        >
+          ✎
+        </button>
+      )}
+      <button
+        className="aw-session-delete"
+        onClick={(e) => {
+          e.stopPropagation();
+          onDelete();
+        }}
+        title="Close session"
+        aria-label={`Close session ${s.title}`}
+      >
+        ×
+      </button>
+    </div>
+  );
 }
 
 export function AgentSidebar({
@@ -26,6 +120,7 @@ export function AgentSidebar({
   onSelectAgent,
   onNewSession,
   onDeleteSession,
+  onRenameSession,
 }: Props) {
   const formatTime = (ts: number) => {
     const d = new Date(ts);
@@ -96,32 +191,22 @@ export function AgentSidebar({
         </div>
         <div className="aw-session-list">
           {sessions.length === 0 && <div className="aw-sidebar-empty">No sessions yet.</div>}
-          {sessions.map((s) => (
-            <div key={s.id} className="aw-session-item">
-              <button
-                className={`aw-session-btn ${activeSessionId === s.id ? 'active' : ''}`}
-                onClick={() => onSelectSession(s.id)}
-              >
-                <span className="aw-session-status">{getStatusIcon(s.status)}</span>
-                <div className="aw-session-info">
-                  <span className="aw-session-title">{s.title}</span>
-                  <span className="aw-session-meta">
-                    {agentMap.get(s.agentId)?.icon} · {formatTime(s.updatedAt)}
-                  </span>
-                </div>
-              </button>
-              <button
-                className="aw-session-delete"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDeleteSession(s.id);
-                }}
-                title="Delete session"
-              >
-                ×
-              </button>
-            </div>
-          ))}
+          {/* Most recently updated first — the active thread is where the work is. */}
+          {[...sessions]
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+            .map((s) => (
+              <SessionRow
+                key={s.id}
+                s={s}
+                agentIcon={agentMap.get(s.agentId)?.icon}
+                statusIcon={getStatusIcon(s.status)}
+                active={activeSessionId === s.id}
+                onSelect={() => onSelectSession(s.id)}
+                onDelete={() => onDeleteSession(s.id)}
+                onRename={(title) => onRenameSession(s.id, title)}
+                timeLabel={formatTime(s.updatedAt)}
+              />
+            ))}
         </div>
         <button
           className="aw-new-session-btn"

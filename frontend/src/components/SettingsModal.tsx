@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { apiBase } from '../api/base';
 import { loadPerms, savePerms, type PermKey, type PermState } from '../lib/permissions';
+import { isTauri, tauri } from '../terminal/channels';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -116,37 +118,37 @@ const CATEGORIES: Category[] = [
   {
     id: 'editor',
     label: 'Editor',
-    icon: '⌨',
+    icon: 'kbd',
     searchTags: ['font', 'size', 'tab', 'wrap', 'minimap', 'indent', 'cursor', 'save'],
   },
   {
     id: 'terminal',
     label: 'Terminal',
-    icon: '▸',
+    icon: 'term',
     searchTags: ['term', 'tty', 'console', 'shell', 'command', 'font', 'cursor', 'scroll'],
   },
   {
     id: 'appearance',
     label: 'Appearance',
-    icon: '◐',
+    icon: 'moon',
     searchTags: ['theme', 'color', 'accent', 'density', 'dark', 'light', 'ui'],
   },
   {
     id: 'language',
     label: 'Language',
-    icon: '🌐',
+    icon: 'globe',
     searchTags: ['lang', 'locale', 'translation', 'hindi', 'english'],
   },
   {
     id: 'account',
     label: 'Account',
-    icon: '👤',
+    icon: 'user',
     searchTags: ['user', 'profile', 'github', 'login', 'apikey', 'auth', 'name'],
   },
   {
     id: 'permissions',
     label: 'Permissions',
-    icon: '🛡',
+    icon: 'shield',
     searchTags: [
       'permission',
       'mic',
@@ -165,22 +167,63 @@ const CATEGORIES: Category[] = [
   {
     id: 'integrations',
     label: 'Integrations',
-    icon: '🔌',
+    icon: 'plug',
     searchTags: ['opencode', 'server', 'agent', 'api', 'connect', 'health'],
   },
   {
     id: 'shortcuts',
     label: 'Keyboard',
-    icon: '⏎',
+    icon: 'keys',
     searchTags: ['shortcut', 'keybind', 'hotkey', 'command', 'key'],
   },
   {
     id: 'about',
     label: 'About',
-    icon: 'ℹ',
+    icon: 'info',
     searchTags: ['version', 'info', 'build', 'docs', 'help', 'privacy'],
   },
 ];
+
+// ── Inline SVG icons (stroke-based, matches the app icon system) ─────────────
+
+const ICON_PATHS: Record<string, string[]> = {
+  kbd: ['M3 8h18v8H3z M6 10.5h.01 M9 10.5h.01 M12 10.5h.01 M7 14h10'],
+  term: ['M4 8l4 4-4 4', 'M11 16h9'],
+  moon: ['M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z'],
+  globe: ['M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z', 'M3 12h18', 'M12 3c2.5 2.5 3.8 5.7 3.8 9s-1.3 6.5-3.8 9c-2.5-2.5-3.8-5.7-3.8-9S9.5 5.5 12 3z'],
+  user: ['M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2', 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z'],
+  shield: ['M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z', 'M9 12l2 2 4-4'],
+  plug: ['M9 3v5', 'M15 3v5', 'M5 8h14v3a7 7 0 0 1-7 7 7 7 0 0 1-7-7z', 'M12 18v3'],
+  keys: ['M7 9h4', 'M9 7v4', 'M4 7h3', 'M6 5v4', 'M17 7v.01 M21 7v.01', 'M14 7h2'],
+  info: ['M12 11v5', 'M12 7.5h.01', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z'],
+  gear: ['M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z'],
+  search: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'M21 21l-4.35-4.35'],
+  close: ['M6 6l12 12', 'M18 6L6 18'],
+  refresh: ['M21 12a9 9 0 1 1-2.64-6.36', 'M21 3v6h-6'],
+  check: ['M4 12.5l5 5L20 6.5'],
+};
+
+function Icon({ name, size = 16 }: { name: string; size?: number }) {
+  const paths = ICON_PATHS[name] ?? [];
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="settings-ico"
+    >
+      {paths.map((d, i) => (
+        <path key={i} d={d} />
+      ))}
+    </svg>
+  );
+}
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -245,7 +288,15 @@ function loadAllSettings(): SettingsState {
 
 // ── Component ────────────────────────────────────────────────────────────────
 
-export function SettingsModal({ onClose }: { onClose: () => void }) {
+export function SettingsModal({
+  onClose,
+  activeWorkspace = '',
+}: {
+  onClose: () => void;
+  /** Active workspace project path (from the IDE/App) — the real folder-
+   *  access probe target instead of a stale first-server entry. */
+  activeWorkspace?: string;
+}) {
   const [settings, setSettings] = useState<SettingsState>(loadAllSettings);
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState<CategoryId>('editor');
@@ -262,11 +313,19 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   type MicState = 'granted' | 'denied' | 'prompt' | 'checking';
   const [micState, setMicState] = useState<MicState>('checking');
   const [clipState, setClipState] = useState<'granted' | 'denied' | 'checking'>('checking');
-  const [wsRoot, setWsRoot] = useState<string>('');
+  // Folder access against the ACTIVE workspace root — real probe, so a macOS
+  // TCC block (Permission denied) shows as Denied instead of a fake Granted.
+  const [folderState, setFolderState] = useState<'checking' | 'granted' | 'denied' | 'none'>(
+    'checking',
+  );
+  const [folderPath, setFolderPath] = useState<string>(activeWorkspace);
   const [opencodeFound, setOpencodeFound] = useState<'checking' | 'ok' | 'missing'>(
     'checking',
   );
   const [backendUp, setBackendUp] = useState<'checking' | 'ok' | 'down'>('checking');
+  // Gateway (remote access) — live toggle + connection state (desktop IPC).
+  const [gwEnabled, setGwEnabled] = useState<boolean | null>(null);
+  const [gwStatus, setGwStatus] = useState<string>('');
   const [perms, setPerms] = useState<PermState>(loadPerms);
   const searchRef = useRef<HTMLInputElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -274,8 +333,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   // Probe every permission's live status once on mount. Re-run probePerms()
   // after any grant action so badges update in place — grant once, no re-prompt.
   const probePerms = useCallback(async () => {
-    // Microphone: ask the permission API first; fall back to a getUserMedia
-    // probe (which itself settles the WKWebView prompt state).
+    // Microphone: only READ the permission status — never auto-trigger
+    // getUserMedia here (that pops the macOS mic prompt on every visit).
+    // The "Enable mic" button does the actual request on explicit click.
     type MicName = 'granted' | 'denied' | 'prompt';
     const readMic = async (): Promise<MicName> => {
       try {
@@ -291,22 +351,32 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       }
       return 'prompt';
     };
-    let mic = await readMic();
-    if (mic === 'prompt') {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach((t) => t.stop());
-        mic = 'granted';
-      } catch {
-        mic = 'denied';
-      }
-    }
-    setMicState(mic);
+    setMicState(await readMic());
 
-    // Clipboard read (capability already granted in tauri.conf — verify live).
+    // Clipboard: in the desktop app probe through the same Tauri
+    // clipboard-manager plugin the app actually grants (the web
+    // navigator.clipboard is a different, webview-local clipboard). In the
+    // browser (tto-web via sidecar) fall back to the web API. The web API can
+    // HANG indefinitely without clipboard permission, so race it against a
+    // 2.5s timeout to keep the later probes (backend, opencode) from stalling.
     try {
-      await navigator.clipboard.readText();
-      setClipState('granted');
+      let ok = false;
+      if (isTauri()) {
+        const txt: string = await invoke('plugin:clipboard-manager|read_text');
+        ok = typeof txt === 'string';
+      } else {
+        const settled = await Promise.race([
+          navigator.clipboard
+            .readText()
+            .then(() => true)
+            .catch(() => false),
+          new Promise<boolean>((resolve) =>
+            window.setTimeout(() => resolve(false), 2500),
+          ),
+        ]);
+        ok = settled;
+      }
+      setClipState(ok ? 'granted' : 'denied');
     } catch {
       setClipState('denied');
     }
@@ -319,7 +389,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       setBackendUp('down');
     }
 
-    // OpenCode CLI on PATH (terminal exec permission in practice).
+    // OpenCode agent availability (NOT a permission — availability only).
     try {
       const r = await fetch(`${apiBase()}/api/opencode/health`, {
         signal: AbortSignal.timeout(4000),
@@ -330,9 +400,58 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     }
   }, []);
 
+  // Folder access — probe the ACTIVE workspace root through the backend, so a
+  // macOS TCC block surfaces as Denied (not the old fake "Granted").
+  const probeFolder = useCallback(async () => {
+    if (!activeWorkspace) {
+      setFolderPath('');
+      setFolderState('none');
+      return;
+    }
+    setFolderPath(activeWorkspace);
+    setFolderState('checking');
+    try {
+      const res = await fetch(
+        `${apiBase()}/api/files?path=${encodeURIComponent(activeWorkspace)}`,
+        { signal: AbortSignal.timeout(4000) },
+      );
+      if (res.ok) {
+        setFolderState('granted');
+        return;
+      }
+      // Backend returns 403 + "Permission denied" on a TCC block.
+      const body = await res.text().catch(() => '');
+      setFolderState(body.toLowerCase().includes('permission denied') ? 'denied' : 'denied');
+    } catch {
+      setFolderState('denied');
+    }
+  }, [activeWorkspace]);
+
+  // Gateway (remote access) — live toggle state from the desktop worker.
+  const probeGateway = useCallback(async () => {
+    if (isTauri()) {
+      try {
+        const g = await tauri.gatewayEnabled();
+        setGwEnabled(g.enabled);
+        setGwStatus(g.status);
+        return;
+      } catch {
+        /* IPC not available — fall through to stored preference */
+      }
+    }
+    try {
+      setGwEnabled(localStorage.getItem('tto-gateway-enabled') !== 'false');
+    } catch {
+      setGwEnabled(true);
+    }
+    setGwStatus('');
+  }, []);
+
   useEffect(() => {
     probePerms().catch(() => {});
-  }, [probePerms]);
+    probeFolder().catch(() => {});
+    probeGateway().catch(() => {});
+  }, [probePerms, probeFolder, probeGateway]);
 
   // Re-probe live OS/capability status every time the Permissions tab is
   // opened, so toggles always reflect current reality (user may have granted
@@ -340,20 +459,10 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     if (activeCategory === 'permissions') {
       probePerms().catch(() => {});
+      probeFolder().catch(() => {});
+      probeGateway().catch(() => {});
     }
-  }, [activeCategory, probePerms]);
-
-  // Current workspace root (folder-access row) — read from the shared workspaces store.
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem('tto-workspaces');
-      const list = raw ? (JSON.parse(raw) as { id: string; projectPath?: string }[]) : [];
-      const active = list[0]?.projectPath || '';
-      setWsRoot(active);
-    } catch {
-      setWsRoot('');
-    }
-  }, []);
+  }, [activeCategory, probePerms, probeFolder, probeGateway]);
 
   useEffect(() => {
     const t = window.setTimeout(() => searchRef.current?.focus(), 50);
@@ -405,6 +514,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       saveSetting('telemetry-enabled', settings.telemetryEnabled);
       saveSetting('keybindings', settings.shortcuts);
       savePerms(perms);
+      // Live-apply: open views (e.g. CodeEditor) re-read their prefs when
+      // this fires, so settings take effect without a restart.
+      window.dispatchEvent(new CustomEvent('tto:settings-changed'));
     } catch {}
 
     setSaveToast({ show: true, msg: 'Settings saved' });
@@ -854,7 +966,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             onClick={testOpencode}
             disabled={opencodeStatus === 'checking'}
           >
-            {opencodeStatus === 'checking' ? 'Checking…' : '🔌 Test Connection'}
+            {opencodeStatus === 'checking' ? 'Checking…' : <><Icon name="plug" size={13} /> Test Connection</>}
           </button>
           {opencodeStatus === 'ok' && <span className="conn-badge ok">● Connected</span>}
           {opencodeStatus === 'error' && <span className="conn-badge err">● Unreachable</span>}
@@ -1012,10 +1124,19 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       const label = ok.includes(st)
         ? '● Granted'
         : warn.includes(st)
-          ? '● Not configured'
+          ? '● Waiting'
           : '● Denied';
       return <span className={`conn-badge ${cls}`}>{label}</span>;
     };
+    /** Availability badge (is the capability present?), distinct from permission. */
+    const availBadge = (st: string) =>
+      st === 'ok' ? (
+        <span className="conn-badge ok">● Available</span>
+      ) : st === 'checking' ? (
+        <span className="conn-badge warn">● Checking…</span>
+      ) : (
+        <span className="conn-badge warn">● Not found</span>
+      );
     const requestMic = async () => {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -1025,7 +1146,13 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         setMicState('denied');
       }
     };
-    /** One working Enable/Disable radio pair for an enforceable permission. */
+    const openMacPane = (pane: string) =>
+      window.open(
+        `x-apple.systempreferences:com.apple.preference.security?${pane}`,
+        '_self',
+      );
+    /** One Enable/Disable radio pair for an enforceable permission. Label is
+     *  wired to the Enable radio so clicking it actually toggles (htmlFor fix). */
     const permRadioRow = (
       key: PermKey,
       label: string,
@@ -1035,11 +1162,12 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     ) => (
       <div className="setting-row perm-toggle-row">
         <div className="perm-toggle-info">
-          <label htmlFor={`perm-${key}`}>{label}</label>
+          <label htmlFor={`perm-${key}-on`}>{label}</label>
           <span className="perm-detail">{detail}</span>
         </div>
         <div className="perm-actions">
           {status}
+          {!perms[key] && <span className="conn-badge warn">● Disabled in TTO</span>}
           <div
             className="perm-radio-group"
             role="radiogroup"
@@ -1072,21 +1200,48 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         </div>
       </div>
     );
-    const disabledBadge = (key: PermKey) =>
-      perms[key] ? null : <span className="conn-badge warn">● Disabled in TTO</span>;
+    const toggleGateway = async (next: boolean) => {
+      setGwEnabled(next);
+      try {
+        localStorage.setItem('tto-gateway-enabled', String(next));
+      } catch {}
+      if (isTauri()) {
+        try {
+          const g = await tauri.gatewaySetEnabled(next);
+          setGwEnabled(g.enabled);
+          setGwStatus(g.status);
+        } catch {
+          /* IPC unavailable — stored preference still applies on next launch */
+        }
+      }
+    };
+    const gwBadge = () => {
+      if (gwStatus === 'DISABLED') return <span className="conn-badge warn">● Disabled</span>;
+      if (gwStatus === 'CONNECTED') return <span className="conn-badge ok">● Connected</span>;
+      if (gwStatus === 'CONNECTING' || gwStatus === 'RECONNECTING')
+        return <span className="conn-badge warn">● Connecting…</span>;
+      if (gwStatus === 'OFFLINE') return <span className="conn-badge warn">● Offline</span>;
+      if (gwEnabled !== null)
+        return <span className="conn-badge warn">● Desktop only</span>;
+      return <span className="conn-badge warn">● Checking…</span>;
+    };
     return (
       <>
         <div className="perm-section-actions">
           <p className="setting-note">
-            Grant each permission once — TTO remembers it and never asks again. Use the toggles to
-            enable or disable each capability inside TTO; changes apply after Save Settings. Toggling
-            a permission ON also re-checks its live status on this device.
+            Grant each permission once — TTO remembers it and never asks again. The four system
+            toggles apply after Save Settings; the Remote access toggle applies instantly. Turn a
+            toggle ON to re-check its live status on this device.
           </p>
           <button
             className="btn small perm-refresh"
-            onClick={() => void probePerms().catch(() => {})}
+            onClick={() => {
+              void probePerms().catch(() => {});
+              void probeFolder().catch(() => {});
+              void probeGateway().catch(() => {});
+            }}
           >
-            ↻ Refresh status
+            <Icon name="refresh" size={13} /> Refresh status
           </button>
         </div>
         <div className="setting-group">
@@ -1097,30 +1252,56 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             'Voice dictation in terminals and the IDE',
             <>
               {badge(micState, ['granted'], ['checking', 'prompt'])}
-              {disabledBadge('microphone')}
               {perms['microphone'] && micState !== 'granted' && (
-                <button className="btn small" id="perm-mic" onClick={requestMic}>
-                  Enable mic
-                </button>
+                <>
+                  <button className="btn small" id="perm-mic" onClick={requestMic}>
+                    Enable mic
+                  </button>
+                  <button
+                    className="btn small"
+                    onClick={() => openMacPane('Privacy_Microphone')}
+                    title="Grant tto microphone access in macOS"
+                  >
+                    Open System Settings
+                  </button>
+                </>
               )}
             </>,
             () => void probePerms().catch(() => {}),
           )}
+          {/* Folder access — REAL probe of the active workspace root (a macOS
+              TCC block reads as Denied here, with an actionable fix path). */}
           <div className="setting-row">
             <label>Folder access (File Explorer)</label>
             <div className="perm-actions">
-              <span className="perm-detail mono">{wsRoot || 'No workspace open'}</span>
-              {badge(wsRoot ? 'granted' : 'prompt', ['granted'], ['prompt'])}
+              <span className="perm-detail mono">
+                {folderPath ? `~/…/${folderPath.split('/').pop()}` : 'No workspace open'}
+              </span>
+              {badge(folderState, ['granted'], ['checking', 'none'])}
+              {folderState === 'denied' && (
+                <>
+                  <button
+                    className="btn small"
+                    onClick={() => openMacPane('Privacy_AllFiles')}
+                    title="Full Disk Access covers Documents, Desktop and Downloads"
+                  >
+                    Allow in Settings
+                  </button>
+                  <button className="btn small" onClick={() => void probeFolder().catch(() => {})}>
+                    Retry
+                  </button>
+                </>
+              )}
+              {folderState === 'none' && (
+                <span className="perm-detail">Open a workspace to grant folder access.</span>
+              )}
             </div>
           </div>
           {permRadioRow(
             'clipboard',
             'Clipboard',
             'Copy / paste in terminals and copy buttons',
-            <>
-              {badge(clipState, ['granted'], ['checking'])}
-              {disabledBadge('clipboard')}
-            </>,
+            <>{badge(clipState, ['granted'], ['checking'])}</>,
             () => void probePerms().catch(() => {}),
           )}
         </div>
@@ -1130,10 +1311,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             'terminalExec',
             'Terminal execution (OpenCode CLI)',
             'Launching and restarting the CLI agent in terminals',
-            <>
-              {badge(opencodeFound, ['ok'], ['checking'])}
-              {disabledBadge('terminalExec')}
-            </>,
+            <>{availBadge(opencodeFound)}</>,
+            () => void probePerms().catch(() => {}),
           )}
           <div className="setting-row">
             <label>Backend sidecar (folders, git, browser proxy)</label>
@@ -1145,21 +1324,43 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             'embeddedBrowser',
             'Embedded browser',
             'In-IDE browser panel and its pop-out window',
-            <>{disabledBadge('embeddedBrowser')}</>,
+            <>
+              {isTauri() ? (
+                <span className="conn-badge ok">● Built-in</span>
+              ) : (
+                <span className="conn-badge warn">● n/a in browser</span>
+              )}
+            </>,
+            () => void probePerms().catch(() => {}),
           )}
-        </div>
-        <div className="setting-group">
-          <div className="setting-group-title">macOS</div>
-          <div className="setting-row">
-            <label>System privacy controls</label>
-            <button
-              className="btn small"
-              onClick={() => window.open('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone', '_self')}
-            >
-              Open System Settings
-            </button>
+          {/* Remote access (Gateway) — applies INSTANTLY, not on Save. */}
+          <div className="setting-row perm-toggle-row">
+            <div className="perm-toggle-info">
+              <label htmlFor="perm-gateway">Remote access (Gateway)</label>
+              <span className="perm-detail">
+                Lets the TTO gateway reach this device remotely (terminals, files). Disabling
+                disconnects immediately and blocks all gateway traffic until re-enabled.
+              </span>
+            </div>
+            <div className="perm-actions">
+              {gwBadge()}
+              <label className="perm-switch" htmlFor="perm-gateway" aria-label="Remote access">
+                <input
+                  type="checkbox"
+                  id="perm-gateway"
+                  checked={gwEnabled === true}
+                  onChange={(e) => void toggleGateway(e.target.checked)}
+                />
+                <span className="perm-switch-track" aria-hidden="true" />
+              </label>
+            </div>
           </div>
         </div>
+        <p className="setting-note">
+          Microphone, clipboard and folder access are controlled by macOS under{' '}
+          <span className="mono">System Settings → Privacy &amp; Security</span> — use the buttons
+          on each row to jump to the right pane.
+        </p>
       </>
     );
   };
@@ -1189,7 +1390,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const categoryIcon = (id: CategoryId) => CATEGORIES.find((c) => c.id === id)!.icon;
+  const categoryIcon = (id: CategoryId) =>
+    <Icon name={CATEGORIES.find((c) => c.id === id)!.icon} size={15} />;
 
   return (
     <div
@@ -1207,7 +1409,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         <div className="settings-header">
           <div className="settings-header-title">
             <span className="settings-header-icon" aria-hidden="true">
-              ⚙
+              <Icon name="gear" size={20} />
             </span>
             <h2>Settings</h2>
           </div>
@@ -1219,7 +1421,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         {/* Search bar */}
         <div className="settings-search-bar">
           <span className="settings-search-icon" aria-hidden="true">
-            🔍
+            <Icon name="search" size={15} />
           </span>
           <input
             ref={searchRef}
@@ -1236,7 +1438,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
               onClick={() => setSearch('')}
               aria-label="Clear search"
             >
-              <span aria-hidden="true">✕</span>
+              <span aria-hidden="true">
+                <Icon name="close" size={13} />
+              </span>
             </button>
           )}
         </div>
@@ -1255,7 +1459,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                 aria-current={activeCategory === cat.id ? 'page' : undefined}
               >
                 <span className="settings-nav-icon" aria-hidden="true">
-                  {cat.icon}
+                  <Icon name={cat.icon} size={15} />
                 </span>
                 <span>{cat.label}</span>
               </button>
@@ -1292,7 +1496,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         {/* Save confirmation toast */}
         {saveToast.show && (
           <div className="settings-save-toast" role="status" aria-live="polite">
-            ✓ {saveToast.msg}
+            <Icon name="check" size={14} /> {saveToast.msg}
           </div>
         )}
       </div>

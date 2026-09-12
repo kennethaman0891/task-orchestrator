@@ -21,6 +21,25 @@ const eventCallbacks = new Set<(event: AgentEvent) => void>();
 let _opencodeUrl = '';
 let _healthChecked = false;
 
+// Monotonic sequence for event ids. Multiple events can be emitted in the SAME
+// millisecond (e.g. a user message followed by the thinking stub), and React
+// uses event.id as the timeline key — plain `${Date.now()}` ids collided and
+// produced garbled/duplicate bubbles.
+let _seq = 0;
+function evtId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${(_seq++).toString(36)}`;
+}
+
+// Default model for Agent Workspace messages. opencode's own session default
+// (auto/coding:free) is slow; the sidecar's fast local fallback is the model
+// it switches to after a 300s timeout — we pick it up-front instead
+// (main.py OMNIROUTE_FALLBACK_MODEL).
+const DEFAULT_MODEL = 'omniroute/auto/best-coding-fast';
+
+// opencode session id of the in-flight message so Stop can kill generation
+// server-side (/abort), not just abort the browser fetch.
+let _activeOcSessionId: string | null = null;
+
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 async function ocFetch(path: string, init?: RequestInit): Promise<Response> {
@@ -33,8 +52,8 @@ async function ocFetch(path: string, init?: RequestInit): Promise<Response> {
   return resp;
 }
 
-async function checkOpencodeHealth(): Promise<boolean> {
-  if (_healthChecked) return !!_opencodeUrl;
+async function checkOpencodeHealth(force = false): Promise<boolean> {
+  if (_healthChecked && !force) return !!_opencodeUrl;
   _healthChecked = true;
   try {
     const resp = await fetch(`${apiBase()}/api/opencode/health`);
@@ -110,7 +129,33 @@ export function listSessions(): AgentSession[] {
 }
 
 export function deleteSession(sessionId: string): void {
+  const s = sessions.get(sessionId);
   sessions.delete(sessionId);
+  // Best-effort: also delete the real opencode server session. Before this
+  // the server session survived and re-appeared on the next syncSessions()
+  // (resurrection bug — closed sessions came back).
+  if (s?.opencodeSessionId) {
+    ocFetch(`/session/${s.opencodeSessionId}`, { method: 'DELETE' }).catch(() => {});
+  }
+}
+
+export async function renameSession(sessionId: string, title: string): Promise<void> {
+  const trimmed = title.trim();
+  const s = sessions.get(sessionId);
+  if (!s) return;
+  if (!trimmed || trimmed === s.title) return;
+  // New object reference so React re-renders (header + sidebar row).
+  sessions.set(sessionId, { ...s, title: trimmed });
+  if (s.opencodeSessionId) {
+    // Persist the rename to the opencode server (sidecar PATCH proxy).
+    await ocFetch(`/session/${s.opencodeSessionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: trimmed }),
+    }).catch(() => {
+      /* offline-safe: local rename still applies */
+    });
+  }
 }
 
 // ── Event Emission ─────────────────────────────────────────────────────────
@@ -146,6 +191,18 @@ export function subscribeToEvents(cb: (event: AgentEvent) => void): () => void {
   return () => eventCallbacks.delete(cb);
 }
 
+// ── Part-id tracking (live stream vs archive dedupe) ───────────────────────
+// The live SSE stream and the server message-history archive expose the SAME
+// part ids. We record every id consumed live; rehydration (syncSessionMessages)
+// skips ids already seen so a tab-switch revisit never duplicates events.
+function recordSeen(sessionId: string, partId?: string | null): void {
+  if (!partId) return;
+  const session = sessions.get(sessionId);
+  if (!session) return;
+  if (!session.serverPartIds) session.serverPartIds = new Set<string>();
+  session.serverPartIds.add(partId);
+}
+
 // ── Send Message (real OpenCode call) ──────────────────────────────────────
 
 let _abortController: AbortController | null = null;
@@ -171,7 +228,7 @@ export async function sendMessage(
 
   // Emit user message
   emitEvent({
-    id: `evt-${Date.now()}-user`,
+    id: evtId('user'),
     type: 'message',
     timestamp: Date.now(),
     sessionId,
@@ -181,7 +238,7 @@ export async function sendMessage(
 
   // Emit thinking
   emitEvent({
-    id: `evt-${Date.now()}-think`,
+    id: evtId('think'),
     type: 'thinking',
     timestamp: Date.now(),
     sessionId,
@@ -192,50 +249,186 @@ export async function sendMessage(
   try {
     // Use OpenCode session ID if available, otherwise use local ID
     const ocSessionId = session.opencodeSessionId || sessionId;
-    const resp = await ocFetch(`/session/${ocSessionId}/message`, {
+    _activeOcSessionId = ocSessionId;
+    const model = opts?.model || session.model || DEFAULT_MODEL;
+    const resp = await ocFetch(`/session/${ocSessionId}/message_stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         message: content,
-        model: opts?.model,
+        model,
         agent: opts?.agentId,
         no_reply: false,
+        stream: true,
       }),
       signal: _abortController.signal,
     });
 
-    const data = (await resp.json()) as { info?: any; parts?: any[] };
+    const contentType = resp.headers.get('content-type') || '';
+    if (contentType.includes('text/event-stream')) {
+      // ── STREAMING PATH ────────────────────────────────────────────────
+      // Read opencode's SSE live: text parts grow a live bubble (reused id →
+      // same React key → bubble grows in place), completed parts become
+      // message events, and tool/other parts go through parsePart.
+      const reader = resp.body?.getReader();
+      if (!reader) throw new Error('Streaming response has no body');
+      const decoder = new TextDecoder();
+      let buffer = '';
+      // partId -> { text, evtId, lastEmit }
+      const parts = new Map<string, { text: string; evtId: string; lastEmit: number }>();
+      let doneEmitted = false;
 
-    // Parse the response parts into events
-    if (data.parts) {
-      for (const part of data.parts) {
-        await parsePart(part, sessionId, opts?.agentId);
+      const flushLine = (line: string) => {
+        if (!line.startsWith('data:')) return;
+        const raw = line.slice(5).trim();
+        if (!raw || raw === '[DONE]') return;
+        let obj: any;
+        try {
+          obj = JSON.parse(raw);
+        } catch {
+          return;
+        }
+        const part = obj?.part;
+        const info = obj?.info;
+
+        if (obj?.error || obj?.serde?.internal?.error) {
+          emitEvent({
+            id: evtId('err'),
+            type: 'error',
+            timestamp: Date.now(),
+            sessionId,
+            content: String(obj?.error || obj?.serde?.internal?.error).slice(0, 500),
+          });
+          return;
+        }
+
+        if (part) {
+          const pid = String(part.id || `${part.type}-${Date.now()}`);
+          // Remember the server part id so an archive replay later skips it.
+          recordSeen(sessionId, part.id ? String(part.id) : null);
+          const finished = part?.state?.kind === 'completed' || part?.finished === true;
+          if (part.type === 'text') {
+            const text = String(part.text || '');
+            if (finished) {
+              const prev = parts.get(pid);
+              parts.delete(pid);
+              emitEvent({
+                id: evtId('msg'),
+                type: 'message',
+                timestamp: Date.now(),
+                sessionId,
+                agentId: opts?.agentId,
+                content: text || prev?.text || '',
+              });
+            } else {
+              const prev = parts.get(pid);
+              const now = Date.now();
+              // Rate-limit per part so we don't emit one event per token.
+              if (!prev || now - prev.lastEmit > 60 || text.length - prev.text.length > 40) {
+                const evtIdVal = prev?.evtId || evtId('stream');
+                parts.set(pid, { text, evtId: evtIdVal, lastEmit: now });
+                emitEvent({
+                  id: evtIdVal, // REUSED id → same React key → grows in place
+                  type: 'streaming',
+                  timestamp: now,
+                  sessionId,
+                  agentId: opts?.agentId,
+                  content: text,
+                  delta: text.slice(prev?.text.length || 0),
+                });
+              } else if (prev) {
+                prev.text = text;
+              }
+            }
+          } else if (finished) {
+            // tool / reasoning / file / diff parts — existing parser
+            void parsePart(part, sessionId, opts?.agentId);
+          }
+        }
+
+        if (info && !doneEmitted) {
+          if (info.id && !info.error) {
+            doneEmitted = true;
+            emitEvent({
+              id: evtId('done'),
+              type: 'completed',
+              timestamp: Date.now(),
+              sessionId,
+              content: 'Done.',
+            });
+          } else if (info.error) {
+            doneEmitted = true;
+            emitEvent({
+              id: evtId('err'),
+              type: 'error',
+              timestamp: Date.now(),
+              sessionId,
+              content: String(info.error).slice(0, 500),
+            });
+          }
+        }
+      };
+
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const chunks = buffer.split('\n\n');
+        buffer = chunks.pop() || '';
+        for (const chunk of chunks) {
+          for (const line of chunk.split('\n')) flushLine(line);
+        }
+      }
+      if (buffer.trim()) {
+        for (const line of buffer.split('\n')) flushLine(line);
+      }
+      // Stream closed without an explicit completion → still mark done.
+      if (!doneEmitted) {
+        emitEvent({
+          id: evtId('done'),
+          type: 'completed',
+          timestamp: Date.now(),
+          sessionId,
+          content: 'Done.',
+        });
+      }
+    } else {
+      // ── BLOCKING FALLBACK (server ignored stream / JSON reply) ───────
+      const data = (await resp.json()) as { info?: any; parts?: any[] };
+      if (data.parts) {
+        for (const part of data.parts) {
+          await parsePart(part, sessionId, opts?.agentId);
+        }
+      }
+      if (data.info) {
+        emitEvent({
+          id: evtId('done'),
+          type: 'completed',
+          timestamp: Date.now(),
+          sessionId,
+          content: 'Done.',
+        });
       }
     }
 
-    if (data.info) {
-      emitEvent({
-        id: `evt-${Date.now()}-done`,
-        type: 'completed',
-        timestamp: Date.now(),
-        sessionId,
-        content: `Done.`,
-      });
-    }
-
-    session.status = 'completed';
-    if (session.messages.length > 0) {
-      const firstUserMsg = session.messages.find((m) => m.content?.startsWith('[User]'));
-      if (firstUserMsg) {
-        session.title = firstUserMsg.content
-          ? firstUserMsg.content.slice(6, 40) + (firstUserMsg.content.length > 40 ? '…' : '')
-          : 'Session';
+    // Title the session from the first user message. IMPORTANT: `session`
+    // above is a STALE reference — emitEvent() replaces the map entry with a
+    // NEW object on every event, so mutating `session.title` silently no-ops.
+    // Re-read the live entry instead, then write the rename back as a new ref
+    // so React picks it up (the done event below copies the fresh object).
+    const live = sessions.get(sessionId);
+    if (live) {
+      const firstUserMsg = live.messages.find((m) => m.content?.startsWith('[User]'));
+      if (firstUserMsg?.content) {
+        const title =
+          firstUserMsg.content.slice(7, 40) + (firstUserMsg.content.length > 40 ? '…' : '');
+        sessions.set(sessionId, { ...live, title });
       }
     }
   } catch (e: any) {
     if (e.name === 'AbortError') {
       emitEvent({
-        id: `evt-${Date.now()}-abort`,
+        id: evtId('abort'),
         type: 'completed',
         timestamp: Date.now(),
         sessionId,
@@ -244,7 +437,7 @@ export async function sendMessage(
       return;
     }
     emitEvent({
-      id: `evt-${Date.now()}-err`,
+      id: evtId('err'),
       type: 'error',
       timestamp: Date.now(),
       sessionId,
@@ -253,6 +446,7 @@ export async function sendMessage(
     session.status = 'error';
   } finally {
     _abortController = null;
+    _activeOcSessionId = null;
   }
 }
 
@@ -261,6 +455,13 @@ export function stopStreaming(): void {
   if (_abortController) {
     _abortController.abort();
     _abortController = null;
+  }
+  // Kill generation SERVER-side, not just the browser fetch. Before this,
+  // Stop left the sidecar+opencode generating for the full run (up to 300s).
+  const ocId = _activeOcSessionId;
+  _activeOcSessionId = null;
+  if (ocId) {
+    ocFetch(`/session/${ocId}/abort`, { method: 'POST' }).catch(() => {});
   }
 }
 
@@ -285,9 +486,27 @@ interface OcPart {
   todos?: Array<{ id: string; text: string; done: boolean }>;
   // Thinking fields
   thinking?: string;
+  // ── Archive (server message history) fields — opencode 1.18.x stores parts
+  // as { type:'tool', tool, state:{status,input,output,...} } and
+  // { type:'file'|'patch', file, patch }.
+  id?: string;
+  tool?: string;
+  state?: {
+    status?: string;
+    input?: Record<string, unknown>;
+    output?: string;
+    error?: string;
+    metadata?: Record<string, unknown>;
+  };
+  file?: string;
+  patch?: string;
+  items?: Array<{ id: string; text: string; done: boolean }>;
+  error?: string;
 }
 
 async function parsePart(part: OcPart, sessionId: string, agentId?: string): Promise<void> {
+  // Remember the server part id so an archive replay later skips it.
+  recordSeen(sessionId, part.id);
   const base = { timestamp: Date.now(), sessionId, agentId } as const;
 
   switch (part.type) {
@@ -296,7 +515,7 @@ async function parsePart(part: OcPart, sessionId: string, agentId?: string): Pro
       if (part.thinking) {
         emitEvent({
           ...base,
-          id: `evt-${Date.now()}-think`,
+          id: evtId('think'),
           type: 'thinking',
           content: part.thinking,
         });
@@ -304,7 +523,7 @@ async function parsePart(part: OcPart, sessionId: string, agentId?: string): Pro
       if (part.text || part.content) {
         emitEvent({
           ...base,
-          id: `evt-${Date.now()}-msg`,
+          id: evtId('msg'),
           type: 'message',
           content: part.text || part.content,
         });
@@ -314,7 +533,7 @@ async function parsePart(part: OcPart, sessionId: string, agentId?: string): Pro
     case 'tool_use':
       emitEvent({
         ...base,
-        id: `evt-${Date.now()}-tool`,
+        id: evtId('tool'),
         type: 'tool_call',
         tool: {
           name: part.tool_name || part.subtype || 'Tool',
@@ -326,7 +545,7 @@ async function parsePart(part: OcPart, sessionId: string, agentId?: string): Pro
     case 'tool_result':
       emitEvent({
         ...base,
-        id: `evt-${Date.now()}-tres`,
+        id: evtId('tres'),
         type: 'tool_result',
         tool: {
           name: part.tool_name || 'Tool',
@@ -339,7 +558,7 @@ async function parsePart(part: OcPart, sessionId: string, agentId?: string): Pro
     case 'thinking':
       emitEvent({
         ...base,
-        id: `evt-${Date.now()}-think2`,
+        id: evtId('think'),
         type: 'thinking',
         content: part.text || part.content || part.thinking,
       });
@@ -351,7 +570,7 @@ async function parsePart(part: OcPart, sessionId: string, agentId?: string): Pro
         if (session) session.todos = part.todos;
         emitEvent({
           ...base,
-          id: `evt-${Date.now()}-todo`,
+          id: evtId('todo'),
           type: 'todo_update',
           todos: part.todos,
         });
@@ -362,7 +581,7 @@ async function parsePart(part: OcPart, sessionId: string, agentId?: string): Pro
     case 'file_write':
       emitEvent({
         ...base,
-        id: `evt-${Date.now()}-diff`,
+        id: evtId('diff'),
         type: 'diff',
         file: { path: part.path || '', diff: part.diff || part.new_content || '' },
       });
@@ -371,7 +590,7 @@ async function parsePart(part: OcPart, sessionId: string, agentId?: string): Pro
     case 'error':
       emitEvent({
         ...base,
-        id: `evt-${Date.now()}-err2`,
+        id: evtId('err'),
         type: 'error',
         content: part.text || part.content || 'An error occurred',
       });
@@ -382,11 +601,193 @@ async function parsePart(part: OcPart, sessionId: string, agentId?: string): Pro
       if (part.text || part.content) {
         emitEvent({
           ...base,
-          id: `evt-${Date.now()}-unknown`,
+          id: evtId('unknown'),
           type: 'message',
           content: `${part.type}: ${part.text || part.content}`,
         });
       }
+  }
+}
+
+// ── Archive replay (server message history) ────────────────────────────────
+// The server's message history stores parts in a slightly different shape than
+// the live SSE stream: {type:'tool', tool, state:{status,input,output}},
+// {type:'reasoning', text}, {type:'file'|'patch', file, ...}. This replays a
+// stored message into AgentEvents for rehydration after a disconnect (e.g. a
+// tab switch that dropped the live stream mid-run).
+async function replayArchivePart(
+  part: OcPart,
+  sessionId: string,
+  agentId?: string,
+): Promise<void> {
+  const base = { timestamp: Date.now(), sessionId, agentId } as const;
+
+  switch (part.type) {
+    case 'text': {
+      const text = String(part.text || part.content || '').trim();
+      if (text) {
+        emitEvent({ ...base, id: evtId('msg'), type: 'message', content: text });
+      }
+      break;
+    }
+    case 'reasoning': {
+      const text = String(part.text || part.content || part.thinking || '').trim();
+      if (text) {
+        emitEvent({ ...base, id: evtId('think'), type: 'thinking', content: text });
+      }
+      break;
+    }
+    case 'tool': {
+      const name = part.tool || part.tool_name || part.subtype || 'Tool';
+      const state = part.state || {};
+      if (state.input !== undefined) {
+        emitEvent({
+          ...base,
+          id: evtId('tool'),
+          type: 'tool_call',
+          tool: { name, input: state.input },
+        });
+      }
+      const output = state.output ?? part.tool_output;
+      const error = state.error ?? part.tool_error;
+      if (output !== undefined || error) {
+        emitEvent({
+          ...base,
+          id: evtId('tres'),
+          type: 'tool_result',
+          tool: {
+            name,
+            output: output !== undefined ? String(output) : undefined,
+            error: error ? String(error) : undefined,
+          },
+        });
+      }
+      break;
+    }
+    case 'todo': {
+      const todos = part.todos || part.items || [];
+      if (todos.length) {
+        const session = sessions.get(sessionId);
+        if (session) session.todos = todos;
+        emitEvent({ ...base, id: evtId('todo'), type: 'todo_update', todos });
+      }
+      break;
+    }
+    case 'file':
+    case 'patch': {
+      const filePath = part.file || part.path || '';
+      if (filePath) {
+        emitEvent({
+          ...base,
+          id: evtId('diff'),
+          type: 'diff',
+          file: { path: filePath, diff: part.diff || part.patch || '' },
+        });
+      }
+      break;
+    }
+    case 'error': {
+      emitEvent({
+        ...base,
+        id: evtId('err'),
+        type: 'error',
+        content: part.error || part.text || part.content || 'An error occurred',
+      });
+      break;
+    }
+    default:
+      // step-start / step-finish / snapshot / agent / … — not user-visible.
+      break;
+  }
+}
+
+// ── Session rehydration after a disconnect ─────────────────────────────────
+// Fetches the server message history and replays any parts NOT already seen by
+// the live stream, then reconciles the session status from the tail message.
+// This is what makes a tab-switch revisit truthful: a run that kept going
+// server-side shows as running/completed with its full output, never a fake
+// "stopped" artifact.
+export async function syncSessionMessages(
+  sessionId: string,
+  limit = 40,
+): Promise<AgentSession | undefined> {
+  const session = sessions.get(sessionId);
+  if (!session) return undefined;
+  const ocId = session.opencodeSessionId;
+  // Local-only session (created but never sent to the server) — nothing to sync.
+  if (!ocId) return session;
+
+  // Seed the dedupe Set on the CURRENT map value BEFORE replaying: every
+  // emitEvent() during the replay replaces the map entry with a NEW object that
+  // spreads this one — spreading shares the same Set REFERENCE, so a Set seeded
+  // after the first emit would live only on a stale object and re-import every
+  // part on the next visit (duplicates). Seeding up-front makes the reference
+  // travel with every copy.
+  if (!session.serverPartIds) session.serverPartIds = new Set<string>();
+  const seen = session.serverPartIds;
+
+  try {
+    const resp = await ocFetch(`/sessions/${ocId}/messages?limit=${limit}`);
+    const messages = (await resp.json()) as Array<{
+      info?: { role?: string; error?: string; time?: { created?: number; completed?: number } };
+      parts?: OcPart[];
+    }>;
+    if (!Array.isArray(messages) || messages.length === 0) return session;
+
+    for (const msg of messages) {
+      for (const part of msg?.parts || []) {
+        const pid = part.id ? String(part.id) : null;
+        // Skip parts the live stream already consumed (no duplicates).
+        if (pid && seen.has(pid)) continue;
+        await replayArchivePart(part, sessionId, session.agentId);
+        if (pid) seen.add(pid);
+      }
+    }
+
+    // Reconcile status from the tail message. IMPORTANT: `session` is a STALE
+    // reference — emitEvent replaced the map entry with new objects. Re-read it.
+    const live = sessions.get(sessionId);
+    if (!live) return undefined;
+    const tail = messages[messages.length - 1];
+    const t = tail?.info?.time || {};
+    const hasError = tail?.info?.error;
+    if (hasError) {
+      if (live.status !== 'error') {
+        emitEvent({
+          id: evtId('err'),
+          type: 'error',
+          timestamp: Date.now(),
+          sessionId,
+          content: String(hasError).slice(0, 500),
+        });
+      }
+    } else if (t.completed) {
+      if (live.status !== 'completed') {
+        emitEvent({
+          id: evtId('done'),
+          type: 'completed',
+          timestamp: Date.now(),
+          sessionId,
+          content: 'Done.',
+        });
+      }
+    } else if (t.created) {
+      // In-progress: make it visible as live (the 'thinking' event renders
+      // nothing but flips status → running and lights the typing indicator).
+      if (live.status !== 'running') {
+        emitEvent({
+          id: evtId('think'),
+          type: 'thinking',
+          timestamp: Date.now(),
+          sessionId,
+          content: 'Thinking…',
+        });
+      }
+    }
+    return sessions.get(sessionId);
+  } catch {
+    // Server pruned this session / temporarily unreachable — keep local state.
+    return sessions.get(sessionId);
   }
 }
 
@@ -440,22 +841,37 @@ export async function refreshAgents(): Promise<Agent[]> {
   try {
     const resp = await fetch(`${apiBase()}/api/opencode/agents`);
     const data = (await resp.json()) as Array<{
-      id: string;
       name: string;
       description?: string;
-      icon?: string;
-      color?: string;
+      mode?: string;
+      model?: { id?: string } | string | null;
     }>;
     if (Array.isArray(data) && data.length > 0) {
-      _agents = data.map((a, i) => ({
-        id: a.id,
-        name: a.name,
-        description: a.description || '',
-        model: '',
-        icon: a.icon || ['🤖', '🔬', '🎨', '⚙️'][i % 4],
-        color: a.color || ['#3b9cff', '#a78bfa', '#34d399', '#fbbf24'][i % 4],
-        status: 'idle' as const,
-      }));
+      // opencode's /agent payload identifies agents by `name` (there is no
+      // `id` field) — mapping a.id here produced agents with undefined ids and
+      // every message 400-ing with "agent not found".
+      const palette = ['#3b9cff', '#a78bfa', '#34d399', '#fbbf24', '#f472b6', '#fb923c'];
+      _agents = data
+        .filter((a) => a.name && a.name !== 'main')
+        .map((a, i) => ({
+          id: a.name,
+          name: a.name,
+          description:
+            a.description ||
+            (a.mode === 'primary' ? 'Primary agent' : 'Specialist sub-agent'),
+          model: typeof a.model === 'string' ? a.model : a.model?.id || '',
+          icon: ['🤖', '🔬', '🎨', '⚙️'][i % 4],
+          color: palette[i % palette.length],
+          status: 'idle' as const,
+        }))
+        // Primary agents first (build, plan, …), then sub-agents.
+        .sort((a, b) => {
+          const ia = data.findIndex((x) => x.name === a.id);
+          const ib = data.findIndex((x) => x.name === b.id);
+          const ma = data[ia]?.mode === 'primary' ? 0 : 1;
+          const mb = data[ib]?.mode === 'primary' ? 0 : 1;
+          return ma - mb || a.name.localeCompare(b.name);
+        });
     }
   } catch {
     // Keep fallback agents
@@ -485,7 +901,7 @@ export function createHandoff(opts: {
 
   // Emit as an event too
   emitEvent({
-    id: `evt-${Date.now()}-handoff`,
+    id: evtId('handoff'),
     type: 'handoff',
     timestamp: Date.now(),
     sessionId: opts.parentSessionId || '',
@@ -522,13 +938,20 @@ export async function syncSessions(): Promise<AgentSession[]> {
       updated_at?: number;
     }>;
     for (const s of data) {
-      // Only import if not already in our local map
-      const local = sessions.get(s.id);
+      // Import only if not already known. Local sessions key the map by their
+      // OWN id (`session-…`) with `opencodeSessionId` pointing at the server —
+      // checking sessions.get(s.id) alone re-imported the same opencode
+      // session as a SECOND entry (duplicate rows in the sidebar).
+      const local = sessions.get(s.id) || Array.from(sessions.values()).find(
+        (x) => x.opencodeSessionId === s.id,
+      );
       if (!local) {
         const session: AgentSession = {
           id: s.id,
           title: s.title || 'Untitled',
-          agentId: 'main',
+          // 'build' is opencode's universal default; 'main' is NOT a real
+          // agent and made messages fail with 400 "agent not found".
+          agentId: 'build',
           createdAt: s.created_at || Date.now(),
           updatedAt: s.updated_at || Date.now(),
           messages: [],
@@ -551,7 +974,9 @@ let _pollTimer: ReturnType<typeof setInterval> | null = null;
 
 export function startPolling(refreshCallback: () => void): () => void {
   _pollTimer = setInterval(async () => {
-    const alive = await checkOpencodeHealth();
+    // Force a real health probe each tick so a server that dropped between
+    // polls is detected (the non-forced path caches `up` forever).
+    const alive = await checkOpencodeHealth(true);
     if (alive) {
       try {
         const resp = await ocFetch('/sessions/status');
@@ -586,7 +1011,9 @@ export const OpenCodeAdapter = {
   getSession,
   listSessions,
   deleteSession,
+  renameSession,
   syncSessions,
+  syncSessionMessages,
   // Events
   emitEvent,
   subscribeToEvents,

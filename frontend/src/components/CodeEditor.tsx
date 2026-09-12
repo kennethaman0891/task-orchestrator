@@ -6,6 +6,8 @@ import {
   highlightSpecialChars,
   gutter,
   GutterMarker,
+  ViewPlugin,
+  type ViewUpdate,
 } from '@codemirror/view';
 import { EditorState } from '@codemirror/state';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
@@ -17,7 +19,8 @@ import { json } from '@codemirror/lang-json';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { autocompletion, closeBrackets } from '@codemirror/autocomplete';
-import { linter, lintGutter } from '@codemirror/lint';
+import { linter, lintGutter, type Diagnostic } from '@codemirror/lint';
+import { syntaxTree, indentUnit } from '@codemirror/language';
 import { showMinimap } from '@oeyoews/codemirror-minimap';
 import { getFile, putFile } from '../api/client';
 import { apiBase, isTauri } from '../api/base';
@@ -25,54 +28,128 @@ import { convertFileSrc } from '@tauri-apps/api/core';
 
 function detectLang(filename: string) {
   const ext = filename.split('.').pop()?.toLowerCase() || '';
-  if (['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs'].includes(ext)) return javascript();
+  if (['js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs'].includes(ext)) {
+    // TS/TSX get the TypeScript grammar so valid TS constructs (`type`
+    // import qualifiers, interfaces, generics…) are NOT flagged as errors.
+    return javascript({
+      typescript: ext === 'ts' || ext === 'tsx',
+      jsx: ext === 'jsx' || ext === 'tsx',
+    });
+  }
   if (['py', 'pyi'].includes(ext)) return python();
   if (['html', 'htm', 'vue', 'svelte'].includes(ext)) return html();
   if (['css', 'scss', 'less'].includes(ext)) return css();
   if (['json', 'jsonc'].includes(ext)) return json();
-  return javascript();
+  return javascript({ typescript: true, jsx: true });
+}
+
+/**
+ * Real syntax-error linter built on the language's own lezer parser
+ * (already active via detectLang). Walks the syntax tree and reports
+ * ERROR nodes as diagnostics — red squiggle underline on the code plus
+ * a red marker in the always-visible lint gutter.
+ *
+ * Zero extra parsers or engines: JS/TS/TSX, Python, HTML, CSS and JSON
+ * are all validated with the grammar that is already powering highlighting.
+ */
+function syntaxErrorDiagnostics(view: EditorView): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  try {
+    syntaxTree(view.state).iterate({
+      enter(node) {
+        if (node.type.isError) {
+          const text = view.state.doc.sliceString(node.from, node.to).trim();
+          let message: string;
+          let from = node.from;
+          let to = node.to;
+          // "✖" = unexpected token / conflict; "⚠" = invalid character
+          if (text) {
+            message = `Syntax error near “${text.slice(0, 28)}${text.length > 28 ? '…' : ''}”`;
+          } else if (node.type.name === '⚠') {
+            message = 'Invalid character';
+          } else {
+            message = 'Syntax error';
+          }
+          if (to <= from) to = from + 1; // keep zero-width errors visible
+          diagnostics.push({ from, to, severity: 'error', message });
+        }
+      },
+    });
+  } catch {
+    return [];
+  }
+  return diagnostics;
 }
 
 /** Simple inline linter — checks for trailing whitespace and missing newlines. */
-const simpleLinter = linter(() => {
-  // Return empty array for now — real linters (pyright, eslint) would go here
-  // This provides the infrastructure; the lint dot shows it's wired
-  return [];
-});
+const simpleLinter = linter(syntaxErrorDiagnostics);
 
 /**
- * Blank-line-aware gutter numbering (user requirement): a line with NO content
- * gets no number and does NOT increment the count. Blank lines show a faint
- * dot so the gutter still reads as "this line exists".
+ * Paths whose unsaved buffer the user explicitly chose to DISCARD (via the
+ * close-confirm dialog). The unmount flush in the load-effect cleanup skips
+ * these so a confirmed "Discard unsaved changes" actually discards.
+ */
+
+/**
+ * Content-aware line numbers: only lines with content receive a number;
+ * blank lines render an empty cell (no number, no dot) so the gutter
+ * stays compact and the numbers exactly match the code.
+ *
+ * The per-line number is a PREFIX COUNT of non-blank lines (non-blank
+ * lines before and including this one). It is precomputed per document
+ * change in a plugin, so a gutter re-render never has to track a running
+ * counter — the old closure counter drifted on every `docChanged`
+ * re-render (the file's async load triggered one, offsetting all numbers).
  */
 class LineNumberMarker extends GutterMarker {
-  constructor(readonly num: number | null, readonly isEmpty: boolean) {
+  constructor(readonly num: number | null) {
     super();
   }
   toDOM() {
-    if (this.isEmpty) {
-      const dot = document.createElement('span');
-      dot.className = 'cm-line-num-empty';
-      dot.textContent = '·';
-      return dot;
-    }
     const el = document.createElement('span');
     el.className = 'cm-line-num';
-    el.textContent = String(this.num);
+    el.textContent = this.num !== null ? String(this.num) : '';
     return el;
   }
 }
 
+/** counts[i] = number of non-blank lines among document lines 1..i+1
+ *  (blank = zero-length or whitespace-only, matching the gutter's check). */
+function buildBlankCounts(doc: { lines: number; line(n: number): { text: string } }): number[] {
+  const out = new Array<number>(doc.lines);
+  let c = 0;
+  for (let i = 0; i < doc.lines; i++) {
+    if (doc.line(i + 1).text.trim().length > 0) c++;
+    out[i] = c;
+  }
+  return out;
+}
+
+const blankCountPlugin = ViewPlugin.fromClass(
+  class {
+    counts: number[];
+    constructor(view: EditorView) {
+      this.counts = buildBlankCounts(view.state.doc);
+    }
+    update(update: ViewUpdate) {
+      if (update.docChanged) {
+        this.counts = buildBlankCounts(update.state.doc);
+      }
+    }
+  },
+);
+
 function contentAwareLineNumbers() {
-  let seqCounter = 0;
   return [
+    blankCountPlugin,
     gutter({
       class: 'cm-line-numbers-gutter',
       lineMarker(view, line) {
         const lineText = view.state.doc.sliceString(line.from, line.to).trim();
-        const isEmpty = lineText.length === 0;
-        if (!isEmpty) seqCounter++;
-        return new LineNumberMarker(isEmpty ? null : seqCounter, isEmpty);
+        if (lineText.length === 0) return new LineNumberMarker(null);
+        const counts = view.plugin(blankCountPlugin)?.counts;
+        const lineNo = view.state.doc.lineAt(line.from).number;
+        return new LineNumberMarker(counts ? counts[lineNo - 1] : lineNo);
       },
       lineMarkerChange(update) {
         return update.docChanged;
@@ -147,6 +224,65 @@ export function fileIcon(name: string): string {
   return map[ext] ?? '📄';
 }
 
+// ── Editor prefs (Settings → Editor) — consumed here so the settings actually
+//    change the editor. Live-applied via the 'tto:settings-changed' event that
+//    the Settings modal dispatches on save. ──────────────────────────────────
+
+interface EditorPrefs {
+  fontSize: number; // px, clamped 10–24
+  tabSize: number; // columns, clamped 1–8
+  wordWrap: boolean;
+  minimap: boolean;
+}
+
+function loadEditorPrefs(): EditorPrefs {
+  const num = (k: string, fb: number): number => {
+    try {
+      const v = parseInt(localStorage.getItem(k) || '', 10);
+      return Number.isFinite(v) ? v : fb;
+    } catch {
+      return fb;
+    }
+  };
+  const bool = (k: string, fb: boolean): boolean => {
+    try {
+      const v = localStorage.getItem(k);
+      return v === null ? fb : v !== 'false';
+    } catch {
+      return fb;
+    }
+  };
+  return {
+    fontSize: num('editorFontSize', 14),
+    tabSize: num('editorTabSize', 2),
+    wordWrap: bool('editorWordWrap', true),
+    minimap: bool('minimapEnabled', true),
+  };
+}
+
+/** Extensions derived from the Editor settings (font, tabs, wrap, minimap). */
+function settingsExtensions(prefs: EditorPrefs) {
+  const fontSize = Math.min(24, Math.max(10, prefs.fontSize));
+  const tabSizeColumns = Math.min(8, Math.max(1, prefs.tabSize || 2));
+  return [
+    EditorView.theme({
+      '&': { fontSize: `${fontSize}px` },
+    }),
+    EditorState.tabSize.of(tabSizeColumns),
+    indentUnit.of(' '.repeat(tabSizeColumns)),
+    ...(prefs.wordWrap ? [EditorView.lineWrapping] : []),
+    ...(prefs.minimap
+      ? [
+          showMinimap.of({
+            create: () => ({ dom: document.createElement('div') }),
+            displayText: 'blocks',
+            showOverlay: 'mouse-over',
+          }),
+        ]
+      : []),
+  ];
+}
+
 interface Props {
   path: string;
   name: string;
@@ -208,14 +344,65 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
     });
   }, []);
 
-  // ── Lint indicator (placeholder) ───────────────────────────────────────
+  // ── Lint indicator ────────────────────────────────────────────────────
+  // Linting is ON by default so syntax errors are visible out of the box;
+  // the localStorage preference only kicks in once the user toggles it.
   const [lintEnabled, setLintEnabled] = useState(() => {
     try {
-      return localStorage.getItem('lintEnabled') === 'true';
+      const stored = localStorage.getItem('lintEnabled');
+      return stored === null ? true : stored === 'true';
     } catch {
-      return false;
+      return true;
     }
   });
+
+  // Editor prefs (font/tab/wrap/minimap) — re-read when the Settings modal
+  // saves (tto:settings-changed) and re-created live below.
+  const [editorPrefs, setEditorPrefs] = useState<EditorPrefs>(loadEditorPrefs);
+
+  // Hoisted update listener + extension builder shared by every view creation
+  // (initial load, lint toggle, settings live-apply). Mutable bits flow through
+  // refs so a mount-time closure always reads the CURRENT state.
+  const updateListener = EditorView.updateListener.of((update) => {
+    if (update.selectionSet || update.docChanged) {
+      // Live Ln/Col readout: 1-based line/column of the cursor head.
+      const head = update.state.selection.main.head;
+      const lineObj = update.state.doc.lineAt(head);
+      onCursorRef.current?.(lineObj.number, head - lineObj.from + 1);
+    }
+    if (update.docChanged) {
+      hasChangesRef.current = true;
+      onChange?.(true);
+      if (autoSaveRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = window.setTimeout(() => {
+          if (hasChangesRef.current && autoSaveRef.current && viewRef.current) {
+            doSave(viewRef.current, path, name, onToast, () => {
+              hasChangesRef.current = false;
+              onChange?.(false);
+            });
+          }
+        }, 2000);
+      }
+    }
+  });
+  const buildExts = (prefs: EditorPrefs) => [
+    ...contentAwareLineNumbers(),
+    highlightActiveLine(),
+    highlightSpecialChars(),
+    history(),
+    autocompletion(),
+    closeBrackets(),
+    highlightSelectionMatches(),
+    keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+    detectLang(name),
+    oneDark,
+    ...settingsExtensions(prefs),
+    // Lint gutter always visible; linter runs only when enabled
+    lintGutter(),
+    ...(lintEnabled ? [simpleLinter] : []),
+    updateListener,
+  ];
 
   // ── Load editor ────────────────────────────────────────────────────────
   useEffect(() => {
@@ -231,55 +418,7 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
         if (cancelled) return;
         const state = EditorState.create({
           doc: content,
-          extensions: [
-            ...contentAwareLineNumbers(),
-            highlightActiveLine(),
-            highlightSpecialChars(),
-            history(),
-            autocompletion(),
-            closeBrackets(),
-            highlightSelectionMatches(),
-            keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
-            detectLang(name),
-            oneDark,
-            EditorView.lineWrapping,
-            // Lint gutter always visible; linter runs only when enabled
-            lintGutter(),
-            ...(lintEnabled ? [simpleLinter] : []),
-            // Minimap — proper implementation with content
-            showMinimap.of({
-              create: () => {
-                const dom = document.createElement('div');
-                dom.className = 'cm-minimap';
-                return { dom };
-              },
-              displayText: 'blocks',
-              showOverlay: 'mouse-over',
-            }),
-            EditorView.updateListener.of((update) => {
-              if (update.selectionSet || update.docChanged) {
-                // Live Ln/Col readout: 1-based line/column of the cursor head.
-                const head = update.state.selection.main.head;
-                const lineObj = update.state.doc.lineAt(head);
-                onCursorRef.current?.(lineObj.number, head - lineObj.from + 1);
-              }
-              if (update.docChanged) {
-                hasChangesRef.current = true;
-                onChange?.(true);
-                if (autoSaveRef.current) {
-                  clearTimeout(saveTimerRef.current);
-                  saveTimerRef.current = window.setTimeout(() => {
-                    if (hasChangesRef.current && autoSaveRef.current && viewRef.current) {
-                      doSave(viewRef.current, path, name, onToast, () => {
-                        hasChangesRef.current = false;
-                        onChange?.(false);
-                      });
-                    }
-                  }, 2000);
-                }
-              }
-            }),
-          ],
+          extensions: buildExts(editorPrefs),
         });
         const view = new EditorView({ state, parent: host });
         viewRef.current = view;
@@ -349,48 +488,7 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
     try {
       const state = EditorState.create({
         doc,
-        extensions: [
-          ...contentAwareLineNumbers(),
-          highlightActiveLine(),
-          highlightSpecialChars(),
-          history(),
-          autocompletion(),
-          closeBrackets(),
-          highlightSelectionMatches(),
-          keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
-          detectLang(name),
-          oneDark,
-          EditorView.lineWrapping,
-          lintGutter(),
-          ...(lintEnabled ? [simpleLinter] : []),
-          showMinimap.of({
-            create: () => ({ dom: document.createElement('div') }),
-            displayText: 'blocks',
-            showOverlay: 'mouse-over',
-          }),
-          EditorView.updateListener.of((update) => {
-            if (update.selectionSet || update.docChanged) {
-              const head = update.state.selection.main.head;
-              const lineObj = update.state.doc.lineAt(head);
-              onCursorRef.current?.(lineObj.number, head - lineObj.from + 1);
-            }
-            if (update.docChanged) {
-              hasChangesRef.current = true;
-              onChange?.(true);
-              if (autoSaveRef.current) {
-                clearTimeout(saveTimerRef.current);
-                saveTimerRef.current = window.setTimeout(() => {
-                  if (hasChangesRef.current && autoSaveRef.current && viewRef.current) {
-                    doSave(viewRef.current, path, name, onToast, () => {
-                      hasChangesRef.current = false;
-                      onChange?.(false);
-                    });
-                  }
-                }, 2000);
-              }
-            }
-          }),
-        ],
+        extensions: buildExts(editorPrefs),
       });
       const freshView = new EditorView({ state, parent: host });
       viewRef.current = freshView;
@@ -400,6 +498,38 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lintEnabled]);
+
+  // ── Live-apply Settings → Editor ───────────────────────────────────────
+  // SettingsModal dispatches 'tto:settings-changed' on Save; re-read prefs and
+  // re-create the view from the CURRENT buffer (unsaved edits survive).
+  useEffect(() => {
+    const handler = () => setEditorPrefs(loadEditorPrefs());
+    window.addEventListener('tto:settings-changed', handler);
+    return () => window.removeEventListener('tto:settings-changed', handler);
+  }, []);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    const host = hostRef.current;
+    if (!view || !host) return; // nothing mounted yet (initial load in flight)
+    if (creatingRef.current) return; // load effect is creating — it attached with fresh config
+    const doc = view.state.doc.toString();
+    viewRef.current?.destroy();
+    viewRef.current = null;
+    creatingRef.current = true;
+    try {
+      const state = EditorState.create({
+        doc,
+        extensions: buildExts(editorPrefs),
+      });
+      const freshView = new EditorView({ state, parent: host });
+      viewRef.current = freshView;
+      if (gotoLine) jumpToLine(freshView, gotoLine);
+    } finally {
+      creatingRef.current = false;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editorPrefs]);
 
   // ── Save ───────────────────────────────────────────────────────────────
   const handleSave = useCallback(async () => {

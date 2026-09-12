@@ -27,9 +27,32 @@ export function AgentMessage({ event, agentName, agentColor }: Props) {
   const content = isUser ? event.content?.slice(7) : event.content; // strip "[User] "
   const time = formatTime(event.timestamp);
 
-  // Thinking / streaming are handled by the transient typing indicator.
-  if (event.type === 'thinking' || event.type === 'streaming') {
+  // Thinking events are shown via the transient typing indicator only.
+  if (event.type === 'thinking') {
     return null;
+  }
+
+  // Live streaming bubble: the adapter reuses the SAME event id as text
+  // grows, so this bubble updates in place (replace, not append) until the
+  // part completes and a persistent `message` event replaces it.
+  if (event.type === 'streaming') {
+    return (
+      <div className="aw-bubble-row agent">
+        {agentName && (
+          <div className="aw-bubble-agent" style={{ color: agentColor || undefined }}>
+            {agentName}
+          </div>
+        )}
+        <div className="aw-bubble agent">
+          <div className="aw-bubble-text">
+            {content}
+            <span className="aw-caret" aria-hidden="true">
+              ▍
+            </span>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   if (event.type === 'tool_call') {

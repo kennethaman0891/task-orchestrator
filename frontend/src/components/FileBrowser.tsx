@@ -7,6 +7,16 @@ import { FolderIcon, FileIcon } from '../lib/treeIcons';
 import { usePointerFileDrag, type PointerDragItem } from '../hooks/usePointerFileDrag';
 import { CreateItemModal } from './CreateItemModal';
 
+// A single hit from GET /api/search — filename matches (kind: 'name') or
+// content matches (kind: 'content').
+export interface SearchHit {
+  file: string;
+  line: number;
+  content: string;
+  match?: string;
+  kind: 'name' | 'content';
+}
+
 // ── API helpers for file/folder operations ────────────────────────────────
 // NOTE: must prefix with apiBase() so requests reach the sidecar in BOTH dev
 // (Vite proxy on :1420) and release/Tauri mode (served from tauri://localhost,
@@ -205,7 +215,7 @@ export function FileBrowser({ onOpenFile, onToast = () => {}, initialPath, onDro
       <div className="fb-no-path">
         <p>No project folder set</p>
         <span className="fb-no-path-hint">
-          Click the 📁 path below the workspace name in the sidebar to set your project folder
+          Click the folder path below the workspace name in the sidebar to set your project folder
         </span>
       </div>
     );
@@ -386,7 +396,6 @@ function FileTree({
   setCreateModal,
   openCreateFileModal,
   openCreateFolderModal,
-  filter,
 }: {
   path: string;
   setPath: (p: string) => void;
@@ -403,7 +412,6 @@ function FileTree({
   setCreateModal: (v: { type: 'file' | 'folder'; contextPath?: string } | null) => void;
   openCreateFileModal: () => void;
   openCreateFolderModal: () => void;
-  filter?: string;
 }) {
   const [files, setFiles] = useState<FileEntry[] | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -412,7 +420,41 @@ function FileTree({
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [dragOver, setDragOver] = useState(false);
-  const [filterQuery, setFilterQuery] = useState('');
+  // ── File SEARCH (replaces the old directory-local name filter) ──────────
+  // 2+ characters triggers a debounced /api/search (names_only) scoped to
+  // THIS folder — returns ONLY filename matches as a flat list of the files
+  // whose name contains the query. Clearing returns to the normal tree.
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<SearchHit[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const searchSeq = useRef(0);
+
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) {
+      searchSeq.current++;
+      setSearchResults(null);
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
+    const seq = ++searchSeq.current;
+    const t = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `${apiBase()}/api/search?query=${encodeURIComponent(q)}&path=${encodeURIComponent(path)}&max_results=50&names_only=1`,
+        );
+        const j = await res.json();
+        if (seq !== searchSeq.current) return; // stale response — drop it
+        setSearchResults(j.results || []);
+      } catch {
+        if (seq === searchSeq.current) setSearchResults([]);
+      } finally {
+        if (seq === searchSeq.current) setSearching(false);
+      }
+    }, 350);
+    return () => clearTimeout(t);
+  }, [searchQuery, path]);
   // Track whether a double-click is imminent so onClick doesn't open the file
   // while the user is trying to rename it.
   const pendingDblClickRef = useRef(false);
@@ -541,26 +583,50 @@ function FileTree({
 
   // Show error state when the API call failed
   if (error) {
+    const isPerm = /\b(permission denied|not permitted|denied|eacces)\b/i.test(error);
     return (
       <div className="fb-error">
-        <span className="fb-error-icon">⚠</span>
+        <span className="fb-error-icon">
+          <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M12 3 1.8 20.5h20.4L12 3z"
+              fill="#e8a33d"
+              opacity="0.95"
+            />
+            <path d="M12 9.5v5" stroke="#0d0f0d" strokeWidth="1.8" strokeLinecap="round" fill="none" />
+            <circle cx="12" cy="17.4" r="1.15" fill="#0d0f0d" />
+          </svg>
+        </span>
         <span className="fb-error-msg">{error}</span>
+        {isPerm && (
+          <button
+            className="fb-retry-btn"
+            onClick={() =>
+              window.open(
+                'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles',
+                '_self',
+              )
+            }
+          >
+            Open System Settings
+          </button>
+        )}
         <button className="fb-retry-btn" onClick={refresh}>
           Retry
         </button>
+        {isPerm && (
+          <div className="fb-error-hint">
+            macOS is blocking tto from reading this folder. Open System Settings → Privacy &amp;
+            Security → Full Disk Access, add <span className="mono">tto</span>, and try again.
+          </div>
+        )}
       </div>
     );
   }
 
   const dirs = files.filter((f) => f.is_dir);
   const fileItems = files.filter((f) => !f.is_dir);
-
-  // Root level owns the filter query; nested levels inherit the ancestor's
-  // query via the `filter` prop so expanding a dir keeps the filter applied.
-  const query = filter ?? filterQuery;
-  const q = query.trim().toLowerCase();
-  const showingDirs = q ? dirs.filter((d) => d.name.toLowerCase().includes(q)) : dirs;
-  const showingFiles = q ? fileItems.filter((f) => f.name.toLowerCase().includes(q)) : fileItems;
+  const isSearching = searchQuery.trim().length >= 2;
 
   return (
     <>
@@ -580,31 +646,35 @@ function FileTree({
             <span className="fb-tb-path" title={path}>
               {path}
             </span>
-            <div className="fb-filter">
+            <div className="fb-search">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="M21 21l-4.3-4.3" strokeLinecap="round" />
+              </svg>
               <input
-                className="fb-filter-input"
-                placeholder="Filter files…"
-                value={filterQuery}
-                onChange={(e) => setFilterQuery(e.target.value)}
+                className="fb-search-input"
+                placeholder="Search files…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
                 spellCheck={false}
               />
-              {filterQuery && (
+              {searchQuery && (
                 <button
                   className="fb-filter-clear"
-                  title="Clear filter"
-                  onClick={() => setFilterQuery('')}
+                  title="Clear search"
+                  onClick={() => setSearchQuery('')}
                 >
                   ✕
                 </button>
               )}
-              {q && <span className="fb-filter-count">{(showingDirs.length + showingFiles.length) === 1 ? '1 match' : `${showingDirs.length + showingFiles.length} matches`}</span>}
+              {searching && <span className="fb-filter-count">…</span>}
             </div>
             <span className="fb-tb-actions">
               <button className="fb-tb-btn" title="New file" onClick={openCreateFileModal}>
-                📄
+                <FileIcon name="new-file" />
               </button>
               <button className="fb-tb-btn" title="New folder" onClick={openCreateFolderModal}>
-                📁
+                <FolderIcon open={false} />
               </button>
               <button className="fb-tb-btn" title="Refresh" onClick={refresh}>
                 ↺
@@ -612,6 +682,33 @@ function FileTree({
             </span>
           </div>
         )}
+        {isSearching ? (
+          <div className="fb-search-results">
+            {searching ? (
+              <div className="sidebar-placeholder">Searching…</div>
+            ) : searchResults && searchResults.length > 0 ? (
+              searchResults.map((r) => {
+                const name = r.file.split(/[/\\]/).pop() || r.file;
+                return (
+                  <div
+                    key={r.file}
+                    className="fb-item fb-search-hit"
+                    onClick={() => onOpenFile(r.file, name)}
+                    title={r.file}
+                  >
+                    <span className="fb-ic">
+                      <FileIcon name={name} />
+                    </span>
+                    <span className="fb-name">{name}</span>
+                  </div>
+                );
+              })
+            ) : (
+              <div className="fb-search-empty">No results found</div>
+            )}
+          </div>
+        ) : (
+          <>
         {depth > 0 && (
           <div
             className="fb-back"
@@ -642,7 +739,7 @@ function FileTree({
           </div>
         )}
         {loading && <div className="sidebar-placeholder">Loading...</div>}
-        {showingDirs.map((d) => {
+        {dirs.map((d) => {
           const full = path ? `${path}/${d.name}` : d.name;
           const isOpen = !!expanded[full];
           return (
@@ -702,7 +799,7 @@ function FileTree({
             </div>
           );
         })}
-        {showingDirs.map((d) => {
+        {dirs.map((d) => {
           const full = path ? `${path}/${d.name}` : d.name;
           if (!expanded[full]) return null;
           return (
@@ -723,12 +820,11 @@ function FileTree({
                 setCreateModal={setCreateModal}
                 openCreateFileModal={openCreateFileModal}
                 openCreateFolderModal={openCreateFolderModal}
-                filter={query}
               />
             </div>
           );
         })}
-        {showingFiles.map((f) => {
+        {fileItems.map((f) => {
           const full = path ? `${path}/${f.name}` : f.name;
           return (
             <div
@@ -788,6 +884,8 @@ function FileTree({
             </div>
           );
         })}
+          </>
+        )}
       </div>
     </>
   );

@@ -8,6 +8,7 @@ interface Props {
   agents?: Array<{ id: string; name: string; icon: string }>;
   activeAgentId?: string;
   onAgentChange?: (id: string) => void;
+  onModelChange?: (model: string) => void;
 }
 
 export function AgentComposer({
@@ -17,6 +18,8 @@ export function AgentComposer({
   model,
   agents,
   activeAgentId,
+  onAgentChange,
+  onModelChange,
 }: Props) {
   const [value, setValue] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -53,7 +56,17 @@ export function AgentComposer({
     <div className="aw-composer" role="form" aria-label="Agent message composer">
       <div className="aw-composer-top">
         <div className="aw-composer-model">
-          {model && <span className="aw-composer-model-name">{model}</span>}
+          <select
+            className="aw-composer-model-select"
+            value={model || ''}
+            onChange={(e) => onModelChange?.(e.target.value)}
+            aria-label="Model"
+            title="Model for the next message"
+          >
+            <option value="">fast default (omniroute local)</option>
+            <option value="auto/coding:free">auto/coding:free</option>
+            <option value="omniroute/auto/best-coding-fast">omniroute/auto/best-coding-fast</option>
+          </select>
         </div>
         <div className="aw-composer-hint">
           {isStreaming ? (
@@ -96,7 +109,7 @@ export function AgentComposer({
             <button
               key={agent.id}
               className={`aw-agent-chip ${activeAgentId === agent.id ? 'active' : ''}`}
-              onClick={() => {}}
+              onClick={() => onAgentChange?.(agent.id)}
               title={agent.name}
               aria-label={`Switch to ${agent.name}`}
               aria-pressed={activeAgentId === agent.id}

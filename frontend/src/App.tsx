@@ -7,7 +7,8 @@ import { PlannerView } from './components/PlannerView';
 import { WorkspaceTaskCenter } from './components/WorkspaceTaskCenter';
 import { KanbanBoard } from './components/KanbanBoard';
 import { RemoteControlPanel } from './components/RemoteControlPanel';
-import { CodeEditor, fileIcon, markDiscardOnClose } from './components/CodeEditor';
+import { CodeEditor, markDiscardOnClose } from './components/CodeEditor';
+import { FileIcon } from './lib/treeIcons';
 import { TokenUsage } from './components/TokenUsage';
 import { Toast, type ToastState } from './components/Toast';
 import { WorkspaceBar, type View } from './components/WorkspaceBar';
@@ -202,6 +203,9 @@ export default function App() {
   const [egoLite, setEgoLite] = useState<EgoLiteStatus | null>(null);
   const [openFiles, setOpenFiles] = useState<{ path: string; name: string; dirty?: boolean }[]>([]);
   const [activeFile, setActiveFile] = useState<string | null>(null);
+  // Collapses the editor half of the right panel (chevron toggle) so the
+  // control panel can take the full height when the editor isn't needed.
+  const [editorCollapsed, setEditorCollapsed] = useState(false);
   // Bumped on every goto-line request — forces the editor to remount (via its
   // key) so re-clicking the SAME search result / terminal link re-jumps.
   const [gotoNonce, setGotoNonce] = useState(0);
@@ -1021,30 +1025,64 @@ export default function App() {
       // Auto-focus the first terminal
       if (created.length > 0) setFocusedTerminal(created[0]);
     } else {
-      // Web fallback: bind panes to live sidecar terminals, skipping stale
-      // ttys the sidecar may still list but can no longer launch into.
-      const ttys = list.filter((t) => !isClosed(unifiedTerminals[t]));
-      ws.panes.forEach((p, i) => {
-        if (ttys[i]) assignPane(ws.id, p.id, ttys[i]);
-      });
-      const launchWithLog = (tty: string, cmd: string) =>
-        launchCli(tty, cmd).catch((e) => console.warn(`[tto] web launch failed on ${tty}:`, e));
-      if (ws.projectPath) {
-        for (const tty of ttys) {
-          launchWithLog(tty, `cd ${JSON.stringify(ws.projectPath)} && clear`);
-          await new Promise((r) => setTimeout(r, 150));
+      // Browser mode: create real in-page PTYs through the sidecar's
+      // /ws/term WebSocket (tauri.create falls back to the browser transport
+      // when not inside Tauri). Closing the socket kills the PTY.
+      const created: string[] = [];
+      for (const pane of ws.panes) {
+        try {
+          const meta = await tauri.create(
+            ws.projectPath || undefined,
+            ws.id,
+            INITIAL_TERMINAL_COLS,
+            INITIAL_TERMINAL_ROWS,
+          );
+          assignPane(ws.id, pane.id, meta.id);
+          created.push(meta.id);
+        } catch (e) {
+          console.warn(`[tto] browser terminal_create failed for pane ${pane.id}:`, e);
+          /* pane stays empty */
         }
       }
-      if (config.command && execOk) {
+      if (created.length > 0) {
         // Stagger CLI launches — same contention as the Tauri path.
-        await new Promise((r) => setTimeout(r, 300));
-        let wi = 0;
-        for (const tty of ttys) {
-          launchWithLog(tty, config.command);
-          if (++wi < ttys.length) await new Promise((r) => setTimeout(r, 200));
+        if (config.command && execOk) {
+          await new Promise((r) => setTimeout(r, 300));
+          for (const sid of created) {
+            try {
+              await tauri.sendCommand(sid, normalizeClaudeFresh(config.command));
+              recentSessionsRef.current.set(sid, Date.now());
+            } catch (e) {
+              console.warn(`[tto] browser launch command failed on ${sid}:`, e);
+            }
+            await new Promise((r) => setTimeout(r, 200));
+          }
         }
+        setFocusedTerminal(created[0]);
+      } else {
+        // Nothing created — fall back to binding live sidecar terminals.
+        const ttys = list.filter((t) => !isClosed(unifiedTerminals[t]));
+        ws.panes.forEach((p, i) => {
+          if (ttys[i]) assignPane(ws.id, p.id, ttys[i]);
+        });
+        const launchWithLog = (tty: string, cmd: string) =>
+          launchCli(tty, cmd).catch((e) => console.warn(`[tto] web launch failed on ${tty}:`, e));
+        if (ws.projectPath) {
+          for (const tty of ttys) {
+            launchWithLog(tty, `cd ${JSON.stringify(ws.projectPath)} && clear`);
+            await new Promise((r) => setTimeout(r, 150));
+          }
+        }
+        if (config.command && execOk) {
+          await new Promise((r) => setTimeout(r, 300));
+          let wi = 0;
+          for (const tty of ttys) {
+            launchWithLog(tty, config.command);
+            if (++wi < ttys.length) await new Promise((r) => setTimeout(r, 200));
+          }
+        }
+        if (ttys.length > 0) setFocusedTerminal(ttys[0]);
       }
-      if (ttys.length > 0) setFocusedTerminal(ttys[0]);
     }
 
     setView('grid');
@@ -1223,7 +1261,7 @@ export default function App() {
       showToast(`Creating ${count} terminal${count > 1 ? 's' : ''}…`);
 
       let createdCount = 0;
-      if (isTauri()) {
+      {
         const created: string[] = [];
         for (const tp of targetPanes) {
           try {
@@ -1304,7 +1342,7 @@ export default function App() {
       const targetPanes = emptyPanes.slice(0, count);
       showToast(`Creating ${count} terminal${count > 1 ? 's' : ''}…`);
       let createdCount = 0;
-      if (isTauri()) {
+      {
         const created: string[] = [];
         for (const tp of targetPanes) {
           try {
@@ -2579,8 +2617,10 @@ export default function App() {
                     overflow: 'hidden',
                   }}
                 >
-                  {/* ── Control panel: fixed height, never grows ── */}
-                  <div style={{ flex: 'none', overflowY: 'auto', minHeight: 0 }}>
+                  {/* ── Control panel: capped height, scrolls internally so the bottom
+                cards (Task Summary / Token Usage) are never cut off. Grows to
+                fill when the editor is collapsed. ── */}
+                  <div style={{ flex: editorCollapsed ? '1 1 0%' : '0 1 42%', overflowY: 'auto', minHeight: 0 }}>
                     <WorkspaceControlPanel
                       workspaces={workspaces}
                       activeId={activeId}
@@ -2625,14 +2665,13 @@ export default function App() {
                     />
                   </div>
                   {/* ── Editor: fills remaining space, scrollable ── */}
-                  {activeFile &&
-                    (() => {
-                      const file = openFiles.find((f) => f.path === activeFile);
-                      return file ? (
+                  {(() => {
+                    const file = openFiles.find((f) => f.path === activeFile);
+                    return (
                         <div
                           className="editor-section"
                           style={{
-                            flex: '1 1 0%',
+                            flex: editorCollapsed ? '0 0 34px' : '1 1 0%',
                             minHeight: 0,
                             display: 'flex',
                             flexDirection: 'column',
@@ -2640,7 +2679,23 @@ export default function App() {
                             borderTop: '1px solid var(--border)',
                           }}
                         >
-                          {openFiles.length > 1 && (
+                          {/* Collapse toolbar (always visible so the half can be
+                              pulled down when not needed) */}
+                          <div className="editor-toolbar">
+                            <button
+                              className="editor-collapse-toggle"
+                              onClick={() => setEditorCollapsed((c) => !c)}
+                              title={editorCollapsed ? 'Expand editor' : 'Collapse editor'}
+                              aria-expanded={!editorCollapsed}
+                            >
+                              <span className={`editor-chevron${editorCollapsed ? ' collapsed' : ''}`}>▾</span>
+                              <span>{editorCollapsed ? 'Show editor' : 'Hide editor'}</span>
+                            </button>
+                          </div>
+                          {!editorCollapsed &&
+                            (file ? (
+                              <>
+                                {openFiles.length > 1 && (
                             <div className="editor-tabs" style={{ flex: 'none' }}>
                               {openFiles.map((f) => (
                                 <button
@@ -2648,7 +2703,7 @@ export default function App() {
                                   className={`editor-tab ${f.path === activeFile ? 'active' : ''}${f.dirty ? ' dirty' : ''}`}
                                   onClick={() => setActiveFile(f.path)}
                                 >
-                                  <span className="editor-tab-icon">{fileIcon(f.name)}</span>
+                                  <span className="editor-tab-icon"><FileIcon name={f.name} /></span>
                                   {f.dirty && <span className="dirty-dot">●</span>}
                                   {f.name}
                                   <span
@@ -2664,10 +2719,10 @@ export default function App() {
                               ))}
                             </div>
                           )}
-                          <div style={{ flex: '1 1 0%', minHeight: 0, overflow: 'hidden' }}>
+                          <div style={{ flex: '1 1 0%', minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
                             <CodeEditor
                               key={`${activeFile}:${gotoNonce}`}
-                              path={activeFile}
+                              path={file.path}
                               name={file.name}
                               gotoLine={(window as any).__tto_pending_goto_line || undefined}
                               onChange={(dirty) => {
@@ -2681,8 +2736,18 @@ export default function App() {
                               onToast={showToast}
                             />
                           </div>
+                              </>
+                            ) : (
+                              <div className="editor-empty">
+                                <div className="editor-empty-icon"><FileIcon name="file" /></div>
+                                <div className="editor-empty-title">No file open</div>
+                                <div className="editor-empty-hint">
+                                  Open a file from Browse, or drop one here
+                                </div>
+                              </div>
+                            ))}
                         </div>
-                      ) : null;
+                      );
                     })()}
                 </div>
               }
@@ -3004,7 +3069,7 @@ export default function App() {
             </div>
           ) : view === 'agent' ? (
             /* ── AGENT WORKSPACE ── */
-            <AgentWorkspace />
+            <AgentWorkspace projectPath={activeWs?.projectPath} />
           ) : view === 'devices' ? (
             /* ── DEVICES (remote access / gateway) ── */
             <DevicesView onToast={showToast} />
@@ -3069,7 +3134,7 @@ export default function App() {
                               className={`editor-tab ${f.path === activeFile ? 'active' : ''}`}
                               onClick={() => setActiveFile(f.path)}
                             >
-                              <span className="editor-tab-icon">{fileIcon(f.name)}</span>
+                              <span className="editor-tab-icon"><FileIcon name={f.name} /></span>
                               {f.name}
                               <span
                                 className="editor-tab-close"
@@ -3243,7 +3308,12 @@ export default function App() {
         />
       )}
 
-      {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && (
+        <SettingsModal
+          onClose={() => setSettingsOpen(false)}
+          activeWorkspace={activeWs?.projectPath || ''}
+        />
+      )}
 
       {gitPanelOpen && (
         <div className="git-panel-overlay">

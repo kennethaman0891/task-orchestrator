@@ -8,7 +8,7 @@ import {
   initGitRepo,
   type GitStatus,
 } from '../api/client';
-import { fileIcon } from './CodeEditor';
+import { FileIcon } from '../lib/treeIcons';
 
 interface Props {
   onToast?: (msg: string, error?: boolean) => void;
@@ -174,7 +174,7 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
           <div className="git-section-title">Staged Changes</div>
           {stagedFiles.slice(0, 20).map((f) => (
             <div key={f.path} className="git-file-row staged">
-              <span className="git-file-icon">{fileIcon(f.path)}</span>
+              <span className="git-file-icon"><FileIcon name={f.path} /></span>
               <span
                 className="git-file-name"
                 onClick={() => {
@@ -203,7 +203,7 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
           {changedFiles.slice(0, 20).map((f) => (
             <div key={f.path} className="git-file-row">
               <span className="git-status-tag">{f.status}</span>
-              <span className="git-file-icon">{fileIcon(f.path)}</span>
+              <span className="git-file-icon"><FileIcon name={f.path} /></span>
               <span
                 className="git-file-name"
                 onClick={() => {
@@ -227,7 +227,7 @@ export function GitSourceControl({ onToast, onOpenFile, workspacePath }: Props) 
           <div className="git-section-title">Untracked ({untrackedFiles.length})</div>
           {untrackedFiles.slice(0, 10).map((f) => (
             <div key={f.path} className="git-file-row untracked">
-              <span className="git-file-icon">{fileIcon(f.path)}</span>
+              <span className="git-file-icon"><FileIcon name={f.path} /></span>
               <span className="git-file-name">{f.path}</span>
               <button className="git-action-btn" onClick={() => handleStage(f.path)}>
                 +

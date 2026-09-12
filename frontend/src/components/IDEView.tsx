@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
-import { CodeEditor, fileIcon } from './CodeEditor';
+import { CodeEditor } from './CodeEditor';
 import { FolderIcon, FileIcon } from '../lib/treeIcons';
 import { SearchPanel } from './SearchPanel';
 import { GitSourceControl } from './GitSourceControl';
@@ -17,7 +17,7 @@ import type { TerminalEntry } from '../types';
 import type { Workspace } from '../workspace';
 import { extractDropPaths } from '../terminal/dropPaths';
 import { permGuard } from '../lib/permGuard';
-import { termName } from '../lib/format';
+import { termName, splitPath } from '../lib/format';
 import { isTauri } from '../api/base';
 import { tauri } from '../terminal/channels';
 
@@ -91,6 +91,302 @@ interface Props {
   browserHistoryIndex?: number;
 }
 
+// ── Title-bar breadcrumb (VS Code style) ──────────────────────────────────
+// Splits the active file into path segments: EVERY segment (folder crumbs AND
+// the file crumb) opens its own click-to-open dropdown listing that segment's
+// directory contents (files + folders, drill-down enabled).
+
+/** Sentinel index used for the FILE segment's dropdown (distinct from -1 =
+ *  the "…" collapse chip and 0..n for the folder crumbs). */
+const FILE_CRUMB = -2;
+
+interface CrumbRow {
+  path: string;
+  name: string;
+  isDir: boolean;
+  fileSize: number | null;
+}
+
+// Lazily-loaded per-directory listings, cached so reopening a dropdown is
+// instant. Cleared on rename so it never shows stale names.
+const crumbDirCache = new Map<string, Promise<CrumbRow[]>>();
+
+function fetchCrumbDir(dirPath: string): Promise<CrumbRow[]> {
+  let p = crumbDirCache.get(dirPath);
+  if (!p) {
+    p = (async () => {
+      const result = await listFiles(dirPath);
+      const rows: CrumbRow[] = (result.files || []).map((e: FileEntry) => ({
+        path: dirPath ? `${dirPath}/${e.name}` : e.name,
+        name: e.name,
+        isDir: e.is_dir,
+        fileSize: e.size ?? null,
+      }));
+      return [...rows].sort((a, b) => {
+        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+        return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+      });
+    })().catch(() => [] as CrumbRow[]);
+    crumbDirCache.set(dirPath, p);
+  }
+  return p;
+}
+
+// ── Rename / delete for the IDE tree's right-click menu ───────────────────
+// Same API + toast behaviour as the FileBrowser sidebar (fb-context-menu).
+async function ideRenameItem(
+  fullPath: string,
+  newName: string,
+  _isDir: boolean,
+  onToast: (msg: string, error?: boolean) => void,
+  refresh: () => void,
+): Promise<boolean> {
+  const newFull = fullPath.slice(0, fullPath.lastIndexOf('/') + 1) + newName;
+  try {
+    const res = await fetch(apiBase() + '/api/file/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: fullPath, new_path: newFull }),
+    });
+    if (!res.ok) {
+      let msg = `Rename failed (HTTP ${res.status})`;
+      try {
+        const j = await res.json();
+        if (j.detail) msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail);
+        else if (j.message) msg = j.message;
+      } catch {
+        /* non-JSON body */
+      }
+      onToast(msg, true);
+      return false;
+    }
+    onToast(`Renamed to "${newName}"`);
+    refresh();
+    return true;
+  } catch (e: any) {
+    onToast(`Rename failed: ${e?.message || 'network error'}`, true);
+    return false;
+  }
+}
+
+async function ideDeleteItem(
+  fullPath: string,
+  isDir: boolean,
+  onToast: (msg: string, error?: boolean) => void,
+): Promise<boolean> {
+  try {
+    const res = await fetch(apiBase() + `/api/file/delete?path=${encodeURIComponent(fullPath)}`, {
+      method: 'DELETE',
+    });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.detail || j.message || 'Failed');
+    onToast(`Deleted ${isDir ? 'folder' : 'file'} "${fullPath.split('/').pop() || ''}"`);
+    return true;
+  } catch (e: any) {
+    onToast(`Failed to delete: ${e.message}`, true);
+    return false;
+  }
+}
+
+/** One dropdown menu anchored below a crumb pill. Supports drilling into
+ *  subfolders (VS Code style) and returning back up. When `currentPath` is
+ *  given, the matching row is highlighted as the currently-open file. */
+function CrumbMenu({
+  dirPath,
+  onPickFile,
+  currentPath,
+}: {
+  dirPath: string;
+  onPickFile: (path: string, name: string) => void;
+  currentPath?: string;
+}) {
+  const [stack, setStack] = useState<string[]>([dirPath]);
+  const [rows, setRows] = useState<CrumbRow[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const gen = useRef(0);
+
+  useEffect(() => {
+    const g = ++gen.current;
+    setRows(null);
+    setLoading(true);
+    fetchCrumbDir(stack[stack.length - 1]).then((r) => {
+      if (g !== gen.current) return; // stale navigation — drop
+      setRows(r);
+      setLoading(false);
+    });
+  }, [stack]);
+
+  const drill = (row: CrumbRow) => setStack((s) => [...s, row.path]);
+  const goBack = () => setStack((s) => (s.length > 1 ? s.slice(0, -1) : s));
+
+  return (
+    <div className="ide-crumb-menu">
+      {stack.length > 1 && (
+        <div className="ide-crumb-row ide-crumb-back" onClick={goBack} role="button">
+          <span className="ide-crumb-back-icon">↑</span>
+          <span className="ide-crumb-name">…</span>
+        </div>
+      )}
+      {loading && rows === null ? (
+        <div className="ide-crumb-loading">Loading…</div>
+      ) : !rows || rows.length === 0 ? (
+        <div className="ide-crumb-empty">(empty)</div>
+      ) : (
+        rows.map((r) => (
+          <div
+            key={r.path}
+            className={`ide-crumb-row${r.isDir ? ' dir' : ''}${
+              currentPath && r.path === currentPath ? ' current' : ''
+            }`}
+            onClick={() => (r.isDir ? drill(r) : onPickFile(r.path, r.name))}
+            role="button"
+            title={r.path}
+          >
+            <span className="ide-crumb-icon">
+              {r.isDir ? (
+                <FolderIcon open={false} />
+              ) : (
+                <FileIcon name={r.name} />
+              )}
+            </span>
+            <span className="ide-crumb-name">{r.name}</span>
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+
+function TitleBreadcrumb({
+  activeFile,
+  projectPath,
+  handleOpenFile,
+}: {
+  activeFile: string;
+  projectPath?: string;
+  handleOpenFile: (path: string, name: string, lineNumber?: number) => void;
+}) {
+  const [openIdx, setOpenIdx] = useState<number | null>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  const abs = activeFile;
+
+  // Folder crumbs above the file, rebuilt progressively so each carries its
+  // own absolute dir. Pruned to the project root when projectPath is known.
+  const crumbs = useMemo(() => {
+    const sep = abs.includes('\\') ? '\\' : '/';
+    const parts = abs.split(sep).filter(Boolean);
+    if (parts.length === 0) return [];
+    const rootParts = splitPath(projectPath || '');
+    const start = /^[a-zA-Z]:/.test(abs) ? 1 : 0;
+    const end = parts.length - 1; // last part is the file itself
+    let acc = abs.startsWith(sep) ? sep : /^[a-zA-Z]:/.test(abs) ? parts[0] + sep : '';
+    const out: { label: string; dir: string }[] = [];
+    for (let i = start; i < end; i++) {
+      acc = (acc && !acc.endsWith(sep) ? acc + sep : acc) + parts[i];
+      out.push({ label: parts[i], dir: acc });
+    }
+    // Hide ancestors of the project root (breadcrumb starts AT the project).
+    if (rootParts.length > 0) {
+      const rootPath = projectPath!.replace(/\/+$/, '');
+      const firstIdx = out.findIndex((c) => c.dir === rootPath);
+      if (firstIdx >= 0) return out.slice(firstIdx);
+    }
+    return out;
+  }, [abs, projectPath]);
+
+  const fileName = abs.split(/[/\\]/).filter(Boolean).pop() || abs;
+
+  // Absolute dir containing the file (for rename).
+  const parentDir = useMemo(() => {
+    const parts = splitPath(abs);
+    parts.pop();
+    if (parts.length === 0) return projectPath ? projectPath.replace(/\/+$/, '') : '';
+    if (abs.startsWith('/')) return '/' + parts.join('/');
+    if (/^[a-zA-Z]:/.test(abs)) return parts.join('\\');
+    return parts.join('/');
+  }, [abs, projectPath]);
+
+  // Show at most the LAST 3 folder crumbs; anything earlier collapses into
+  // a single "…" chip whose dropdown still lists the first (deepest-shown) dir.
+  const shown = crumbs.length > 3 ? crumbs.slice(crumbs.length - 3) : crumbs;
+  const collapsed = crumbs.length > 3 ? crumbs.slice(0, crumbs.length - 3) : null;
+
+  // Close any open dropdown when clicking outside the breadcrumb.
+  useEffect(() => {
+    if (openIdx === null) return;
+    const onDown = (e: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpenIdx(null);
+      }
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [openIdx]);
+
+  const toggleCrumb = (idx: number) => {
+    setOpenIdx((cur) => (cur === idx ? null : idx));
+  };
+
+  /** Pick a file from a dropdown: open it AND close the menu (VS Code behaviour). */
+  const pickFile = (path: string, name: string) => {
+    handleOpenFile(path, name);
+    setOpenIdx(null);
+  };
+
+  if (crumbs.length === 0) return null;
+
+  return (
+    <div className="ide-crumbs" ref={wrapRef}>
+      {collapsed && collapsed.length > 0 && (
+        <div className="ide-crumb-item">
+          <button
+            className={`ide-crumb-pill${openIdx === -1 ? ' open' : ''}`}
+            onClick={() => toggleCrumb(-1)}
+            title={collapsed[0].dir}
+          >
+            …
+          </button>
+          {openIdx === -1 && (
+            <CrumbMenu dirPath={collapsed[0].dir} onPickFile={pickFile} />
+          )}
+        </div>
+      )}
+      {shown.map((c, i) => {
+        const idx = i + (collapsed ? 1 : 0);
+        return (
+          <div className="ide-crumb-item" key={c.dir}>
+            {(collapsed || i > 0) && <span className="ide-crumb-sep">›</span>}
+            <button
+              className={`ide-crumb-pill${openIdx === idx ? ' open' : ''}`}
+              onClick={() => toggleCrumb(idx)}
+              title={c.dir}
+            >
+              {c.label}
+            </button>
+            {openIdx === idx && (
+              <CrumbMenu dirPath={c.dir} onPickFile={pickFile} />
+            )}
+          </div>
+        );
+      })}
+      <div className="ide-crumb-item ide-crumb-file-item">
+        <span className="ide-crumb-sep">›</span>
+        <button
+          className={`ide-crumb-file-pill${openIdx === FILE_CRUMB ? ' open' : ''}`}
+          onClick={() => toggleCrumb(FILE_CRUMB)}
+          title={`${abs} — click to browse sibling files`}
+        >
+          {fileName}
+        </button>
+        {openIdx === FILE_CRUMB && parentDir && (
+          <CrumbMenu dirPath={parentDir} currentPath={abs} onPickFile={pickFile} />
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function IDEView({
   openFiles,
   activeFile,
@@ -138,6 +434,31 @@ export function IDEView({
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(new Set());
   const [sidebarWidth, setSidebarWidth] = useState(240);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Right-click (context) menu on the file tree — Rename / Delete like the
+  // FileBrowser sidebar.
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    target: TreeNode;
+  } | null>(null);
+
+  // Dismiss the tree context menu on outside click / Escape.
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onDown = (e: PointerEvent) => {
+      const el = document.querySelector('.ide-context-menu');
+      if (el && !el.contains(e.target as Node)) setCtxMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtxMenu(null);
+    };
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctxMenu]);
   // True while a drag (file from sidebar/OS) hovers the editor-center area —
   // drives the dashed "Drop to open file" overlay (see .ide-editor-drop).
   const [editorDragOver, setEditorDragOver] = useState(false);
@@ -421,6 +742,21 @@ export function IDEView({
         return next;
       });
     }
+  };
+
+  /** Right-click on a tree row → position the context menu (viewport-snapped). */
+  const handleTreeContextMenu = (node: TreeNode, x: number, y: number) => {
+    setCtxMenu({
+      x: Math.min(x, window.innerWidth - 180),
+      y: Math.min(y, window.innerHeight - 160),
+      target: node,
+    });
+  };
+
+  /** Re-fetch the tree after a rename/delete and dismiss the menu. */
+  const refreshTreeAfterFsChange = () => {
+    setCtxMenu(null);
+    if (projectPath) loadFileTree(projectPath);
   };
 
   const updateNode = (nodes: TreeNode[], targetPath: string, updated: TreeNode): TreeNode[] => {
@@ -869,7 +1205,13 @@ export function IDEView({
         </div>
         <div className="ide-titlebar-center">
           <span className="ide-brand">TTO IDE</span>
-          {activeFile && <span className="ide-titlebar-file">{activeFile}</span>}
+          {activeFile && (
+            <TitleBreadcrumb
+              activeFile={activeFile}
+              projectPath={projectPath}
+              handleOpenFile={handleOpenFile}
+            />
+          )}
         </div>
       </div>
 
@@ -1109,9 +1451,11 @@ export function IDEView({
                 <FileTree
                   nodes={fileTree}
                   onFileClick={handleFileClick}
+                  onContextMenu={handleTreeContextMenu}
                   activeFile={activeFile}
                   expandedDirs={expandedDirs}
                   loadingDirs={loadingDirs}
+                  searchRoot={projectPath}
                 />
               )
             )}
@@ -1132,7 +1476,6 @@ export function IDEView({
                 workspacePath={projectPath}
               />
             )}{' '}
-            {sidebarTab === 'settings' && <SettingsContent onToast={onToast} />}
             {sidebarTab === 'golive' && (
               <GoLivePanel
                 projectPath={projectPath}
@@ -1304,20 +1647,20 @@ export function IDEView({
               </div>
             )}
         </div>
-        </div>
-
-        {/* Resize Handle */}
-        <div
-          className={`ide-resize-h${sidebarHidden ? ' hidden' : ''}`}
-          onMouseDown={handleResizeH}
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="Resize sidebar"
-        >
-          <div className="ide-handle-lines">
-            <span />
-            <span />
-            <span />
+          {/* Resize Handle — inside .ide-sidebar so it anchors to the left
+              bar's edge (seam with the editor), not the far right of the IDE. */}
+          <div
+            className={`ide-resize-h${sidebarHidden ? ' hidden' : ''}`}
+            onMouseDown={handleResizeH}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize sidebar"
+          >
+            <div className="ide-handle-lines">
+              <span />
+              <span />
+              <span />
+            </div>
           </div>
         </div>
 
@@ -1331,7 +1674,7 @@ export function IDEView({
                 className={`ide-tab ${f.path === activeFile ? 'active' : ''}${f.dirty ? ' dirty' : ''}`}
                 onClick={() => setActiveFile(f.path)}
               >
-                <span className="ide-tab-icon">{fileIcon(f.name)}</span>
+                <span className="ide-tab-icon"><FileIcon name={f.name} /></span>
                 <span className="ide-tab-name">{f.name}</span>
                 {f.dirty && <span className="dirty-dot-mini">●</span>}
                 <span
@@ -1639,7 +1982,87 @@ export function IDEView({
         </div>
       </div>
 
-      {settingsOpen && <SettingsModal onClose={() => setSettingsOpen(false)} />}
+      {settingsOpen && (
+        <SettingsModal
+          onClose={() => setSettingsOpen(false)}
+          activeWorkspace={activeWs?.projectPath || ''}
+        />
+      )}
+
+      {ctxMenu && (
+        <div
+          className="fb-context-menu ide-context-menu"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            className="fb-menu-item"
+            onClick={() => {
+              const t = ctxMenu.target;
+              setCtxMenu(null);
+              handleFileClick(t);
+            }}
+          >
+            Open
+          </button>
+          <div className="fb-menu-sep" />
+          <button
+            className="fb-menu-item"
+            onClick={() => {
+              const t = ctxMenu.target;
+              const n = prompt('Rename to:', t.name);
+              if (!n || n === t.name) return;
+              const newPath = t.path.slice(0, t.path.lastIndexOf('/') + 1) + n;
+              ideRenameItem(t.path, n, t.isDir, onToast, () => refreshTreeAfterFsChange()).then(
+                (ok) => {
+                  if (!ok) return; // keep menu open on failure (toast already shown)
+                  // If the renamed file is open in the editor, carry the tab over.
+                  if (!t.isDir) {
+                    setOpenFiles((prev) =>
+                      prev.map((f) =>
+                        f.path === t.path ? { ...f, path: newPath, name: n } : f,
+                      ),
+                    );
+                    if (activeFile === t.path) setActiveFile(newPath);
+                  }
+                  setCtxMenu(null);
+                },
+              );
+            }}
+          >
+            Rename…
+          </button>
+          <button
+            className={`fb-menu-item${ctxMenu.target.isDir ? '' : ' danger'}`}
+            onClick={() => {
+              const t = ctxMenu.target;
+              if (t.isDir) {
+                // Folders delete without confirm (same as the sidebar).
+                ideDeleteItem(t.path, true, onToast).then((ok) => {
+                  if (!ok) return;
+                  setExpandedDirs((prev) => {
+                    const next = new Set(prev);
+                    for (const d of next) {
+                      if (d === t.path || d.startsWith(t.path + '/')) next.delete(d);
+                    }
+                    return next;
+                  });
+                  refreshTreeAfterFsChange();
+                });
+              } else {
+                if (!confirm(`Delete "${t.name}"?`)) return;
+                ideDeleteItem(t.path, false, onToast).then((ok) => {
+                  if (!ok) return;
+                  closeFile(t.path);
+                  refreshTreeAfterFsChange();
+                });
+              }
+            }}
+          >
+            Delete
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -1680,7 +2103,7 @@ function countDescendants(node: TreeNode): number {
   return c;
 }
 
-/** Collect every dir path in the tree (for collapse-all). */
+/** Collect every dir path in the tree (for collapse-all / expand-all). */
 function collectAllDirPaths(nodes: TreeNode[]): string[] {
   const out: string[] = [];
   for (const n of nodes) {
@@ -1695,51 +2118,78 @@ function collectAllDirPaths(nodes: TreeNode[]): string[] {
 const ROW_HEIGHT = 28; // px — must match .ide-tree-row height
 const OVERSCAN = 8; // extra rows above/below viewport
 
-/** Prune tree to nodes matching the query (case-insensitive, substring).
- *  A dir whose NAME matches keeps its whole subtree; otherwise only
- *  branches containing matches survive. */
-function filterNodes(nodes: TreeNode[], q: string): TreeNode[] {
-  const lower = q.toLowerCase();
-  const out: TreeNode[] = [];
-  for (const n of nodes) {
-    const nameMatch = n.name.toLowerCase().includes(lower);
-    let childMatches: TreeNode[] | undefined;
-    if (n.isDir && n.children?.length) {
-      childMatches = filterNodes(n.children, q);
-    }
-    if (nameMatch) out.push(n); // matched folder → whole subtree visible
-    else if (childMatches && childMatches.length > 0) {
-      out.push({ ...n, children: childMatches });
-    }
-  }
-  return out;
-}
-
 function FileTree({
   nodes,
   onFileClick,
+  onContextMenu,
   activeFile,
   expandedDirs,
   loadingDirs,
+  searchRoot,
 }: {
   nodes: TreeNode[];
   onFileClick: (node: TreeNode) => void;
+  onContextMenu: (node: TreeNode, x: number, y: number) => void;
   activeFile: string | null;
   expandedDirs: Set<string>;
   loadingDirs: Set<string>;
+  searchRoot?: string;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewH, setViewH] = useState(0);
   const [query, setQuery] = useState('');
+  // ── File SEARCH (replaces the old in-tree name filter) ─────────────────
+  // 2+ chars queries the backend /api/search with names_only=1 — ONLY the
+  // filenames that contain the query, as a flat list. Clicking one opens
+  // the file exactly like clicking a tree row.
+  const [searchResults, setSearchResults] = useState<
+    { file: string; match?: string; kind: string }[] | null
+  >(null);
+  const [searching, setSearching] = useState(false);
+  const searchSeq = useRef(0);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) {
+      searchSeq.current++;
+      setSearchResults(null);
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
+    const seq = ++searchSeq.current;
+    const t = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `${apiBase()}/api/search?query=${encodeURIComponent(q)}&path=${encodeURIComponent(searchRoot || '')}&max_results=60&names_only=1`,
+        );
+        const j = await res.json();
+        if (seq !== searchSeq.current) return; // stale response — drop
+        setSearchResults(j.results || []);
+      } catch {
+        if (seq === searchSeq.current) setSearchResults([]);
+      } finally {
+        if (seq === searchSeq.current) setSearching(false);
+      }
+    }, 350);
+    return () => clearTimeout(t);
+  }, [query, searchRoot]);
 
   const rows = useMemo(() => {
     const q = query.trim();
-    if (!q) return flattenTree(nodes, expandedDirs);
-    const filtered = filterNodes(nodes, q);
-    const allDirs = new Set(collectAllDirPaths(filtered));
-    return flattenTree(filtered, allDirs); // show every match, fully expanded
-  }, [nodes, expandedDirs, query]);
+    if (q.length >= 2) {
+      return (searchResults || []).map((r) => {
+        const name = r.file.split(/[/\\]/).pop() || r.file;
+        return {
+          depth: 0,
+          childCount: 0,
+          node: { path: r.file, name, isDir: false },
+        } satisfies FlatRow;
+      });
+    }
+    return flattenTree(nodes, expandedDirs);
+  }, [nodes, expandedDirs, query, searchResults]);
 
   const totalH = rows.length * ROW_HEIGHT;
   const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
@@ -1768,22 +2218,25 @@ function FileTree({
         </svg>
         <input
           className="ide-tree-filter-input"
-          placeholder="Filter files…"
+          placeholder="Search files…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           spellCheck={false}
         />
         {query ? (
-          <button className="ide-tree-filter-clear" title="Clear filter" onClick={() => setQuery('')}>
+          <button className="ide-tree-filter-clear" title="Clear search" onClick={() => setQuery('')}>
             ✕
           </button>
         ) : null}
-        {query.trim() && (
+        {query.trim().length >= 2 && (
           <span className="ide-tree-filter-count">
-            {rows.length === 1 ? '1 match' : `${rows.length} matches`}
+            {searching ? '…' : rows.length === 1 ? '1 match' : `${rows.length} matches`}
           </span>
         )}
       </div>
+      {query.trim().length >= 2 && !searching && searchResults && searchResults.length === 0 && (
+        <div className="ide-tree-search-empty">No results found</div>
+      )}
       <div className="ide-file-tree-virtual" ref={containerRef} onScroll={onScroll}>
         <div className="ide-file-tree-spacer" style={{ height: totalH }}>
           {visible.map((row, i) => (
@@ -1791,6 +2244,7 @@ function FileTree({
               key={row.node.path}
               row={row}
               onFileClick={onFileClick}
+              onContextMenu={onContextMenu}
               activeFile={activeFile}
               expandedDirs={expandedDirs}
               loadingDirs={loadingDirs}
@@ -1806,6 +2260,7 @@ function FileTree({
 function TreeRow({
   row,
   onFileClick,
+  onContextMenu,
   activeFile,
   expandedDirs,
   loadingDirs,
@@ -1813,6 +2268,7 @@ function TreeRow({
 }: {
   row: FlatRow;
   onFileClick: (node: TreeNode) => void;
+  onContextMenu: (node: TreeNode, x: number, y: number) => void;
   activeFile: string | null;
   expandedDirs: Set<string>;
   loadingDirs: Set<string>;
@@ -1860,6 +2316,11 @@ function TreeRow({
         boxSizing: 'border-box',
       }}
       onClick={() => onFileClick(node)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onContextMenu(node, e.clientX, e.clientY);
+      }}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
@@ -1898,95 +2359,3 @@ function TreeRow({
   );
 }
 
-function SettingsContent({ onToast }: { onToast?: (msg: string, error?: boolean) => void }) {
-  const [fontSize, setFontSize] = useState(() => {
-    try {
-      return parseInt(localStorage.getItem('editorFontSize') || '14');
-    } catch {
-      return 14;
-    }
-  });
-  const [tabSize, setTabSize] = useState(() => {
-    try {
-      return parseInt(localStorage.getItem('editorTabSize') || '2');
-    } catch {
-      return 2;
-    }
-  });
-  const [wordWrap, setWordWrap] = useState(() => {
-    try {
-      return localStorage.getItem('editorWordWrap') !== 'false';
-    } catch {
-      return true;
-    }
-  });
-  const [minimapEnabled, setMinimapEnabled] = useState(() => {
-    try {
-      return localStorage.getItem('minimapEnabled') !== 'false';
-    } catch {
-      return true;
-    }
-  });
-
-  const handleSave = () => {
-    try {
-      localStorage.setItem('editorFontSize', String(fontSize));
-      localStorage.setItem('editorTabSize', String(tabSize));
-      localStorage.setItem('editorWordWrap', wordWrap ? 'true' : 'false');
-      localStorage.setItem('minimapEnabled', minimapEnabled ? 'true' : 'false');
-      onToast?.('Settings saved');
-    } catch {}
-  };
-
-  return (
-    <div className="ide-settings">
-      <div className="settings-section">
-        <h3>Editor</h3>
-        <div className="setting-row">
-          <label>Font Size</label>
-          <input
-            type="number"
-            min={10}
-            max={24}
-            value={fontSize}
-            onChange={(e) => setFontSize(parseInt(e.target.value) || 14)}
-            className="setting-input"
-          />
-        </div>
-        <div className="setting-row">
-          <label>Tab Size</label>
-          <select
-            value={tabSize}
-            onChange={(e) => setTabSize(parseInt(e.target.value))}
-            className="setting-select"
-          >
-            <option value={2}>2 spaces</option>
-            <option value={4}>4 spaces</option>
-            <option value={8}>8 spaces (tabs)</option>
-          </select>
-        </div>
-        <div className="setting-row">
-          <label>Word Wrap</label>
-          <input
-            type="checkbox"
-            checked={wordWrap}
-            onChange={(e) => setWordWrap(e.target.checked)}
-            className="setting-checkbox"
-          />
-        </div>
-        <div className="setting-row">
-          <label>Minimap</label>
-          <input
-            type="checkbox"
-            checked={minimapEnabled}
-            onChange={(e) => setMinimapEnabled(e.target.checked)}
-            className="setting-checkbox"
-          />
-        </div>
-        <button className="btn-primary" onClick={handleSave}>
-          Save Settings
-        </button>
-      </div>
-    </div>
-  );
-}

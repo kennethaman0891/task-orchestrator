@@ -8,7 +8,17 @@ interface Props {
  * Shows todos/progress extracted from agent events.
  */
 export function TodoPanel({ events }: Props) {
-  const todos = events.flatMap((e) => e.todos || []).filter((t) => t);
+  // Every todo_update event carries the FULL todo list, so the naive flatMap
+  // rendered each list N times (duplicate rows + React key collisions that
+  // glitched the panel as the agent progressed). Keep the LAST occurrence of
+  // each todo id — it holds the current done state.
+  const todoById = new Map<string, { id: string; text: string; done: boolean }>();
+  for (const ev of events) {
+    for (const t of ev.todos || []) {
+      if (t && t.id) todoById.set(t.id, t);
+    }
+  }
+  const todos = Array.from(todoById.values());
 
   if (todos.length === 0) {
     return null;

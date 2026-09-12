@@ -189,7 +189,7 @@ export function TerminalPane({
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || !isTauri()) return;
+    if (!host) return;
 
     const term = new Terminal({
       cursorBlink: true,
@@ -691,7 +691,7 @@ export function TerminalPane({
     const becameVisible = visible && !prevVisibleRef.current;
     prevVisibleRef.current = visible;
 
-    if (!visible || !isTauri()) return;
+    if (!visible) return;
 
     let rafId = 0;
     const runFit = () => {

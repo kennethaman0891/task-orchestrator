@@ -1,22 +1,35 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { useAgentSessions, useAgentSession } from '../hooks/useAgentSession';
 import { useAgents } from '../hooks/useAgentHandoff';
+import { OpenCodeAdapter } from '../services/OpenCodeAdapter';
 import { AgentSidebar } from '../components/AgentSidebar';
 import { AgentTimeline } from '../components/AgentTimeline';
 import { AgentComposer } from '../components/AgentComposer';
 import { ChangedFilesPanel } from '../components/ChangedFilesPanel';
 import { TodoPanel } from '../components/TodoPanel';
 
-export function AgentWorkspace() {
+export function AgentWorkspace({ projectPath }: { projectPath?: string }) {
   const { agents } = useAgents();
   const { sessions, createSession, deleteSession } = useAgentSessions();
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   // 'build' is opencode's default agent; 'main' is NOT a real opencode agent
   // and makes every message fail with 400.
   const [activeAgentId, setActiveAgentId] = useState<string>('build');
+  // Per-session model override ('' = adapter default = fast local model).
+  const [sessionModel, setSessionModel] = useState<string>('');
+  // Session sidebar open/collapsed (hamburger). Collapsed hides the agent +
+  // session sidebar and expands the chat — agents keep running either way
+  // (session state lives in module scope, not in the mounted component).
+  const [sidebarOpen, setSidebarOpen] = useState(true);
   const [showRightPanel, setShowRightPanel] = useState(false);
 
-  const { session, isStreaming, sendMessage, stopStreaming } = useAgentSession(activeSessionId);
+  const { session, isStreaming, sendMessage, stopStreaming, refresh } =
+    useAgentSession(activeSessionId);
+
+  // Model override applies to ONE session — reset when switching.
+  useEffect(() => {
+    setSessionModel('');
+  }, [activeSessionId]);
 
   const handleSelectSession = useCallback((id: string) => {
     setActiveSessionId(id);
@@ -28,10 +41,11 @@ export function AgentWorkspace() {
 
   const handleNewSession = useCallback(
     async (agentId: string) => {
-      const s = await createSession({ agentId });
+      // cwd = the active project (not '/'!) so agents operate on the real repo.
+      const s = await createSession({ agentId, cwd: projectPath });
       setActiveSessionId(s.id);
     },
-    [createSession],
+    [createSession, projectPath],
   );
 
   const handleDeleteSession = useCallback(
@@ -48,15 +62,22 @@ export function AgentWorkspace() {
     async (message: string) => {
       if (!activeSessionId) {
         // Create a new session if none active
-        const s = await createSession({ agentId: activeAgentId });
+        const s = await createSession({ agentId: activeAgentId, cwd: projectPath });
         setActiveSessionId(s.id);
-        // NOTE: useAgentSession.sendMessage signature is (content, sessionId).
-        await sendMessage(message, s.id);
+        // NOTE: sendMessage signature is (content, sessionId, agentId, model).
+        await sendMessage(message, s.id, activeAgentId, sessionModel || undefined);
       } else {
-        await sendMessage(message, activeSessionId);
+        await sendMessage(message, activeSessionId, activeAgentId, sessionModel || undefined);
       }
     },
-    [activeSessionId, activeAgentId, createSession, sendMessage],
+    [activeSessionId, activeAgentId, createSession, sendMessage, projectPath, sessionModel],
+  );
+
+  const handleRenameSession = useCallback(
+    (id: string, title: string) => {
+      void OpenCodeAdapter.renameSession(id, title).then(() => refresh());
+    },
+    [refresh],
   );
 
   // Build agent lookup map
@@ -65,7 +86,7 @@ export function AgentWorkspace() {
   );
 
   return (
-    <div className="aw-container">
+    <div className={`aw-container ${sidebarOpen ? '' : 'collapsed'}`}>
       {/* ── Left Sidebar ── */}
       <div className="aw-sidebar-wrap">
         <AgentSidebar
@@ -83,6 +104,7 @@ export function AgentWorkspace() {
           onSelectAgent={handleSelectAgent}
           onNewSession={handleNewSession}
           onDeleteSession={handleDeleteSession}
+          onRenameSession={handleRenameSession}
         />
       </div>
 
@@ -91,6 +113,15 @@ export function AgentWorkspace() {
         {/* Header */}
         <div className="aw-header">
           <div className="aw-header-left">
+            {/* Sidebar hamburger — collapse to pure chat; agents keep running */}
+            <button
+              className={`aw-hamburger ${sidebarOpen ? '' : 'closed'}`}
+              onClick={() => setSidebarOpen((o) => !o)}
+              title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+              aria-label={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+            >
+              &#9776;
+            </button>
             {/* Mac traffic-light dots */}
             <div className="aw-mac-dots" aria-hidden="true">
               <span className="aw-mac-dot aw-mac-dot--close"></span>
@@ -145,7 +176,7 @@ export function AgentWorkspace() {
                 </div>
                 <div className="aw-empty-title">Agent Workspace</div>
                 <div className="aw-empty-hint">Select an agent and start a conversation</div>
-                <button className="aw-start-btn" onClick={() => handleNewSession('main')}>
+                <button className="aw-start-btn" onClick={() => handleNewSession(activeAgentId)}>
                   Start New Session
                 </button>
               </div>
@@ -166,9 +197,11 @@ export function AgentWorkspace() {
           onSend={handleSend}
           onStop={stopStreaming}
           isStreaming={isStreaming}
-          model={agents.find((a) => a.id === activeAgentId)?.model}
+          model={sessionModel}
+          onModelChange={setSessionModel}
           agents={agents.map((a) => ({ id: a.id, name: a.name, icon: a.icon }))}
           activeAgentId={activeAgentId}
+          onAgentChange={handleSelectAgent}
         />
       </div>
     </div>

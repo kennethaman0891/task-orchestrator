@@ -62,6 +62,36 @@ pub async fn gateway_status(state: State<'_, Arc<AppState>>) -> Result<String, S
     Ok(serde_json::to_string(&s).unwrap_or_else(|_| "\"OFFLINE\"".to_string()))
 }
 
+/// Remote-access toggle state + current connection state (Settings → Permissions).
+#[derive(Serialize)]
+pub struct GatewayToggle {
+    pub enabled: bool,
+    pub status: String,
+}
+
+/// Read the remote-access toggle + live connection state.
+#[tauri::command]
+pub async fn gateway_enabled(state: State<'_, Arc<AppState>>) -> Result<GatewayToggle, String> {
+    let enabled = *state.gateway.enabled_rx().borrow();
+    let status = serde_json::to_string(&state.gateway.status())
+        .unwrap_or_else(|_| "\"OFFLINE\"".to_string());
+    Ok(GatewayToggle { enabled, status })
+}
+
+/// Enable/disable remote access at runtime. Disabling immediately ends any
+/// live connection and parks the worker in DISABLED (no WSS traffic) until
+/// re-enabled; enabling wakes the worker for an immediate reconnect.
+#[tauri::command]
+pub async fn gateway_set_enabled(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<GatewayToggle, String> {
+    state.gateway.set_enabled(enabled);
+    let status = serde_json::to_string(&state.gateway.status())
+        .unwrap_or_else(|_| "\"OFFLINE\"".to_string());
+    Ok(GatewayToggle { enabled, status })
+}
+
 /// Begin pairing against a gateway URL. Stores the URL with the identity and
 /// asks the gateway for a pairing code. Returns the code for QR/display.
 #[tauri::command]

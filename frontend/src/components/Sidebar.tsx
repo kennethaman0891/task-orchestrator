@@ -3,6 +3,7 @@ import type { Workspace } from '../workspace';
 import { TEMPLATES } from '../workspace';
 import { FileBrowser } from './FileBrowser';
 import { modifierLabel, baseName } from '../lib/format';
+import { FolderIcon } from '../lib/treeIcons';
 
 interface Props {
   workspaces: Workspace[];
@@ -207,7 +208,18 @@ export function Sidebar({
                       }
                     }}
                   >
-                    ✎
+                    <svg
+                      width="10"
+                      height="10"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                    </svg>
                   </button>
                   <button
                     className="sidebar-item-close"
@@ -251,7 +263,14 @@ export function Sidebar({
                       />
                     ) : (
                       <span className="sidebar-ws-path-text">
-                        📁 {ws.projectPath ? baseName(ws.projectPath) : 'Set project path…'}
+                        <span
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                        >
+                          <FolderIcon open={false} />
+                          <span>
+                            {ws.projectPath ? baseName(ws.projectPath) : 'Set project path…'}
+                          </span>
+                        </span>
                         {ws.projectPath && (
                           <span className="sidebar-ws-path-full" title={ws.projectPath}>
                             {ws.projectPath}

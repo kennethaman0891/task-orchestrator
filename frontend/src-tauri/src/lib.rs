@@ -228,6 +228,29 @@ pub fn run() {
                 gateway: gateway_client,
                 gateway_identity,
             }));
+            // Sidecar supervisor: every 20 s verify the backend answers AND
+            // can still list every macOS-TCC-protected workspace folder
+            // (~/Documents, ~/Desktop, ~/Downloads). A sidecar that passes
+            // /api/health but fails those folders is TCC-broken (an orphaned
+            // sidecar from a previous run carries a stale macOS permission
+            // attribution) — reclaim the port and respawn a fresh child
+            // attributed to THIS app instance so workspace permissions heal
+            // themselves without any user action.
+            {
+                let state2 = app.state::<Arc<AppState>>().inner().clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(20));
+                    let Some(child) = sidecar::supervisor_tick() else {
+                        continue;
+                    };
+                    let mut b = state2.backend.lock();
+                    if let Some(mut old) = b.replace(child) {
+                        // The replaced child was SIGTERMed by the reclaim;
+                        // reap it so it never lingers as a zombie.
+                        let _ = old.wait();
+                    }
+                });
+            }
             // Diagnostic: log page load events to a file so we can see what the webview does.
             {
                 use std::io::Write;
@@ -270,6 +293,8 @@ pub fn run() {
             ipc::sidecar_port,
             ipc::open_devtools,
             gateway_ipc::gateway_status,
+            gateway_ipc::gateway_enabled,
+            gateway_ipc::gateway_set_enabled,
             gateway_ipc::gateway_pair,
             gateway_ipc::gateway_pair_status,
             gateway_ipc::gateway_pair_claim,

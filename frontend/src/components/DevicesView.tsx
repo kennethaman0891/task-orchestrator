@@ -21,6 +21,7 @@ const STATES: Record<string, { label: string; cls: string }> = {
   CONNECTING: { label: '🟡 Connecting…', cls: 'gw-state-connecting' },
   RECONNECTING: { label: '🟡 Reconnecting…', cls: 'gw-state-connecting' },
   OFFLINE: { label: '🔴 Offline', cls: 'gw-state-offline' },
+  DISABLED: { label: '⚪ Disabled', cls: 'gw-state-offline' },
 };
 
 export function DevicesView({ onToast }: { onToast: (msg: string, error?: boolean) => void }) {

@@ -24,9 +24,17 @@ export function AgentTimeline({ events, agentMap, isStreaming }: Props) {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [events, isStreaming]);
 
-  // `thinking`/`streaming` are shown via the transient typing indicator and
-  // must NOT render as persistent bubbles (which would linger after done).
-  const visibleEvents = events.filter((e) => e.type !== 'thinking' && e.type !== 'streaming');
+  // `thinking` events never render as persistent bubbles. `streaming` events
+  // are live partial text: while streaming we render ONLY the latest one
+  // (same event id → the bubble updates in place as text grows) and once
+  // done they're hidden in favor of the completed message bubbles.
+  const baseEvents = events.filter((e) => e.type !== 'thinking');
+  const streamTail = events.filter((e) => e.type === 'streaming');
+  const liveStreamEvent =
+    isStreaming && streamTail.length > 0 ? streamTail[streamTail.length - 1] : null;
+  const visibleEvents = baseEvents
+    .filter((e) => e.type !== 'streaming')
+    .concat(liveStreamEvent ? [liveStreamEvent] : []);
 
   const hasMessages = visibleEvents.length > 0;
 

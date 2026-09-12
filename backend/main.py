@@ -5111,8 +5111,11 @@ async def unstage_files(payload: dict = Body(default={})):
 # --- Project-wide search endpoint ---
 
 @app.get("/api/search")
-async def search_files(query: str = "", path: str = "", max_results: int = 100):
-    """Search file contents across workspace. Max depth 5, max 500 files scanned."""
+async def search_files(query: str = "", path: str = "", max_results: int = 100, names_only: bool = False):
+    """Search file contents across workspace. Max depth 5, max 500 files scanned.
+
+    names_only=True skips the content scan entirely and returns only FILENAME
+    matches — the "search files by name" mode used by the sidebar."""
     try:
         search_root = _safe_path(path) if path else Path.home()
         if not search_root.exists():
@@ -5182,17 +5185,37 @@ async def search_files(query: str = "", path: str = "", max_results: int = 100):
                 if depth + 1 > max_depth:
                     continue
                 suffix = os.path.splitext(fname)[1].lower()
+                # macOS metadata file — never useful to search.
+                if fname == ".DS_Store":
+                    continue
+                rel = os.path.join(rel_root, fname) if rel_root != os.curdir else fname
+                fpath = os.path.join(root, fname)
+
+                # NAME match — cheap, no file read, and deliberately checked
+                # BEFORE the binary-suffix/sniff skips so users can find
+                # binary/archive files (photo.png, bundle.zip) by name too.
+                if query_lower in fname.lower():
+                    results.append({
+                        "file": str(fpath),
+                        "line": 0,
+                        "content": "",
+                        "match": "",
+                        "kind": "name",
+                    })
+                    if len(results) >= max_results:
+                        break
+                    continue
+
+                # names_only mode: filename matches only — no content scan.
+                if names_only:
+                    continue
+
                 # Skip binary / archive files by extension (cheap, no read).
                 # Note splitext only splits the LAST dot, so .min.js is
                 # handled by an explicit endswith below.
                 if suffix in binary_suffixes or fname.endswith(".min.js"):
                     continue
-                # macOS metadata file — never useful to search (binary anyway).
-                if fname == ".DS_Store":
-                    continue
-                rel = os.path.join(rel_root, fname) if rel_root != os.curdir else fname
-                fpath = os.path.join(root, fname)
-                
+
                 # Cheap binary sniff: a NUL byte in the first 2048 bytes means
                 # it is almost certainly not a text file — skip it.
                 try:
@@ -5218,13 +5241,14 @@ async def search_files(query: str = "", path: str = "", max_results: int = 100):
                                 "line": i,
                                 "content": line.strip()[:200],
                                 "match": line[max(0,idx-20):idx+len(query)+20].strip(),
+                                "kind": "content",
                             })
                             if len(results) >= max_results:
                                 break
                 except (OSError, UnicodeDecodeError):
                     continue
         
-        return {"results": results[:max_results], "scanned": scanned}
+        return {"results": results[:max_results], "scanned": scanned, "root": str(search_root)}
     except Exception as e:
         return {"results": [], "error": str(e)}
 
@@ -6350,13 +6374,18 @@ def _build_opencode_body(payload: OpencodeMessagePayload, use_model: str, no_ret
     Field names follow the OpenCode server API exactly: `parts`, `agent`,
     `system`, and `noReply` (camelCase) — a snake_case key like `no_retry` is
     rejected by the server with a 400.
+
+    `model` must be sent as an OBJECT: this server (1.18.29) rejects the
+    "provider/model" string shorthand with 400 "Expected object | null, got
+    string at [model]".
     """
     body: dict = {"parts": [{"type": "text", "text": payload.message}]}
     if use_model:
-        # The server accepts the model as a string (provider/model shorthand);
-        # an object form is also valid but the shorthand matches what the
-        # server echoes back for an unset model.
-        body["model"] = use_model
+        if "/" in use_model:
+            provider, model_id = use_model.split("/", 1)
+            body["model"] = {"providerID": provider, "modelID": model_id}
+        else:
+            body["model"] = use_model
     if payload.agent:
         body["agent"] = payload.agent
     if payload.system:
@@ -6419,6 +6448,81 @@ async def opencode_send_message_async(session_id: str, payload: OpencodeMessageP
         await _send_with_nara_fallback(session_id, payload, no_retry=True, timeout=10)
         return {"ok": True}
     except Exception as e:
+        return JSONResponse(status_code=502, content={"error": str(e)})
+
+
+@app.post("/api/opencode/session/{session_id}/message_stream")
+async def opencode_send_message_stream(session_id: str, payload: OpencodeMessagePayload):
+    """Send a message to an OpenCode session and STREAM the SSE response back
+    to the client, instead of buffering the full generation.
+
+    The Agent Workspace waited for the entire run before showing anything
+    (up to 300s of "Thinking…"); with this endpoint the frontend receives
+    token/part updates live as the agent generates.
+
+    If the opencode server ignores `stream:true` and returns a plain JSON
+    body, the reply is passed through as JSON so the client can take its
+    standard blocking parse (no dead silent replies).
+    """
+    from fastapi.responses import StreamingResponse
+
+    try:
+        use_model = _effective_model(session_id, payload.model or "")
+        body = _build_opencode_body(payload, use_model, no_retry=payload.no_reply)
+        body["stream"] = True
+        headers = _opencode_auth()
+    except Exception:
+        return JSONResponse(status_code=502, content={"error": "build failed"})
+
+    client = httpx.AsyncClient(timeout=None)
+    try:
+        req = client.build_request(
+            "POST",
+            f"{_OPENCODE_URL}/session/{session_id}/message",
+            headers=headers,
+            json=body,
+        )
+        resp = await client.send(req, stream=True)
+        resp.raise_for_status()
+
+        content_type = resp.headers.get("content-type", "").lower()
+        if "text/event-stream" not in content_type:
+            # opencode returned a plain JSON reply — pass it through.
+            raw = await resp.aread()
+            text = raw.decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(text)
+            except Exception:
+                parsed = {"raw": text}
+            await client.aclose()
+            return JSONResponse(status_code=200, content=parsed)
+
+        async def stream():
+            # SSE is framed as "data: <json>\n\n" — relay each line so the
+            # frontend parses a clean event stream.
+            #
+            # NOTE: a client disconnect (tab switch, webview throttle, brief
+            # network blip) must NOT abort the opencode run. Generation keeps
+            # going server-side and the Agent Workspace rehydrates the finished
+            # message on the next visit — killing the run here turned tab
+            # switching into "my session stopped". The ONLY abort path is the
+            # explicit Stop button (/abort endpoint).
+            try:
+                async for line in resp.aiter_lines():
+                    if line.startswith("data:"):
+                        yield line + "\n\n"
+                    elif line.strip():
+                        yield f"data: {line}\n\n"
+            except Exception:
+                # Client disconnected mid-stream — the opencode run continues
+                # to completion server-side. Do NOT POST /abort here.
+                pass
+            finally:
+                await client.aclose()
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+    except Exception as e:
+        await client.aclose()
         return JSONResponse(status_code=502, content={"error": str(e)})
 
 

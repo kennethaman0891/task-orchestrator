@@ -2,6 +2,7 @@ import { useMemo, useState, useRef, useEffect } from 'react';
 import type { Workspace } from '../workspace';
 import type { UnifiedTerminal } from '../types';
 import { isClosed, formatTokens, cleanModel, termName } from '../lib/format';
+import { FolderIcon } from '../lib/treeIcons';
 import { TerminalManager } from '../terminal/TerminalManager';
 
 export type ViewMode = 'focus' | 'split' | 'grid';
@@ -284,39 +285,66 @@ export function WorkspaceControlPanel({
   const liveCount = resolvedTerminals.filter(
     (t) => t.status !== 'empty' && t.status !== 'closed',
   ).length;
-  // "In Progress" for the Task Summary = terminals with an in-flight task
-  // (not merely a live shell — every live terminal now shows 'running').
-  const activeCount = resolvedTerminals.filter((t) => t.hasTask).length;
 
-  // Task stats — scoped to the active workspace's terminals only
+  // Task stats — counts in-flight and completed work the user can see in
+  // this window. Two pools, no double counting:
+  //   1. The active workspace's panes — each pane resolves to its unified
+  //      terminal exactly like the dashboard rows do (pane.tty is the Rust
+  //      session id; bySessionId maps it back to the tty-keyed entry).
+  //      The old code compared pane ids against tty keys directly and
+  //      ALWAYS matched nothing ⇒ the summary was permanently 0.
+  //   2. Standalone live work: terminals actively running a task (task-center
+  //      `current_task` OR an opencode TUI turn in flight) that are NOT bound
+  //      to any workspace pane — e.g. the agent running in an open terminal
+  //      tab. These are the sessions users are actually watching, and they
+  //      belong to no pane list, so they must be counted separately.
   const taskStats = useMemo(() => {
     let completed = 0;
     let inProgress = 0;
     let failed = 0;
-    // Get only terminals belonging to the active workspace
-    const wsTerminals =
-      workspaces
-        .find((w) => w.id === activeId)
-        ?.panes?.map((p) => p.tty)
-        .filter(Boolean) || [];
-    for (const t of Object.values(terminals)) {
-      // Skip if this terminal doesn't belong to the active workspace
-      if ((t as any).tty && !wsTerminals.includes((t as any).tty)) continue;
+    const ws = workspaces.find((w) => w.id === activeId);
+    const paneIds: string[] = (ws?.panes || [])
+      .map((p) => p.tty)
+      .filter((x): x is string => !!x);
+    // Every pane-bound session id across ALL workspaces (used to detect
+    // standalone terminals below — never count them twice).
+    const allPaneIds = new Set<string>();
+    for (const w of workspaces) {
+      for (const p of w.panes || []) {
+        if (p.tty) allPaneIds.add(p.tty);
+      }
+    }
+    const isWorking = (t: UnifiedTerminal) => {
+      const ct = t.current_task;
+      if (ct && (ct.status === 'running' || ct.status === 'pending')) return true;
+      // Session driven directly in the terminal (no task-center task): its
+      // TUI turn is in flight ⇒ in-progress, same signal as the RUNNING badge.
+      return t.opencode_status?.state === 'working';
+    };
+    for (const pid of paneIds) {
+      const t = terminals[pid] || bySessionId[pid];
+      if (!t) continue;
       if (t.history) {
         for (const h of t.history) {
           if (h.status === 'done') completed++;
           else if (h.status === 'blocked') failed++;
         }
       }
-      if (
-        t.current_task &&
-        (t.current_task.status === 'running' || t.current_task.status === 'pending')
-      ) {
-        inProgress++;
+      if (isWorking(t)) inProgress++;
+    }
+    for (const t of Object.values(terminals)) {
+      const paneId = t.session_id || '';
+      if (paneId && allPaneIds.has(paneId)) continue; // pane-bound — counted above
+      if (t.history) {
+        for (const h of t.history) {
+          if (h.status === 'done') completed++;
+          else if (h.status === 'blocked') failed++;
+        }
       }
+      if (isWorking(t)) inProgress++;
     }
     return { completed, inProgress, failed };
-  }, [terminals, activeId, workspaces]);
+  }, [terminals, activeId, workspaces, bySessionId]);
 
   return (
     <div className="wcp">
@@ -340,7 +368,12 @@ export function WorkspaceControlPanel({
         </div>
         {activeWs?.projectPath && (
           <div className="wcp-ws-path" title={activeWs.projectPath}>
-            📁 {activeWs.projectPath}
+            <FolderIcon open={false} />
+            <span
+              style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}
+            >
+              {activeWs.projectPath}
+            </span>
           </div>
         )}
       </div>
@@ -452,7 +485,18 @@ export function WorkspaceControlPanel({
                       setEditName(t.label);
                     }}
                   >
-                    ✎
+                    <svg
+                      width="11"
+                      height="11"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                    </svg>
                   </button>
                 )}
               </div>
@@ -554,7 +598,7 @@ export function WorkspaceControlPanel({
         <div className="wcp-section-title">Task Summary</div>
         <div className="wcp-task-stats">
           <div className="wcp-task-stat">
-            <span className="wcp-task-stat-num">{activeCount}</span>
+            <span className="wcp-task-stat-num">{taskStats.inProgress}</span>
             <span className="wcp-task-stat-label">In Progress</span>
           </div>
           <div className="wcp-task-stat">
@@ -585,7 +629,7 @@ export function WorkspaceControlPanel({
             })()}
           </div>
 
-          {/* Progress bar with % on bar */}
+          {/* Progress bar with % alongside (outside the bar so it can't be clipped) */}
           <div className="wcp-token-progress">
             <div className="wcp-token-bar-track">
               <div
@@ -598,12 +642,12 @@ export function WorkspaceControlPanel({
                   }%`,
                 }}
               />
-              <span className="wcp-token-pct">
-                {tokenUsage.totals.available > 0
-                  ? `${Math.min(100, Math.round((tokenUsage.totals.used / tokenUsage.totals.available) * 100))}%`
-                  : '—'}
-              </span>
             </div>
+            <span className="wcp-token-pct">
+              {tokenUsage.totals.available > 0
+                ? `${Math.min(100, Math.round((tokenUsage.totals.used / tokenUsage.totals.available) * 100))}%`
+                : '—'}
+            </span>
             <div className="wcp-token-main">
               <span>
                 {formatTokens(tokenUsage.totals.used)} / {formatTokens(tokenUsage.totals.available)}

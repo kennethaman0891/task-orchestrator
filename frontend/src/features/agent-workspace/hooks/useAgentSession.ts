@@ -26,6 +26,11 @@ export function useAgentSession(sessionId: string | null) {
           refresh();
         }
       });
+      // Rehydrate from the server on mount / tab re-entry. If the live stream
+      // dropped while we were away (e.g. a WorkspaceBar view switch throttled
+      // the webview fetch), replay the run's progress from the message archive
+      // and reconcile the true status — never a stale "stopped" artifact.
+      void OpenCodeAdapter.syncSessionMessages(sessionId).then(() => refresh());
     }
 
     return () => {
@@ -34,12 +39,15 @@ export function useAgentSession(sessionId: string | null) {
   }, [sessionId, refresh]);
 
   const sendMessage = useCallback(
-    async (content: string, sid?: string) => {
+    async (content: string, sid?: string, agentId?: string, model?: string) => {
       const targetId = sid ?? sessionId;
       if (!targetId) return;
       setIsStreaming(true);
       try {
-        await OpenCodeAdapter.sendMessage(targetId, content);
+        // agentId overrides the session's agent per-message (the composer
+        // agent chips change the agent the NEXT message is sent to); model
+        // overrides the per-message model when the user picks one.
+        await OpenCodeAdapter.sendMessage(targetId, content, { agentId, model });
       } finally {
         setIsStreaming(false);
         refresh();
@@ -50,6 +58,10 @@ export function useAgentSession(sessionId: string | null) {
 
   const stopStreaming = useCallback(() => {
     setIsStreaming(false);
+    // REAL stop: abort the in-flight opencode request. Before this fix the
+    // Stop button only cleared the local flag while the fetch kept running
+    // and kept appending messages to the timeline.
+    OpenCodeAdapter.stopStreaming();
   }, []);
 
   return { session, isStreaming, sendMessage, stopStreaming, refresh };
@@ -68,7 +80,16 @@ export function useAgentSessions() {
   useEffect(() => {
     refresh();
     const unsub = OpenCodeAdapter.subscribeToEvents(refresh);
-    return () => unsub();
+    // Import real opencode server sessions + poll for live status. Before
+    // this these were wired nowhere: the sidebar only ever showed locally
+    // created sessions and statuses never updated after the initial message.
+    void OpenCodeAdapter.refreshAgents().catch(() => {});
+    void OpenCodeAdapter.syncSessions().then(() => refresh());
+    const stopPolling = OpenCodeAdapter.startPolling(refresh);
+    return () => {
+      unsub();
+      stopPolling();
+    };
   }, [refresh]);
 
   const createSession = useCallback(

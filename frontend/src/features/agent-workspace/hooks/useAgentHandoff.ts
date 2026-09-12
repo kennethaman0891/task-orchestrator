@@ -9,8 +9,22 @@ export function useAgents() {
   const [agents, setAgents] = useState<Agent[]>(OpenCodeAdapter.agents);
 
   const refresh = useCallback(() => {
-    setAgents(OpenCodeAdapter.agents);
+    // Fetch the REAL opencode agent list (26 agents from /api/opencode/agents)
+    // instead of the 4-agent static fallback.
+    OpenCodeAdapter.refreshAgents()
+      .then((list) => setAgents(list))
+      .catch(() => setAgents(OpenCodeAdapter.agents));
   }, []);
+
+  useEffect(() => {
+    refresh();
+    // Self-heal: a mount-time fetch failure leaves us stuck on the 4-agent
+    // fallback forever. Retry periodically until the real roster loads.
+    const retry = setInterval(() => {
+      if (OpenCodeAdapter.agents.length <= 4) refresh();
+    }, 8000);
+    return () => clearInterval(retry);
+  }, [refresh]);
 
   return { agents, refresh };
 }

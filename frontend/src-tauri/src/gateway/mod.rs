@@ -37,6 +37,9 @@ pub enum GatewayState {
     CONNECTING,
     CONNECTED,
     RECONNECTING,
+    /// Remote access is switched off in Settings → Permissions; the worker
+    /// idles (no connection attempts, no WSS traffic) until re-enabled.
+    DISABLED,
 }
 
 pub struct GatewayClient {
@@ -44,18 +47,34 @@ pub struct GatewayClient {
     pub state: Mutex<GatewayState>,
     /// How many reconnect attempts have happened in the current cycle.
     pub attempts: Mutex<u32>,
+    /// Remote-access toggle (Settings → Permissions). The worker watches this
+    /// so toggling it off disconnects immediately and toggling it on wakes the
+    /// worker to reconnect without waiting on backoff timers.
+    enabled: tokio::sync::watch::Sender<bool>,
 }
 
 impl GatewayClient {
     pub fn new() -> Self {
+        let (tx, _rx) = tokio::sync::watch::channel(true);
         Self {
             state: Mutex::new(GatewayState::OFFLINE),
             attempts: Mutex::new(0),
+            enabled: tx,
         }
     }
 
     pub fn status(&self) -> GatewayState {
         self.state.lock().clone()
+    }
+
+    /// Receiver for the remote-access toggle (worker side).
+    pub fn enabled_rx(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.enabled.subscribe()
+    }
+
+    /// Flip the remote-access toggle (IPC side). No-op on same value.
+    pub fn set_enabled(&self, enabled: bool) {
+        let _ = self.enabled.send(enabled);
     }
 }
 
@@ -74,7 +93,18 @@ pub async fn run_connection(
     ident: Arc<Mutex<DeviceIdentity>>,
 ) {
     let mut attempt: u32 = 0;
+    let mut rx = client.enabled_rx();
     loop {
+        // Respect the remote-access toggle. When disabled we idle here until
+        // the user re-enables it (the watch wakes this task instantly).
+        if !*rx.borrow() {
+            *client.state.lock() = GatewayState::DISABLED;
+            let _ = app.emit("gateway-status", client.status());
+            if rx.changed().await.is_err() {
+                return; // sender dropped (app shutdown)
+            }
+            continue;
+        }
         // Clone values under the lock, then drop the guard before any .await
         // (parking_lot::MutexGuard is !Send and cannot cross await points).
         let (url, has_credential) = {
@@ -91,7 +121,7 @@ pub async fn run_connection(
         *client.state.lock() = GatewayState::CONNECTING;
         let _ = app.emit("gateway-status", client.status());
 
-        match connect_once(&app, &manager, &client, &ident, &url).await {
+        match connect_once(&app, &manager, &client, &ident, &url, rx.clone()).await {
             Ok(_) => {
                 // Clean disconnect (e.g. app exit or explicit stop).
                 *client.state.lock() = GatewayState::OFFLINE;
@@ -108,8 +138,13 @@ pub async fn run_connection(
                 };
                 let _ = app.emit("gateway-status", client.status());
                 // Exponential backoff with jitter: 2s, 4s, 8s, ... capped at 60s.
+                // Race the sleep against a toggle change so disabling remote
+                // access takes effect promptly even mid-backoff.
                 let backoff = Duration::from_secs((2u64 << attempt.min(5)) + rand::random::<u64>() % 2);
-                tokio::time::sleep(backoff).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(backoff) => {}
+                    _ = rx.changed() => {}
+                }
             }
         }
     }
@@ -123,6 +158,7 @@ async fn connect_once(
     client: &Arc<GatewayClient>,
     ident: &Arc<Mutex<DeviceIdentity>>,
     url: &str,
+    mut rx: tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (device_id, credential) = {
         let id = ident.lock();
@@ -178,6 +214,16 @@ async fn connect_once(
                     None => {
                         return Err("gateway connection ended".into());
                     }
+                    _ => {}
+                }
+            }
+            changed = rx.changed() => {
+                // Remote-access toggle flipped while connected: a clean Ok
+                // return stops this cycle so the outer loop can idle (disabled)
+                // or reconnect immediately (re-enabled). Err = sender dropped.
+                match changed {
+                    Ok(_) if !*rx.borrow() => return Ok(()),
+                    Err(_) => return Ok(()),
                     _ => {}
                 }
             }

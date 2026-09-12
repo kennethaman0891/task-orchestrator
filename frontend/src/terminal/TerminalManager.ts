@@ -11,7 +11,7 @@
 // - expose per-session diagnostics
 
 import type { Terminal } from '@xterm/xterm';
-import { tauri, outputChannel, exitChannel } from './channels';
+import { tauri } from './channels';
 import { WriteQueue } from './writeQueue';
 import { SynchronizedOutputFilter } from './synchronizedOutputFilter';
 import { normalizeClaudeFresh } from '../lib/claude';
@@ -87,15 +87,18 @@ class TerminalManagerImpl {
     return handle;
   }
 
-  /** Open the Tauri channel for a renderer handle (reattach-safe). */
+  /** Open the output channel for a renderer handle (reattach-safe).
+   *  Plain callbacks are passed down; channels.ts wraps them into Tauri
+   *  Channels on desktop and drives a WebSocket on browser — so the browser
+   *  path never touches the Tauri Channel API (which needs IPC internals). */
   async attach(handle: RendererHandle): Promise<void> {
-    const onOutput = outputChannel((data) => {
+    const onOutput = (data: number[]) => {
       // Output bypasses React entirely: straight into the serialized write queue.
       handle.queue.push(Uint8Array.from(data));
-    });
-    const onExit = exitChannel(() => {
+    };
+    const onExit = () => {
       handle.onExit?.();
-    });
+    };
 
     await tauri.attach(handle.sessionId, onOutput, onExit);
     handle.attached = true;

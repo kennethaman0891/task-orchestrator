@@ -82,6 +82,16 @@ export interface AgentSession {
   opencodeSessionId?: string;
   /** Working directory */
   cwd?: string;
+  /**
+   * OpenCode server part ids already consumed by the LIVE stream. Used to
+   * dedupe archive rehydration (syncSessionMessages) against parts that were
+   * already parsed in real time — without it, revisiting a session after a
+   * tab switch duplicates every event.
+   *
+   * Stored as a `Set` reference shared across session object copies (emitEvent
+   * spreads the session), so it accumulates in place.
+   */
+  serverPartIds?: Set<string>;
 }
 
 /** An agent is a configured AI role/model. */
