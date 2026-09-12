@@ -16,6 +16,7 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)]()
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE-APACHE)
+[![License: GPL v3](https://img.shields.io/badge/License-GPL_v3-red.svg)](LICENSE-GPL-3.0)
 
 <img src="frontend/public/screenshots/hero_banner.png" alt="tto Terminal Task Orchestrator" width="600" />
 
@@ -446,11 +447,13 @@ Contributions welcome! Please read [AUDIT_REPORT.md](AUDIT_REPORT.md) for known 
 
 ## 📄 License
 
-Dual-licensed under the **MIT License** and the **Apache License 2.0** — you may
-use this software under either license, at your option.
+Tri-licensed under the **MIT License**, the **Apache License 2.0**, and the
+**GNU General Public License v3.0** — you may use this software under any of
+these licenses, at your option.
 
 - MIT License: see [LICENSE](LICENSE)
 - Apache License 2.0: see [LICENSE-APACHE](LICENSE-APACHE)
+- GNU GPL v3.0: see [LICENSE-GPL-3.0](LICENSE-GPL-3.0)
 
 ---
 
