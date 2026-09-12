@@ -37,6 +37,63 @@ class TerminalManagerImpl {
   private renderers = new Map<string, RendererHandle>();
 
   /**
+   * Per-session raw output journal — the full "book" for the Session History
+   * reader. Mirrors the Rust persistent scrollback locally (replay base +
+   * every live chunk) because xterm's alternate-screen buffer has NO
+   * scrollback: while a full-screen TUI like opencode is running, nothing
+   * scrolled past is reachable in the live pane. The journal makes the entire
+   * session readable/searchable anytime. Bounded by the same 64 MB ceiling as
+   * the Rust side so memory can't grow without limit.
+   */
+  private journals = new Map<string, Uint8Array[]>();
+  private journalBytes = new Map<string, number>();
+  private static readonly JOURNAL_CAP = 64 * 1024 * 1024;
+
+  private journalSetBase(sessionId: string, base: Uint8Array | null): void {
+    if (base && base.byteLength > 0) {
+      this.journals.set(sessionId, [base]);
+      this.journalBytes.set(sessionId, base.byteLength);
+    } else {
+      this.journals.set(sessionId, []);
+      this.journalBytes.set(sessionId, 0);
+    }
+  }
+
+  private journalAppend(sessionId: string, chunk: Uint8Array): void {
+    let list = this.journals.get(sessionId);
+    if (!list) {
+      list = [];
+      this.journals.set(sessionId, list);
+    }
+    list.push(chunk);
+    let bytes = (this.journalBytes.get(sessionId) ?? 0) + chunk.byteLength;
+    while (bytes > TerminalManagerImpl.JOURNAL_CAP && list.length > 1) {
+      const dropped = list.shift()!;
+      bytes -= dropped.byteLength;
+    }
+    this.journalBytes.set(sessionId, bytes);
+  }
+
+  /** Concatenate a session's journal for the history reader (snapshot copy). */
+  getJournal(sessionId: string): Uint8Array | null {
+    const list = this.journals.get(sessionId);
+    if (!list || list.length === 0) return null;
+    const total = list.reduce((n, c) => n + c.byteLength, 0);
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of list) {
+      out.set(c, off);
+      off += c.byteLength;
+    }
+    return out;
+  }
+
+  clearJournal(sessionId: string): void {
+    this.journals.delete(sessionId);
+    this.journalBytes.delete(sessionId);
+  }
+
+  /**
    * Register a freshly-created xterm instance for a session and open the
    * Tauri output channel. Idempotent: re-registering the same session id
    * replaces the handle (recovery path).
@@ -90,17 +147,37 @@ class TerminalManagerImpl {
   /** Open the output channel for a renderer handle (reattach-safe).
    *  Plain callbacks are passed down; channels.ts wraps them into Tauri
    *  Channels on desktop and drives a WebSocket on browser — so the browser
-   *  path never touches the Tauri Channel API (which needs IPC internals). */
+   *  path never touches the Tauri Channel API (which needs IPC internals).
+   *
+   *  FULL-HISTORY REPLAY: the authoritative persistent scrollback (Rust
+   *  `terminal_get_scrollback`, the same data the remote gateway replays on
+   *  attach) is fetched FIRST and pushed into the serialized write queue
+   *  BEFORE the live channel opens. Without this, a freshly created renderer
+   *  starts EMPTY and only ever shows output written after attach — the
+   *  "last 5 pages of a 100-page session". The queue guarantees ordering
+   *  (replay lands first, every live chunk after); the one-IPC seam between
+   *  the snapshot and the channel opening mirrors the gateway's behavior. */
   async attach(handle: RendererHandle): Promise<void> {
+    const sessionId = handle.sessionId;
+    const replay = await this.getScrollback(sessionId);
+    if (replay && replay.byteLength > 0) {
+      handle.queue.push(replay);
+      this.journalSetBase(sessionId, replay);
+    } else {
+      this.journalSetBase(sessionId, null);
+    }
+
     const onOutput = (data: number[]) => {
-      // Output bypasses React entirely: straight into the serialized write queue.
-      handle.queue.push(Uint8Array.from(data));
+      const u8 = Uint8Array.from(data);
+      // Mirror every live chunk into the journal for the history reader.
+      this.journalAppend(sessionId, u8);
+      handle.queue.push(u8);
     };
     const onExit = () => {
       handle.onExit?.();
     };
 
-    await tauri.attach(handle.sessionId, onOutput, onExit);
+    await tauri.attach(sessionId, onOutput, onExit);
     handle.attached = true;
   }
 
@@ -121,6 +198,7 @@ class TerminalManagerImpl {
     if (!handle) return;
     handle.queue.reset();
     this.renderers.delete(sessionId);
+    this.clearJournal(sessionId);
   }
 
   has(sessionId: string): boolean {

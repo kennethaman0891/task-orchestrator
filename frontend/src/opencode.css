@@ -24,9 +24,14 @@
      integer number of pixels wide.
    ═══════════════════════════════════════════════════════════════════════════ */
 
-/* Only OpenCode panes — everything below is a descendant of [data-agent="opencode"] */
-[data-agent='opencode'] .xterm,
-[data-agent='opencode'] .xterm * {
+/* Only OpenCode panes — everything below is a descendant of [data-agent="opencode"].
+   ⚠️  IMPORTANT: panes running the native CANVAS renderer carry the .oc-canvas
+   class (TerminalPane hot-swaps the canvas addon when the agent is opencode).
+   Canvas draws every cell with exact font metrics, so the metric fixes below
+   are unnecessary there — and are skipped via :not(.oc-canvas). They apply
+   ONLY to the DOM-renderer fallback. */
+[data-agent='opencode']:not(.oc-canvas) .xterm,
+[data-agent='opencode']:not(.oc-canvas) .xterm * {
   /* Integral metrics: no kerning, no ligatures, no synthetic styling.
      This is what stops the block glyphs from overlapping cell boundaries. */
   letter-spacing: 0 !important;
@@ -38,28 +43,28 @@
   font-synthesis: none;
 }
 
-[data-agent='opencode'] .xterm-rows > div {
+[data-agent='opencode']:not(.oc-canvas) .xterm-rows > div {
   /* Exact integral row height — no fractional drift between TUI rows. */
   line-height: calc(var(--tto-term-line, 1.2) * 1px * 100) ; /* fallback */
   line-height: 1.2 !important;
 }
 
-[data-agent='opencode'] .xterm-screen {
+[data-agent='opencode']:not(.oc-canvas) .xterm-screen {
   /* Never stretch the rasterized screen horizontally. */
   transform-origin: left top;
 }
 
 /* OpenCode draws fills via xterm background spans; make sure adjacent
    background cells have no invisible border that shows as seams. */
-[data-agent='opencode'] .xterm-bg-257,
-[data-agent='opencode'] span[class*='xterm-bg-'] {
+[data-agent='opencode']:not(.oc-canvas) .xterm-bg-257,
+[data-agent='opencode']:not(.oc-canvas) span[class*='xterm-bg-'] {
   border: none;
   box-shadow: none;
   background-clip: border-box;
 }
 
 /* Cursor block must not enlarge its row (OpenCode status bars are sensitive). */
-[data-agent='opencode'] .xterm-cursor {
+[data-agent='opencode']:not(.oc-canvas) .xterm-cursor {
   border-radius: 0;
 }
 

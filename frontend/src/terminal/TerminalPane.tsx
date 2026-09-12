@@ -4,8 +4,12 @@ import { Terminal, type ILink } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
+import { CanvasAddon } from '@xterm/addon-canvas';
+import { Unicode11Addon } from '@xterm/addon-unicode11';
 import '@xterm/xterm/css/xterm.css';
 import { TerminalManager } from './TerminalManager';
+import { TerminalHistory } from './TerminalHistory';
+import { patchXtermDecrqm } from './xtermPatches';
 import { isTauri } from './channels';
 import { extractDropPaths, gateDragOver, routeTerminalDrop } from './dropPaths';
 import { normalizeClaudeFresh } from '../lib/claude';
@@ -88,6 +92,7 @@ export function TerminalPane({
   const [recoveryTick, setRecoveryTick] = useState(0);
   const [menu, setMenu] = useState<MenuPos | null>(null);
   const [searchVisible, setSearchVisible] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const onTuiChangeRef = useRef(onTuiChange);
@@ -229,6 +234,10 @@ export function TerminalPane({
         brightWhite: '#ffffff',
       },
     });
+    // xterm 6.0.0 WebKit crash: requestMode assigns an undeclared `i`; every
+    // DECRQM sequence from a TUI (opencode) throws "Can't find variable: i"
+    // in WKWebView. Suppress DECRQM before any output can reach the parser.
+    patchXtermDecrqm(term);
     const fit = new FitAddon();
     term.loadAddon(fit);
     const search = new SearchAddon();
@@ -769,38 +778,15 @@ export function TerminalPane({
     };
   }, [visible, sessionId, paneId]);
 
-  // TUI wheel gesture handling.
-  // IMPORTANT: Only intercept wheel events when a TUI (alternate screen) is
-  // active. In normal terminal mode, let xterm.js handle scrolling natively
-  // so the user can scroll through their full history. The old code called
-  // preventDefault() before the isTui check, which broke normal scrolling.
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    let wheelRemainder = 0;
-    const onWheel = (e: WheelEvent) => {
-      const term = (host as unknown as { _tto?: { term?: Terminal } })._tto?.term;
-      const isTui = term?.buffer.active.type === 'alternate';
-      if (!isTui) return; // Normal mode: let xterm.js / browser handle scroll
-
-      e.preventDefault();
-      e.stopPropagation();
-      const delta =
-        e.deltaMode === WheelEvent.DOM_DELTA_LINE
-          ? e.deltaY * 16
-          : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
-            ? e.deltaY * host.clientHeight
-            : e.deltaY;
-      wheelRemainder += delta;
-      const PAGE_DELTA = 40;
-      while (Math.abs(wheelRemainder) >= PAGE_DELTA) {
-        TerminalManager.write(sessionId, wheelRemainder < 0 ? '\x15' : '\x04');
-        wheelRemainder += wheelRemainder < 0 ? PAGE_DELTA : -PAGE_DELTA;
-      }
-    };
-    host.addEventListener('wheel', onWheel, { passive: false, capture: true });
-    return () => host.removeEventListener('wheel', onWheel, { capture: true });
-  }, [sessionId]);
+  // Wheel handling: INTENTIONALLY NATIVE.
+  // Removed (09-2026): the old handler converted trackpad scroll inside a TUI
+  // (alternate screen: opencode, Claude Code…) into Ctrl+U/Ctrl+D KEY INPUT
+  // written to the PTY. Ctrl+D is EOF — a few trackpad clicks made opencode /
+  // Claude Code exit the whole session ("scrolling closes the CLI"). Native
+  // behavior is correct and safe: xterm passes wheel to TUIs that enable
+  // mouse-reporting (they scroll their own viewport), and ignores it otherwise,
+  // exactly like Terminal.app. Nothing from the wheel is ever written to the
+  // PTY as key input.
 
   const handleContextMenu = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -812,6 +798,35 @@ export function TerminalPane({
   const agentName =
     (window as unknown as { __ttoAgentBySession?: Record<string, string> })
       .__ttoAgentBySession?.[sessionId] || '';
+
+  // ── OpenCode-specific native renderer (canvas) ────────────────────────────
+  // The DOM renderer smears OpenCode's block-glyph banner/TUI status bars:
+  // its per-cell CSS metrics can round ~1px narrower than the glyph, so
+  // consecutive filled cells overlap. The native canvas renderer draws every
+  // cell with EXACT font metrics — eliminating the overlap by construction.
+  // WebGL stays OFF everywhere (it previously garbled the same glyph class
+  // via its texture-atlas grid, see the renderer comment above line 355).
+  // CanvasAddon self-activates on open (onWillOpen), so it can be attached
+  // here even when the sidecar reports the agent AFTER mount; when the pane
+  // is canvas-backed we tag it .oc-canvas so opencode.css only applies its
+  // DOM-renderer hacks to DOM panes (see :not(.oc-canvas) selectors).
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const term = (host as unknown as { _tto?: { term?: Terminal } })?._tto?.term;
+    if (!term) return; // terminal not built yet — effects run in order, so N/A
+    if (agentName !== 'opencode') return;
+    if (host.classList.contains('oc-canvas')) return; // already attached
+    try {
+      term.loadAddon(new CanvasAddon());
+      term.loadAddon(new Unicode11Addon());
+      host.classList.add('oc-canvas');
+      // Force an immediate repaint so the swap is visible right away.
+      term.refresh(0, term.rows - 1);
+    } catch {
+      host.classList.remove('oc-canvas');
+    }
+  }, [agentName]);
 
   const term = (hostRef.current as unknown as { _tto?: { term?: Terminal } })?._tto?.term;
   const selectedText = term?.getSelection() || '';
@@ -936,6 +951,15 @@ export function TerminalPane({
             >
               Search
             </button>
+            <button
+              className="tp-menu-item"
+              onClick={() => {
+                setHistoryOpen(true);
+                closeMenu();
+              }}
+            >
+              Session History
+            </button>
             <div className="tp-menu-sep" />
             <button
               className="tp-menu-item"
@@ -968,6 +992,7 @@ export function TerminalPane({
           </div>,
           document.body,
         )}
+      {historyOpen && <TerminalHistory sessionId={sessionId} onClose={() => setHistoryOpen(false)} />}
     </>
   );
 }
