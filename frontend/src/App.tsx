@@ -9,6 +9,7 @@ import { KanbanBoard } from './components/KanbanBoard';
 import { RemoteControlPanel } from './components/RemoteControlPanel';
 import { CodeEditor, markDiscardOnClose } from './components/CodeEditor';
 import { FileIcon } from './lib/treeIcons';
+import { CliLogo } from './lib/cliLogos';
 import { TokenUsage } from './components/TokenUsage';
 import { Toast, type ToastState } from './components/Toast';
 import { WorkspaceBar, type View } from './components/WorkspaceBar';
@@ -167,8 +168,9 @@ export default function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>(() => loadWorkspaces());
   const [activeId, setActiveId] = useState<string>(() => loadActiveWs());
   const [theme, setTheme] = useState<string>(() => loadTheme());
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [remoteOpen, setRemoteOpen] = useState(false);
+const [sidebarOpen, setSidebarOpen] = useState(true);
+const [gridFocusMode, setGridFocusMode] = useState(false);
+const [remoteOpen, setRemoteOpen] = useState(false);
   // ── Embedded browser (APP-LEVEL so it survives tab switches) ─────────────
   // The browser must NOT close when the user switches views (ide/workspace/
   // agent/...) — it only closes when the user clicks its ✕. State lives here
@@ -258,8 +260,8 @@ export default function App() {
   const manualExpandRef = useRef<Set<string>>(new Set());
   const [selectedPane, setSelectedPane] = useState<string | null>(null);
   const [proportionalPane, setProportionalPane] = useState<string | null>(null);
-  const proportionalSnapshot = useRef<{ cols: number[]; rows: number[] } | null>(null);
-  const gridRef = useRef<HTMLDivElement>(null);
+const proportionalSnapshot = useRef<{ cols: number[]; rows: number[] } | null>(null);
+const gridRef = useRef<HTMLDivElement>(null);
   const { ref: containerRef, size: containerSize } = useElementSize<HTMLDivElement>();
   const autoExpandRef = useRef<Set<string>>(new Set());
 
@@ -578,12 +580,18 @@ export default function App() {
       const existing = merged[key];
       if (existing) {
         // Preserve frontend data (including session_name) and add Rust-specific fields
-        merged[key] = { ...existing, session_id: s.id, rust_status: s.status };
+        merged[key] = {
+          ...existing,
+          session_id: s.id,
+          rust_status: s.status,
+          cli: existing.cli || s.cli || '',
+        };
       } else {
         // Create placeholder - session_name will be filled by backend data
         merged[key] = {
           tty: s.tty,
           agent: s.agent || '',
+          cli: s.cli || '',
           cwd: s.cwd,
           is_live: s.status === 'running',
           tokens: { tokens_input: 0, tokens_output: 0, cost: 0, model: '', session_title: s.title },
@@ -1970,6 +1978,29 @@ export default function App() {
     [],
   );
 
+  // ── Grid Focus Mode: hide sidebar only (no scaling) ───────────────────────────────
+  const toggleGridFocus = useCallback((wsId: string) => {
+    setWorkspaces((all) =>
+      all.map((w) => (w.id === wsId ? { ...w, gridFocusMode: !w.gridFocusMode } : w))
+    );
+    setGridFocusMode((prev) => !prev);
+  }, []);
+
+  // Keyboard shortcut: Escape to exit, Ctrl+Shift+F to toggle
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && gridFocusMode && activeWs) {
+        toggleGridFocus(activeWs.id);
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'F' && activeWs) {
+        e.preventDefault();
+        toggleGridFocus(activeWs.id);
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [gridFocusMode, activeWs]);
+
   const toggleManualExpand = (paneId: string) => {
     setExpandedPane((cur) => {
       const next = cur === paneId ? null : paneId;
@@ -2462,13 +2493,15 @@ export default function App() {
         onSetLayoutMode={setLayoutMode}
         onAddTerminal={handleNewTerminal}
         onToggleSidebar={() => setSidebarOpen((s) => !s)}
+        onToggleGridFocus={toggleGridFocus}
+        gridFocusMode={activeWs?.gridFocusMode ?? false}
         onView={(v) => {
           setView(v);
         }}
       />
 
-      <div className={`app-body ${sidebarOpen ? 'with-sidebar' : ''}`}>
-        {sidebarOpen && (
+      <div className={`app-body ${sidebarOpen && !gridFocusMode ? 'with-sidebar' : ''}`}>
+        {sidebarOpen && !gridFocusMode && (
           <Sidebar
             activeWorkspace={activeWs}
             workspaces={workspaces}
@@ -2773,7 +2806,7 @@ export default function App() {
                   <div
                     key={ws.id}
                     ref={isActiveWs ? gridRef : undefined}
-                    className={`ws-grid${expandedPane ? ' has-expanded' : ''}${dragAxis === 'col' ? ' dragging-col' : dragAxis === 'row' ? ' dragging-row' : dragAxis === 'corner' ? ' dragging-corner' : ''}`}
+                    className={`ws-grid${expandedPane ? ' has-expanded' : ''}${dragAxis === 'col' ? ' dragging-col' : dragAxis === 'row' ? ' dragging-row' : dragAxis === 'corner' ? ' dragging-corner' : ''}${ws.gridFocusMode ? ' focus-mode' : ''}`}
                     data-grid-mode={ws.layoutMode ?? 'auto'}
                     // REFERENCE PATTERN (matches TerminalWorkspace.tsx):
                     // Non-active workspaces are parked OFFSCREEN at full size
@@ -2784,7 +2817,11 @@ export default function App() {
                     // burst and a clean refit on reveal (TerminalPane refits on visible).
                     style={
                       view === 'grid' && isActiveWs
-                        ? gridStyleWs
+                        ? {
+                            ...gridStyleWs,
+                            // Grid focus mode = hide sidebar, let grid naturally overflow with scrollbars
+                            overflow: 'auto',
+                          }
                         : {
                             ...gridStyleWs,
                             position: 'absolute',
@@ -2821,6 +2858,11 @@ export default function App() {
 
                       if (isTerminal) {
                         const sessionId = pane.tty!;
+                        const entry =
+                          unifiedTerminals[sessionId] ||
+                          Object.values(unifiedTerminals).find(
+                            (u) => (u as any).session_id === sessionId,
+                          );
                         return (
                           <div
                             className={paneClass}
@@ -2829,26 +2871,21 @@ export default function App() {
                             {...paneDragProps}
                           >
                             <div className="ws-pane-head">
-                              <span className="ws-traffic" aria-hidden="true">
-                                <i className="t-close" />
-                                <i className="t-min" />
-                                <button
-                                  className={`t-max${isExpanded ? ' active' : ''}`}
-                                  onClick={() => toggleManualExpand(pane.id)}
-                                  title={
-                                    isExpanded
-                                      ? 'Click to restore grid'
-                                      : 'Expand to full workspace'
-                                  }
-                                />
-                              </span>
+                              <CliLogo
+                                cli={
+                                  (() => {
+                                    const c = (entry?.cli || '').toLowerCase();
+                                    const a = entry?.agent || '';
+                                    // Agent panes: prefer the agent brand over
+                                    // the idle shell/runtime (zsh/node); a real
+                                    // foreground CLI (vim/htop/tmux/git) wins.
+                                    if (c && !['zsh', 'bash', 'sh', 'fish', 'node', 'nodejs'].includes(c)) return c;
+                                    return a || c;
+                                  })()
+                                }
+                              />
                               <span className="ws-pane-title">
                                 {(() => {
-                                  const entry =
-                                    unifiedTerminals[sessionId] ||
-                                    Object.values(unifiedTerminals).find(
-                                      (u) => (u as any).session_id === sessionId,
-                                    );
                                   const agent = entry?.agent || '';
                                   const model = entry?.model || (entry as any)?.applied_model || '';
                                   const shortModel = model ? cleanModel(model) : '';
