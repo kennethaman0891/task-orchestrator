@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { TerminalEntry, TokenUsage } from '../types';
 import { getTerminals } from '../api/client';
-import { wsBase } from '../api/base';
+import { wsBaseAsync } from '../api/base';
 
 export function useTerminals() {
   const [terminals, setTerminals] = useState<Record<string, TerminalEntry>>({});
@@ -15,11 +15,10 @@ export function useTerminals() {
     let closed = false;
     let lastHash = '';
 
-    const connect = () => {
+    const connect = async () => {
       if (closed) return;
-      // Tauri release: embedded frontend (tauri://localhost) must reach the
-      // sidecar at its absolute origin; dev mode uses the Vite proxy.
-      ws = new WebSocket(`${wsBase()}/ws`);
+      const url = await wsBaseAsync();
+      ws = new WebSocket(`${url}/ws`);
       ws.onopen = () => setConnected(true);
       ws.onmessage = (e) => {
         try {
