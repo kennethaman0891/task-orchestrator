@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { Agent } from '../types/agent';
+import { AgentIcon } from './AgentIcon';
 
 interface Props {
   agents: Agent[];
@@ -122,6 +123,9 @@ export function AgentSidebar({
   onDeleteSession,
   onRenameSession,
 }: Props) {
+  // Session search/filter state (title + agent id, case-insensitive).
+  const [searchQuery, setSearchQuery] = useState('');
+
   const formatTime = (ts: number) => {
     const d = new Date(ts);
     const now = new Date();
@@ -163,7 +167,7 @@ export function AgentSidebar({
               onClick={() => onSelectAgent(agent.id)}
               title={agent.description}
             >
-              <span className="aw-agent-icon">{agent.icon}</span>
+              <span className="aw-agent-icon"><AgentIcon agentId={agent.id} /></span>
               <div className="aw-agent-info">
                 <span className="aw-agent-name">{agent.name}</span>
                 <span className="aw-agent-model">
@@ -189,11 +193,38 @@ export function AgentSidebar({
           <span className="aw-sidebar-section-title">Sessions</span>
           <span className="aw-sidebar-count">{sessions.length}</span>
         </div>
+        <div className="aw-session-search">
+          <input
+            className="aw-session-search-input"
+            type="search"
+            placeholder="Search sessions…"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            aria-label="Search sessions by title"
+          />
+          {searchQuery && (
+            <button
+              className="aw-session-search-clear"
+              onClick={() => setSearchQuery('')}
+              title="Clear search"
+              aria-label="Clear session search"
+            >
+              ×
+            </button>
+          )}
+        </div>
         <div className="aw-session-list">
           {sessions.length === 0 && <div className="aw-sidebar-empty">No sessions yet.</div>}
           {/* Most recently updated first — the active thread is where the work is. */}
           {[...sessions]
             .sort((a, b) => b.updatedAt - a.updatedAt)
+            .filter((s) => {
+              const q = searchQuery.trim().toLowerCase();
+              if (!q) return true;
+              return (
+                s.title.toLowerCase().includes(q) || s.agentId.toLowerCase().includes(q)
+              );
+            })
             .map((s) => (
               <SessionRow
                 key={s.id}
@@ -207,6 +238,12 @@ export function AgentSidebar({
                 timeLabel={formatTime(s.updatedAt)}
               />
             ))}
+          {sessions.length > 0 &&
+            searchQuery.trim() &&
+            !sessions.some((s) =>
+              s.title.toLowerCase().includes(searchQuery.trim().toLowerCase()) ||
+              s.agentId.toLowerCase().includes(searchQuery.trim().toLowerCase()),
+            ) && <div className="aw-sidebar-empty">No sessions match "{searchQuery.trim()}".</div>}
         </div>
         <button
           className="aw-new-session-btn"

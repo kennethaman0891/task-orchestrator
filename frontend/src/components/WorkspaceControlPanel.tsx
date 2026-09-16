@@ -217,6 +217,9 @@ export function WorkspaceControlPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const editRef = useRef<HTMLInputElement>(null);
+  // Guard to prevent onKeyDown Enter + onBlur from double-firing
+  // onRenameTerminal (Enter closes the input → triggers onBlur).
+  const submittedRef = useRef(false);
 
   // Poll the live renderer signals (TUI state, output activity) every 2s so the
   // terminal rows' Running/Asking/Stopped/Over badges stay current.
@@ -431,6 +434,9 @@ export function WorkspaceControlPanel({
                     onChange={(e) => setEditName(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && editName.trim() && t.sessionId) {
+                        // Guard: set submittedRef so onBlur skips the duplicate call
+                        // (Enter closes the input → fires onBlur).
+                        submittedRef.current = true;
                         onRenameTerminal(t.sessionId, editName.trim());
                         setRenamedMap((prev) => ({ ...prev, [t.sessionId!]: editName.trim() }));
                         setEditingId(null);
@@ -438,6 +444,13 @@ export function WorkspaceControlPanel({
                       if (e.key === 'Escape') setEditingId(null);
                     }}
                     onBlur={() => {
+                      // Skip if Enter already handled the rename (Enter → close
+                      // input → onBlur fires immediately after).
+                      if (submittedRef.current) {
+                        submittedRef.current = false;
+                        setEditingId(null);
+                        return;
+                      }
                       if (editName.trim() && t.sessionId) {
                         onRenameTerminal(t.sessionId, editName.trim());
                         setRenamedMap((prev) => ({ ...prev, [t.sessionId!]: editName.trim() }));

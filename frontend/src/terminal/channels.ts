@@ -50,6 +50,9 @@ const browserSockets = new Map<string, WebSocket>();
 const browserCwd = new Map<string, string>();
 
 function browserWsUrl(path: string): string {
+  // Browser-mode only (not Tauri).  In Tauri the terminal uses IPC, not WS.
+  // Derive the scheme from the page protocol; the Vite proxy handles the
+  // ws://127.0.0.1:8765 backend.
   const proto = typeof location !== 'undefined' && location.protocol === 'https:' ? 'wss' : 'ws';
   return `${proto}://${location.host}${path}`;
 }

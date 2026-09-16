@@ -53,9 +53,23 @@ export async function apiBaseAsync(): Promise<string> {
   return `http://127.0.0.1:${port}`;
 }
 
-/** Absolute WebSocket URL for the sidecar live state stream. */
+/** Absolute WebSocket URL for the sidecar live state stream.
+ *  In Tauri mode the sidecar always serves plain HTTP/WS (no TLS), so we
+ *  always use ws:// regardless of location.protocol.  Only in browser mode
+ *  (Vite dev or reverse-proxy) do we derive the scheme from the page protocol. */
 export function wsBase(): string {
+  if (isTauri()) return `ws://127.0.0.1:${livePort ?? 8765}`;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  if (isTauri()) return `${proto}://127.0.0.1:${livePort ?? 8765}`;
+  return `${proto}://${location.host}`;
+}
+
+/** Async version: resolves the live port first, then returns the WebSocket URL.
+ *  Use this for the initial connection to avoid hitting the wrong port. */
+export async function wsBaseAsync(): Promise<string> {
+  if (isTauri()) {
+    const port = await sidecarPort();
+    return `ws://127.0.0.1:${port}`;
+  }
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   return `${proto}://${location.host}`;
 }

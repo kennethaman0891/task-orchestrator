@@ -972,6 +972,33 @@ export async function syncSessions(): Promise<AgentSession[]> {
 
 let _pollTimer: ReturnType<typeof setInterval> | null = null;
 
+// Track when each session was last seen running so a session absent from the
+// busy map for a couple of polls can be reconciled to 'completed' instead of
+// flipping on a single transient miss. opencode's /session/status only lists
+// sessions that are BUSY — finished sessions simply disappear from the map.
+const _runningSince = new Map<string, number>();
+const _POLL_MS = 3000;
+
+// Throttle the live message re-sync per opencode session: each busy poll tick
+// re-pulls /sessions/{id}/messages so timelines, changed-files and todos stay
+// live even when the run was dispatched OUTSIDE the workspace (e.g. Telegram
+// /go). Pulling every tick would be fine too, but 6s keeps the network quiet
+// for long running sessions.
+const _lastMsgSync = new Map<string, number>();
+const _MSG_SYNC_MS = _POLL_MS * 2;
+
+/**
+ * Resolve a local session by its OPENCODE server id (`ses_...`). Locally
+ * created sessions are keyed in the map by a `session-...` id, while
+ * /sessions/status (and Telegram-dispatched runs) address sessions by the
+ * opencode server id — a `sessions.get(sid)` alone misses those.
+ */
+function findSessionByOpenCodeId(ocSid: string): AgentSession | undefined {
+  const direct = sessions.get(ocSid);
+  if (direct) return direct;
+  return Array.from(sessions.values()).find((s) => s.opencodeSessionId === ocSid);
+}
+
 export function startPolling(refreshCallback: () => void): () => void {
   _pollTimer = setInterval(async () => {
     // Force a real health probe each tick so a server that dropped between
@@ -979,22 +1006,72 @@ export function startPolling(refreshCallback: () => void): () => void {
     const alive = await checkOpencodeHealth(true);
     if (alive) {
       try {
+        // Import sessions created OUTSIDE the workspace (Telegram /new, API,
+        // another tab) so they appear in the sidebar without a reload.
+        // syncSessions() only stores sessions it hasn't seen, so this is
+        // cheap on every tick.
+        await syncSessions();
+
         const resp = await ocFetch('/sessions/status');
-        const statuses = (await resp.json()) as Record<string, { state?: string }>;
+        const statuses = (await resp.json()) as Record<
+          string,
+          { state?: string; type?: string }
+        >;
+        const busySids = new Set<string>();
         for (const [sid, status] of Object.entries(statuses)) {
-          const session = sessions.get(sid);
-          if (session && status.state) {
-            if (status.state === 'running') session.status = 'running';
-            else if (status.state === 'completed') session.status = 'completed';
-            else if (status.state === 'error') session.status = 'error';
+          busySids.add(sid);
+          const session = findSessionByOpenCodeId(sid);
+          if (!session) continue;
+          // opencode reports the live run as {type:'busy'} (no per-session
+          // entries for idle/finished). Normalize both shapes defensively.
+          const state = status.state || (status.type === 'busy' ? 'running' : status.type);
+          if (state === 'running') {
+            session.status = 'running';
+            if (!_runningSince.has(sid)) _runningSince.set(sid, Date.now());
+            // Pull the run's message stream via the archive so messages,
+            // changed files and todos render live for externally-dispatched
+            // runs (Telegram /go) without the user having to click in.
+            const last = _lastMsgSync.get(sid) || 0;
+            if (Date.now() - last >= _MSG_SYNC_MS) {
+              _lastMsgSync.set(sid, Date.now());
+              void syncSessionMessages(session.id, 60);
+            }
+          } else if (state === 'completed') {
+            session.status = 'completed';
+            _runningSince.delete(sid);
+          } else if (state === 'error') {
+            session.status = 'error';
+            _runningSince.delete(sid);
           }
+        }
+        // Sessions we saw running but that are no longer busy have finished.
+        // Wait one grace interval before flipping so a single dropped poll
+        // can't mark a still-running session as completed. Match the busy set
+        // by opencode server id (the status map key), not the local session
+        // id — both are used in this map.
+        const now = Date.now();
+        const tracked = sessions.values();
+        for (const session of Array.from(tracked)) {
+          if (session.status !== 'running') continue;
+          const ocSid = session.opencodeSessionId || session.id;
+          if (busySids.has(ocSid)) continue;
+          const since = _runningSince.get(ocSid);
+          if (since !== undefined && now - since >= _POLL_MS * 2) {
+            session.status = 'completed';
+            _runningSince.delete(ocSid);
+          }
+        }
+        // Clear throttle entries for sessions that are no longer running so a
+        // later re-run syncs immediately instead of waiting out the throttle.
+        for (const ocSid of Array.from(_lastMsgSync.keys())) {
+          if (!busySids.has(ocSid)) _lastMsgSync.delete(ocSid);
         }
         refreshCallback();
       } catch {
         /* ignore */
       }
     }
-  }, 3000);
+  }, _POLL_MS);
   return () => {
     if (_pollTimer) clearInterval(_pollTimer);
   };

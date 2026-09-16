@@ -73,6 +73,8 @@ export interface Workspace {
   maxColumns?: number;
   /** Grid arrangement mode (see GridMode). Defaults to 'auto'. */
   layoutMode?: GridMode;
+  /** Grid Focus Mode — hides sidebar, scales grid for readability. */
+  gridFocusMode?: boolean;
   /**
    * Weighted grid tracks (default all 1 = equal columns/rows).
    * Enlarging a track's weight makes the neighbors shrink proportionally
@@ -267,6 +269,7 @@ export function newWorkspace(name?: string, template: TemplateKey = 4): Workspac
     panes,
     autoExpandTui: true,
     layoutMode: 'auto',
+    gridFocusMode: false,
     trackCols: Array.from({ length: cols }, () => 1),
     trackRows: Array.from({ length: rows }, () => 1),
   };

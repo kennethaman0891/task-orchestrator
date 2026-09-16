@@ -573,7 +573,18 @@ export function CodeEditor({ path, name, onClose, onToast, gotoLine, onChange, o
         <div className="editor-image-preview">
           {isSvg ? (
             <div className="editor-image-svg-wrap">
-              <object data={imageUrl} type="image/svg+xml" className="editor-image-svg" />
+              <object
+                data={imageUrl}
+                type="image/svg+xml"
+                className="editor-image-svg"
+                onError={(e) => {
+                  // SVG preview blocked by CSP or failed to load — show fallback
+                  const target = e.currentTarget as HTMLObjectElement;
+                  target.style.display = 'none';
+                  const fallback = target.closest('.editor-image-preview')?.querySelector('.editor-image-fallback') as HTMLElement;
+                  if (fallback) fallback.style.display = 'flex';
+                }}
+              />
             </div>
           ) : (
             <img

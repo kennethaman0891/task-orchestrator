@@ -227,7 +227,13 @@ async def _execute_read_write(sender: str, cmd: ParsedCommand) -> CommandResult:
     if name == "status":
         overall = _b("get_overall")()
         sidecar_ok, rust_ok = _b("agent_state")()
-        return CommandResult(ok=True, reply=formatter.status_message(overall, sidecar_ok, rust_ok, state.openwa_connected))
+        reply = formatter.status_message(overall, sidecar_ok, rust_ok, state.openwa_connected)
+        try:
+            from . import sleep as _sleep_mod
+            reply += "\n" + _sleep_mod.status_line()
+        except Exception:
+            pass
+        return CommandResult(ok=True, reply=reply)
 
     if name == "terminals":
         page = int(cmd.args[0]) if cmd.args and cmd.args[0].isdigit() else 1
@@ -328,14 +334,16 @@ async def _execute_read_write(sender: str, cmd: ParsedCommand) -> CommandResult:
         return CommandResult(ok=True, reply=formatter.agents_message(_b("get_terminals")()))
 
     if name == "workspace":
-        ws = _b("get_workspaces")()
-        if not ws:
-            return CommandResult(ok=True, reply="No workspaces configured.")
-        lines = ["🗂️ WORKSPACES"]
-        for w in ws[:10]:
-            panes = len(w.get("panes") or [])
-            lines.append(f"• {w.get('name','?')}  ({panes} panes)")
-        return CommandResult(ok=True, reply="\n".join(lines))
+        agent_ws = _b("agent_workspaces")()
+        if not agent_ws:
+            return CommandResult(ok=True, reply="No agent workspaces configured.")
+        ws_list = ["🗂️ AGENT WORKSPACES"]
+        for i, w in enumerate(agent_ws[:10], start=1):
+            header = f"  #{i} {w.get('name','?')}  →  {w.get('projectPath','')}"
+            ws_list.append(header)
+        ws_list.append("")
+        ws_list.append("Use /new <workspace> [agent] to create a session.")
+        return CommandResult(ok=True, reply="\n".join(ws_list))
 
     if name == "orchestrator":
         # /orchestrator [model:<model_key>] <task description>
@@ -407,4 +415,208 @@ async def _execute_read_write(sender: str, cmd: ParsedCommand) -> CommandResult:
             pass
         return CommandResult(ok=True, reply=f"✅ Terminal #{entry.get('index', 0)} model set to: {model_key}")
 
+    if name == "sleep":
+        from . import sleep as _sleep
+        arg = (cmd.args[0] if cmd.args else "").strip().lower()
+        if arg in ("prevent", "on", "hold", "yes", "1"):
+            _sleep.prevent_manual()
+            return CommandResult(ok=True, reply=(
+                "😴 Sleep prevention is now ON.\n"
+                "The system will NOT go to sleep (caffeinate active).\n"
+                "Use /sleep allow to let it sleep normally again."
+            ))
+        if arg in ("allow", "off", "release", "no", "0"):
+            _sleep.allow_manual()
+            return CommandResult(ok=True, reply=(
+                "😴 Sleep prevention is now OFF.\n"
+                "The system may sleep normally when idle."
+            ))
+        # No arg / unknown → report status
+        return CommandResult(ok=True, reply=_sleep.status_line())
+
+    # ── Agent Workspace commands (Discord ↔ opencode sessions) ───────────
+
+    if name == "agent-new":
+        ws_ref = cmd.args[0] if cmd.args else ""
+        agent = cmd.args[1] if len(cmd.args) > 1 else "build"
+        if not ws_ref:
+            return CommandResult(ok=False, reply="❌ Usage: /new <workspace> [agent]\nUse /workspace to list workspaces.")
+        fn = _b("create_agent_session")
+        if not fn:
+            return CommandResult(ok=False, reply="❌ Agent session creation not available.")
+        result = await fn(ws_ref, agent)
+        if not result.get("ok"):
+            return CommandResult(ok=False, reply=f"❌ Could not create session: {result.get('error', 'unknown')}")
+        ws_name = result.get("ws") or ws_ref
+        short = result.get("short_id")
+        short_label = f"#{short}" if short is not None else (result.get("id") or "?")[:16]
+        return CommandResult(ok=True, reply=(
+            f"✅ Session created\n"
+            f"{short_label} · {agent} · {ws_name}\n\n"
+            f"Send a task:\n"
+            f"/go {short_label} <task description>\n\n"
+            f"Also visible in the TTO Agent Workspace."
+        ))
+
+    if name == "agent-enter":
+        ws_arg = cmd.args[0] if cmd.args else ""
+        fn_set = _b("agent_set_current_ws")
+        fn_ws = _b("agent_current_ws")
+        if not fn_set or not fn_ws:
+            return CommandResult(ok=False, reply="❌ Workspace context not available.")
+        if ws_arg == "0":
+            fn_set(0)
+            return CommandResult(ok=True, reply="✅ Left workspace. /go works globally again.")
+        if not ws_arg:
+            cur = fn_ws()
+            label = f"#{cur}" if cur else "none"
+            return CommandResult(ok=True, reply=(
+                f"Current workspace: {label}\n"
+                f"/enter <#> to get inside · /enter 0 to leave"
+            ))
+        if not ws_arg.lstrip("-").isdigit():
+            return CommandResult(ok=False, reply="❌ Usage: /enter <workspace#>\nUse /workspace to list.")
+        n = int(ws_arg)
+        ws_fn = _b("agent_workspaces")
+        agent_ws = ws_fn() if ws_fn else []
+        if not 0 <= n <= len(agent_ws):
+            return CommandResult(ok=False, reply=f"❌ No workspace #{n}. Use /workspace.")
+        ws_name = (agent_ws[n-1].get('name','?')) if n >= 1 else "global"
+        fn_set(n)
+        if n == 0:
+            return CommandResult(ok=True, reply="✅ Left workspace. /go works globally again.")
+        return CommandResult(ok=True, reply=(
+            f"✅ Now inside workspace #{n}: {ws_name}\n"
+            f"Sessions start at #1 here.\n"
+            f"/enter 0 to leave.\n"
+            f"Task: /go <n> <task> — creates a session in this workspace."
+        ))
+
+    if name == "agent-go":
+        sid_ref = cmd.args[0] if cmd.args else ""
+        task_text = " ".join(cmd.args[1:]).strip() if len(cmd.args) > 1 else ""
+        if not sid_ref or not task_text:
+            return CommandResult(ok=False, reply="❌ Usage: /go <session_id> <task description>")
+        resolve = _b("agent_resolve_session")
+        resolved = resolve(sid_ref) if resolve else None
+        if not resolved:
+            return CommandResult(ok=False, reply=(
+                f"❌ Session not found: {sid_ref}\n"
+                f"Send a voice note or tap the newest 🎙️ panel and say “use <workspace>”."
+            ))
+        fn_send = _b("send_agent_task")
+        if not fn_send:
+            return CommandResult(ok=False, reply="❌ Agent task sending not available.")
+        # Fire-and-forget: the opencode server blocks for the full agent
+        # run (up to 10 min).  Launch as a background task so /go returns
+        # immediately; the notify loop picks up completion.
+        import asyncio
+        real_sid = resolved["real"]
+        asyncio.create_task(_safe_send_task(fn_send, real_sid, task_text))
+        return CommandResult(ok=True, reply=(
+            f"✅ Task dispatched\n"
+            f"#{resolved['short']} · {task_text[:100]}\n\n"
+            f"Check status: /session {resolved['short']}"
+        ))
+
+
+    if name == "agent-sessions":
+        fn = _b("agent_sessions")
+        if not fn:
+            return CommandResult(ok=False, reply="❌ Agent sessions not available.")
+        result = await fn()
+        sessions = result.get("sessions") or []
+        if not sessions:
+            return CommandResult(ok=True, reply="No agent sessions.\nUse /new <workspace> to create one.")
+        lines = ["🤖 AGENT SESSIONS"]
+        tracked = [s for s in sessions if s.get("short_id") is not None]
+        untracked = [s for s in sessions if s.get("short_id") is None]
+        if tracked:
+            for s in tracked:
+                agent = s.get("agent") or "?"
+                short = s["short_id"]
+                t = s.get("time") or {}
+                updated = t.get("updated") or 0
+                age_str = formatter._age(time.time() - updated) if updated else ""
+                title = (s.get("title") or s.get("id", ""))[:40]
+                lines.append(f"#{short} {agent} — {title}  {age_str}")
+            lines.append("")
+        if untracked:
+            lines.append(f"Web sessions ({len(untracked)}):")
+            for s in untracked[:8]:
+                agent = s.get("agent") or "?"
+                title = (s.get("title") or s.get("id", ""))[:40]
+                lines.append(f"  ○ {agent} — {title}")
+            if len(untracked) > 8:
+                lines.append(f"  … +{len(untracked) - 8} more")
+        lines.append("\nUse /session <id> for details.\n/web sessions listed for reference only.")
+        return CommandResult(ok=True, reply="\n".join(lines))
+
+    if name == "agent-session":
+        sid_ref = cmd.args[0] if cmd.args else ""
+        if not sid_ref:
+            return CommandResult(ok=False, reply="❌ Usage: /session <session_id>")
+        resolve = _b("agent_resolve_session")
+        resolved = resolve(sid_ref) if resolve else None
+        if not resolved:
+            return CommandResult(ok=False, reply=(
+                f"❌ Session not found: {sid_ref}\n"
+                f"Send a voice note or tap the newest 🎙️ panel and say “use <workspace>”."
+            ))
+        fn = _b("agent_session")
+        if not fn:
+            return CommandResult(ok=False, reply="❌ Agent session detail not available.")
+        summary = await fn(resolved["real"])
+        lines = [f"📋 Session #{resolved['short']}: {(summary.get('title') or sid_ref)[:50]}"]
+        lines.append(f"Agent: {summary.get('agent') or '?'}")
+        lines.append(f"Status: {'✅ completed' if summary.get('finished') else '⏳ running'}")
+        todos = summary.get("todos") or []
+        if todos:
+            done_count = sum(1 for t in todos if t.get("done"))
+            lines.append(f"\n📋 TODOs ({done_count}/{len(todos)}):")
+            for t in todos[:8]:
+                check = "✅" if t.get("done") else "⬜"
+                lines.append(f"  {check} {(t.get('text') or '')[:70]}")
+        files = summary.get("files") or []
+        if files:
+            lines.append(f"\n📁 Files ({len(files)}):")
+            for f in files[:8]:
+                lines.append(f"  • {f.get('path', '?')}")
+        text = summary.get("text", "").strip()
+        if text:
+            paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+            last_text = paragraphs[-1] if paragraphs else text
+            lines.append(f"\n💬 Reply:\n{last_text[:600]}")
+        lines.append(f"\n🎙️ Say "abort" to stop.")
+        return CommandResult(ok=True, reply="\n".join(lines))
+
+    if name == "agent-abort":
+        sid_ref = cmd.args[0] if cmd.args else ""
+        if not sid_ref:
+            return CommandResult(ok=False, reply="❌ Usage: Say the session’s name — e.g. “abort jarvis”.")
+        resolve = _b("agent_resolve_session")
+        resolved = resolve(sid_ref) if resolve else None
+        if not resolved:
+            return CommandResult(ok=False, reply=(
+                f"❌ Session not found: {sid_ref}\n"
+                f"Send a voice note or tap the newest 🎙️ panel and say “use <workspace>”."
+            ))
+        fn = _b("agent_abort")
+        if not fn:
+            return CommandResult(ok=False, reply="❌ Agent abort not available.")
+        result = await fn(resolved["real"])
+        if result.get("ok"):
+            return CommandResult(ok=True, reply=f"⏹️ Session #{resolved['short']} aborted.")
+        return CommandResult(ok=False, reply=f"❌ Could not abort session: {result.get('error', 'unknown')}")
+
     return CommandResult(ok=False, reply=f"❌ Command /{name} not implemented.")
+
+
+async def _safe_send_task(fn_send, sid: str, task_text: str) -> None:
+    """Run send_agent_task in a background task with error logging."""
+    print(f"[agent] background task started sid={sid[:16]}", flush=True)
+    try:
+        result = await fn_send(sid, task_text)
+        print(f"[agent] background task done sid={sid[:16]} result={result}", flush=True)
+    except Exception as exc:
+        print(f"[agent] background task error sid={sid}: {exc!r}", flush=True)

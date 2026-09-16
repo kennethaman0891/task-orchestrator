@@ -42,9 +42,14 @@ pub struct PairClaim {
     pub credential: Option<String>,
 }
 
-/// Normalize a gateway URL: trim whitespace, prepend wss:// if no scheme, strip trailing slash.
-fn normalize_gateway_url(raw: &str) -> String {
+/// Normalize a gateway URL: trim whitespace, prepend wss:// if no scheme,
+/// strip trailing slash. Returns an error if the result is scheme-only
+/// (e.g. "wss://") with no host.
+fn normalize_gateway_url(raw: &str) -> Result<String, String> {
     let mut url = raw.trim().to_string();
+    if url.is_empty() {
+        return Err("gateway URL cannot be empty".to_string());
+    }
     if !url.contains("://") {
         url = format!("wss://{url}");
     }
@@ -52,7 +57,11 @@ fn normalize_gateway_url(raw: &str) -> String {
     while url.ends_with('/') && url.len() > "wss://".len() {
         url.pop();
     }
-    url
+    // Reject scheme-only (no host) — would cause connect loop.
+    if url == "wss://" || url.len() <= "wss://".len() {
+        return Err("gateway URL must include a host (e.g. wss://example.com)".to_string());
+    }
+    Ok(url)
 }
 
 /// Current connection state (OFFLINE/CONNECTING/CONNECTED/RECONNECTING).
@@ -99,7 +108,7 @@ pub async fn gateway_pair(
     state: State<'_, Arc<AppState>>,
     gateway_url: String,
 ) -> Result<PairStart, String> {
-    let url = normalize_gateway_url(&gateway_url);
+    let url = normalize_gateway_url(&gateway_url)?;
     let ident = state.gateway_identity.clone();
 
     // Persist the URL so the connection worker knows where to connect.
@@ -144,7 +153,7 @@ pub async fn gateway_pair_status(
     state: State<'_, Arc<AppState>>,
     gateway_url: String,
 ) -> Result<PairStatus, String> {
-    let url = normalize_gateway_url(&gateway_url);
+    let url = normalize_gateway_url(&gateway_url)?;
     let device_id = state.gateway_identity.lock().device_id.clone();
     let resp = http_get(&url, &format!("/api/pairing/status?deviceId={device_id}")).await?;
     let v: serde_json::Value = serde_json::from_str(&resp).map_err(|e| e.to_string())?;
@@ -159,7 +168,7 @@ pub async fn gateway_pair_claim(
     state: State<'_, Arc<AppState>>,
     gateway_url: String,
 ) -> Result<PairClaim, String> {
-    let url = normalize_gateway_url(&gateway_url);
+    let url = normalize_gateway_url(&gateway_url)?;
     let ident = state.gateway_identity.clone();
 
     let device_id = ident.lock().device_id.clone();
@@ -212,7 +221,7 @@ pub async fn gateway_pair_claim(
 /// Set the gateway URL only (persisted). Does not pair.
 #[tauri::command]
 pub async fn gateway_set_url(state: State<'_, Arc<AppState>>, gateway_url: String) -> Result<(), String> {
-    let url = normalize_gateway_url(&gateway_url);
+    let url = normalize_gateway_url(&gateway_url)?;
     let mut id = state.gateway_identity.lock();
     id.gateway_url = url.clone();
     crate::gateway::identity::save(&id).map_err(|e| e.to_string())

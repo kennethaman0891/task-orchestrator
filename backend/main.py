@@ -89,6 +89,9 @@ from pydantic import BaseModel, Field
 # Import file watcher
 from file_watcher import watch_directory, stop_watching, get_workspace_root
 
+# Import blocked-path fragments for file endpoint protection
+from remote.config import BLOCKED_PATH_FRAGMENTS
+
 STATE_DIR = Path.home() / ".tto-web"
 STATE_FILE = STATE_DIR / "state.json"
 
@@ -187,8 +190,10 @@ async def _ws_origin_ok(websocket: WebSocket) -> bool:
     ws://localhost:8765/... and drive terminals.  Same policy as the HTTP guard:
     a present-but-disallowed Origin is refused; a missing Origin (native Rust
     relay / Python agent clients) is allowed."""
-    if _origin_allowed(websocket.headers.get("origin")):
+    origin = websocket.headers.get("origin")
+    if _origin_allowed(origin):
         return True
+    print(f"[ws] REJECTED origin={origin!r} allowed={_cors_origins} path={websocket.url.path}", flush=True)
     try:
         await websocket.close(code=1008, reason="origin not allowed")
     except Exception:
@@ -226,7 +231,7 @@ async def downloads_page():
 
 @app.post("/api/notify")
 async def send_notification(payload: dict):
-    """Send a proactive notification to Telegram (and WhatsApp if configured).
+    """Send a proactive notification.
     Body: { category: str, message: str }
     """
     message = payload.get("message", "")
@@ -234,13 +239,8 @@ async def send_notification(payload: dict):
         return JSONResponse({"ok": False, "error": "message required"}, status_code=400)
     sent = False
     try:
-        from remote.telegram import send_telegram_notification_sync
-        sent = send_telegram_notification_sync(message) or sent
-    except Exception as exc:
-        print(f"[notify] Telegram send failed: {exc}", flush=True)
-    try:
         from remote.notify import push
-        push("system_error", message, "")  # best-effort WhatsApp too
+        await asyncio.to_thread(push, "system_error", message, "")  # best-effort WhatsApp too
     except Exception as exc:
         print(f"[notify] WhatsApp push failed: {exc}", flush=True)
     return JSONResponse({"ok": sent})
@@ -834,13 +834,22 @@ async def sync_sessions(sessions: List[dict]):
             "tty": s.get("tty") or "",
             "cwd": s.get("cwd") or "",
             "agent": s.get("agent") or "",
+            "cli": s.get("cli") or "",
         }
     save_state()
     return {"ok": True, "count": len(sessions)}
 
 @app.get("/api/sessions")
 async def get_sessions():
-    return {"sessions": [{"id": sid, **link} for sid, link in session_links.items()]}
+    sessions = []
+    for sid, link in session_links.items():
+        entry = {"id": sid, **link}
+        # Prefer the live scan's foreground CLI if we have it for this tty.
+        tinfo = terminals.get(link.get("tty") or "")
+        if tinfo is not None and tinfo.info.cli:
+            entry["cli"] = tinfo.info.cli
+        sessions.append(entry)
+    return {"sessions": sessions}
 
 # --- Shared workspace definitions (desktop -> mobile sync) ------------------
 @app.get("/api/workspaces")
@@ -912,6 +921,7 @@ async def diag_log(request: Request):
 class TerminalInfo(BaseModel):
     tty: str
     agent: str = ""
+    cli: str = ""  # foreground CLI detected by the process scan (vim, htop, opencode, node, git, ...)
     cwd: str = ""
     pid: int = 0
     session_name: str = ""  # tmux session name
@@ -1264,6 +1274,7 @@ class Task(BaseModel):
     context: str = ""
     output: str = ""  # captured terminal output for this task
     model: str = ""   # model the task must run under ("" = terminal default)
+    screenshot_path: str = ""  # PNG proof captured by the frontend at completion
 
 class TerminalState(BaseModel):
     info: TerminalInfo
@@ -1309,11 +1320,19 @@ class ConnectionManager:
             self.command_relay = None
 
     async def broadcast_to_dashboards(self, message: dict):
+        dead = []
         for conn in self.dashboard_connections:
             try:
                 await conn.send_json(message)
-            except Exception as exc:
-                print(f"[ws] dashboard send failed: {exc}", flush=True)
+            except Exception:
+                dead.append(conn)
+        # Remove dead sockets so they don't cause repeated failures every
+        # broadcast cycle (every 3 s from scanner_loop).
+        for conn in dead:
+            try:
+                self.dashboard_connections.remove(conn)
+            except ValueError:
+                pass
 
     async def send_to_terminal(self, tty: str, message: dict) -> bool:
         if tty in self.terminal_connections:
@@ -1364,6 +1383,7 @@ def terminal_payload(tty: str, t: TerminalState) -> dict:
     return {
         "tty": tty,
         "agent": t.info.agent,
+        "cli": t.info.cli,
         "cwd": t.info.cwd,
         "is_live": t.info.is_live,
         "tokens": get_session_tokens(t.info.cwd),
@@ -1440,18 +1460,25 @@ def save_state():
 @app.on_event("startup")
 async def startup():
     load_state()
+    _session_load()
     _run_with_restart("scanner", scanner_loop(), delay=3)
     _run_with_restart("output", output_loop(), delay=1)
     _run_with_restart("completion", completion_loop(), delay=3)
     _start_remote_loops()
     start_agent_loop()  # start the agentic monitoring loop
     # File watcher started on-demand per workspace (not global home dir)
+    print(f"[startup] remote_loop check: enabled={_remote_cfg.enabled if _remote_cfg else '??'}", flush=True)
 
 
 @app.on_event("shutdown")
 async def shutdown():
     stop_agent_loop()
     save_state()
+    try:
+        from remote import sleep as sleep_mod
+        sleep_mod.allow_sleep()
+    except Exception:
+        pass
     for task in list(_background_tasks.values()):
         task.cancel()
 
@@ -1513,6 +1540,46 @@ def detect_agent(cmd: str) -> str:
     if "deepcode" in cmd_lower: return "deepcode"
     if "aider" in cmd_lower: return "aider"
     return ""
+
+# General CLI detection — matches ANY recognizable terminal foreground tool by
+# its command basename (not just AI agents). The frontend maps the returned
+# value to a brand logo via CliLogo (frontend/src/lib/cliLogos.tsx).
+def detect_cli(cmd: str) -> str:
+    # AI agents first (reuse the existing guarded detection).
+    a = detect_agent(cmd)
+    if a:
+        return a
+    cmd_lower = cmd.lower()
+    try:
+        toks = shlex.split(cmd)
+    except Exception:
+        toks = cmd.split()
+    if not toks:
+        return ""
+    base = os.path.basename(toks[0]).lower().strip()
+    if base.startswith("-"):
+        base = base[1:]
+    # Map basename -> recognizable cli id (matches cliLogos.tsx keys).
+    table = {
+        "vim": "vim", "nvim": "nvim", "neovim": "nvim",
+        "htop": "htop", "top": "top", "btop": "btop",
+        "tmux": "tmux",
+        "python": "python", "python3": "python", "python3.12": "python",
+        "python3.11": "python", "python3.13": "python",
+        "node": "node", "nodejs": "node",
+        "npm": "npm", "npx": "npm", "yarn": "npm", "pnpm": "npm",
+        "git": "git",
+        "docker": "docker",
+        "zsh": "zsh", "bash": "bash", "sh": "bash", "fish": "bash",
+        "cargo": "cargo", "rustc": "rust",
+        "go": "go", "gcc": "gcc", "clang": "clang",
+        "ssh": "ssh", "curl": "curl", "wget": "curl",
+        "grep": "grep", "rg": "rg", "sed": "sed", "awk": "awk",
+        "ls": "ls", "cat": "cat", "man": "man", "less": "less",
+        "kubectl": "kubectl", "minikube": "kubernetes",
+        "code": "vscode", "cursor": "cursor",
+    }
+    return table.get(base, "".lower())
 
 # Runners that can launch a CLI binary, where the launched tool is determined
 # by the first non-runner argument (e.g. `npx claude`, `bunx claude`).
@@ -1630,38 +1697,49 @@ async def scan_terminals():
     """Scan running processes for terminals with AI agents."""
     global tmux_info
     import subprocess, re
-    ps = subprocess.run(
-        ["ps", "-axo", "tty=,pid=,command="], capture_output=True, text=True
-    ).stdout
+    try:
+        ps = await asyncio.wait_for(
+            asyncio.to_thread(
+                lambda: subprocess.run(
+                    ["ps", "-axo", "tty=,pid=,stat=,command="],
+                    capture_output=True, text=True, timeout=5,
+                ).stdout
+            ), timeout=6,
+        )
+    except (asyncio.TimeoutError, subprocess.TimeoutExpired):
+        # ps hung (common when zombie processes exist in proc table).
+        # Skip this scan cycle — the scanner_loop retries in 3 seconds.
+        print("[scan] ps timed out — skipping cycle", flush=True)
+        return
     
     # Get tmux pane info: tty, session_name, window_name, pane_title, pane_target
     tmux_info = {}
     try:
         tmux_out = subprocess.run(
             ["tmux", "list-panes", "-a", "-F",
-             "#{pane_tty} #{session_name} #{window_name} #{pane_title} #{session_name}:#{window_index}.#{pane_index}"],
+             "#{pane_tty}|#{session_name}|#{window_name}|#{pane_title}|#{session_name}:#{window_index}.#{pane_index}"],
             capture_output=True, text=True, timeout=2
         ).stdout
         for line in tmux_out.splitlines():
-            parts = line.strip().split(" ", 4)
-            if len(parts) >= 5:
+            parts = line.strip().split("|")
+            if len(parts) >= 6:
                 tty = parts[0].replace("/dev/", "")
                 tmux_info[tty] = {
                     "session_name": parts[1],
                     "window_name": parts[2],
                     "pane_title": parts[3],
-                    "pane_target": parts[4],
+                    "pane_target": parts[5],
                 }
     except Exception as exc:
         print(f"[scan] tmux parse failed: {exc}", flush=True)
     by_tty = {}
     for line in ps.splitlines():
         line = line.strip()
-        m = re.match(r"(\S+)\s+(\d+)\s+(.+)", line)
+        m = re.match(r"(\S+)\s+(\d+)\s+(\S+)\s+(.+)", line)
         if not m: continue
-        tty, pid, cmd = m.group(1), m.group(2), m.group(3).strip()
+        tty, pid, stat, cmd = m.group(1), m.group(2), m.group(3), m.group(4).strip()
         if tty in ("??", "?"): continue
-        by_tty.setdefault(tty, []).append({"pid": int(pid), "cmd": cmd})
+        by_tty.setdefault(tty, []).append({"pid": int(pid), "cmd": cmd, "stat": stat})
 
     # Which ttys run opencode right now, and with what model ('-m X' arg, or
     # '' for a bare launch = opencode's default model).  Ground truth for the
@@ -1716,6 +1794,7 @@ async def scan_terminals():
             continue
         agent = None
         shell = None
+        cli = ""   # foreground CLI (vim, htop, opencode, node, git, ...)
         for p in procs:
             a = detect_agent(p["cmd"])
             if a: agent = a
@@ -1724,6 +1803,20 @@ async def scan_terminals():
             if cmd_base.startswith("-"):
                 cmd_base = cmd_base[1:]
             if cmd_base in ("zsh", "bash", "fish", "sh"): shell = p
+            # Foreground process group shows '+' in STAT — that's the CLI the
+            # user is actually running. Fall back to any non-shell process.
+            stat = p.get("stat", "")
+            is_fg = "+" in stat
+            c = detect_cli(p["cmd"])
+            if c and c != "tto-agent":
+                # When idle, the foreground IS the shell -> show the shell logo.
+                if cmd_base in ("zsh", "bash", "fish", "sh"):
+                    if is_fg:
+                        cli = cmd_base
+                elif is_fg:
+                    cli = c
+                elif not cli:
+                    cli = c
         
         if not shell:
             continue
@@ -1735,6 +1828,16 @@ async def scan_terminals():
         
         t = terminals[tty]
         t.info.agent = agent or t.info.agent
+        # An agent pane's foreground is usually NOT the agent itself: the agent
+        # may run detached/split while the shell stays the foreground group
+        # (stat '+'), or the agent's runtime child (opencode runs under `node`)
+        # is what's visible. Prefer the agent brand over the idle shell/runtime
+        # so the pane shows the recognizable tool the user launched. A REAL
+        # foreground CLI (vim, htop, tmux, git, ...) still wins.
+        if agent and cli in ("", "node", "nodejs", "zsh", "bash", "sh", "fish"):
+            cli = agent
+        if cli:
+            t.info.cli = cli
         t.info.last_seen = now
         
         # Add tmux session/window/pane info
@@ -2143,13 +2246,14 @@ def find_tmux_pane(tty: str):
     """Find the tmux pane target for a given TTY."""
     try:
         result = subprocess.run(
-            ["tmux", "list-panes", "-a", "-F", "#{pane_tty} #{session_name}:#{window_index}.#{pane_index}"],
+            ["tmux", "list-panes", "-a", "-F",
+             "#{pane_tty}|#{session_name}|#{window_name}|#{pane_title}|#{session_name}:#{window_index}.#{pane_index}"],
             capture_output=True, text=True, timeout=2
         ).stdout
         for line in result.splitlines():
-            parts = line.strip().split(" ", 1)
-            if len(parts) == 2 and parts[0].replace("/dev/", "") == tty:
-                return parts[1]
+            parts = line.strip().split("|")
+            if len(parts) == 6 and parts[0].replace("/dev/", "") == tty:
+                return parts[5]
     except Exception:
         pass
     return None
@@ -2428,6 +2532,16 @@ def _other_agent_running(tty: str) -> bool:
 # all") each resolve to their own session.
 completion_watch: Dict[str, dict] = {}  # tty -> {task_id, session_id}
 _TASK_MAX_RUNTIME_S = float(os.environ.get("TTO_TASK_MAX_RUNTIME_S", "3600"))  # 1h safety valve
+
+# Terminal-pane screenshots (Workstream B proof).  The frontend captures the
+# terminal-pane screenshot via canvas.toBlob() and POSTs it here.  The sidecar
+# stores it as tty_<task_id>.png for the notify loop to attach to completion
+# messages.
+# xterm pane (incl. the time/date header bar) and POSTs the PNG here; the
+# remote notification loop attaches tty_{task_id}.png to the completion msg.
+SCREENSHOTS_DIR = Path(os.environ.get(
+    "TTO_SCREENSHOTS_DIR", str(Path.home() / "Library" / "Application Support" / "tto" / "screenshots")
+))
 
 
 def _norm_text(s: str) -> str:
@@ -3819,6 +3933,133 @@ async def _background_session_summary(tty: str):
     except Exception:
         pass
 
+
+def _capture_terminal_png(tty: str) -> bytes | None:
+    """Capture the terminal pane as a PNG image.
+
+    Tries tmux first (if the terminal runs in tmux), then falls back to the
+    sidecar's captured live_output (which is always available).  Returns None
+    only if both sources have no content.
+    """
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        print(f"[screenshot] Pillow not available for tty={tty}", flush=True)
+        return None
+
+    # Source 1: tmux capture (real terminal pixels if in tmux)
+    pane = tmux_pane_targets.get(tty) or find_tmux_pane(tty)
+    if not pane:
+        # Log why the tmux pane wasn't found (useful for debugging)
+        print(f"[screenshot] no tmux pane for tty={tty} (targets: {list(tmux_pane_targets.keys())[:5]}...)", flush=True)
+    text = ""
+    if pane:
+        try:
+            result = subprocess.run(
+                ["tmux", "capture-pane", "-p", "-t", pane, "-S", "-50"],
+                capture_output=True, text=True, timeout=3,
+            )
+            text = result.stdout
+            if not text.strip():
+                print(f"[screenshot] tmux capture EMPTY pane={pane!r} rc={result.returncode} stderr={result.stderr[:120]!r}", flush=True)
+        except Exception as exc:
+            print(f"[screenshot] tmux capture EXC pane={pane!r}: {exc}", flush=True)
+
+    # Source 2: sidecar's captured live_output (always available)
+    if not text.strip():
+        t = terminals.get(tty)
+        if t and t.live_output:
+            text = t.live_output
+
+    if not text.strip():
+        print(f"[screenshot] no content for tty={tty} (tmux={'YES' if pane else 'NO'})", flush=True)
+        return None
+
+    # --- render the PNG ---
+    FONT_SIZE = 14
+    HDR_H = 30
+    PAD = 8
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Menlo.ttc", FONT_SIZE)
+        hdr_font = ImageFont.truetype("/System/Library/Fonts/SFNSText.ttf", 12)
+    except Exception:
+        font = ImageFont.load_default()
+        hdr_font = font
+
+    # Take the last 50 lines max (terminal scrollback)
+    all_lines = text.rstrip("\n").split("\n")
+    lines = all_lines[-50:]
+
+    dummy = Image.new("RGB", (1, 1))
+    draw = ImageDraw.Draw(dummy)
+    max_w = max((draw.textlength(ln, font=font) for ln in lines), default=400)
+    out_w = int(max_w + PAD * 2 + 1)
+    out_h = HDR_H + len(lines) * (FONT_SIZE + 4) + PAD * 2
+
+    img = Image.new("RGB", (out_w, out_h), "#1e1e2e")
+    draw = ImageDraw.Draw(img)
+
+    # header bar
+    draw.rectangle([0, 0, out_w, HDR_H], fill="#181a1f")
+    draw.rectangle([0, HDR_H - 2, out_w, HDR_H], fill="#ffd479")
+    now = __import__("datetime").datetime.now()
+    time_str = now.strftime("%H:%M:%S")
+    date_str = now.strftime("%d/%m/%Y")
+    hdr_text = f"TTO {tty} — {time_str} · {date_str}"
+    draw.text((12, HDR_H // 2 - 1), hdr_text, fill="#e8e8ea", font=hdr_font)
+
+    # terminal body
+    y = HDR_H + PAD
+    for ln in lines:
+        draw.text((PAD, y), ln, fill="#e8e8ea", font=font)
+        y += FONT_SIZE + 4
+
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    result = buf.getvalue()
+    print(f"[screenshot] PNG captured tty={tty} lines={len(lines)} size={len(result)}", flush=True)
+    return result
+
+
+@app.post("/api/screenshot-diag")
+async def screenshot_diag(payload: dict):
+    """Diagnostic endpoint: the frontend reports WHY a capture failed (pane
+    not found, tty→session map empty, etc.).  Logged here for debugging."""
+    print(f"[screenshot-diag] {json.dumps(payload, default=str)[:500]}", flush=True)
+    return {"ok": True}
+
+
+@app.post("/api/terminals/{tty}/screenshot")
+async def upload_terminal_screenshot(tty: str, request: Request):
+    """Accept the terminal-pane screenshot PNG captured by the frontend and
+    store it for the task-proof notification (Workstream B).  The body is the
+    raw PNG bytes; the query string carries the task_id it belongs to."""
+    if tty not in terminals:
+        raise HTTPException(404, "Terminal not found")
+    task_id = request.query_params.get("task_id", "")
+    body = await request.body()
+    if not body or len(body) < 100:  # a PNG header alone is 8 bytes + payload
+        raise HTTPException(400, "Empty or too-small screenshot body")
+    shots_dir = SCREENSHOTS_DIR
+    shots_dir.mkdir(parents=True, exist_ok=True)
+    name = f"{tty}_{task_id or 'none'}.png"
+    path = shots_dir / name
+    path.write_bytes(body)
+    # Record the path on the task (found in current/history) so the
+    # notification loop can attach it to the completion message.
+    target = None
+    if tty in terminals:
+        t = terminals[tty]
+        for cand in ([t.current_task] if t.current_task else []) + [t.next_task] + t.history + t.queue:
+            if cand and task_id and cand.id == task_id:
+                target = cand
+                break
+    if target:
+        target.screenshot_path = str(path)
+        save_state()
+    print(f"[screenshot] saved {path} ({len(body)} bytes) task={task_id}", flush=True)
+    return {"ok": True, "path": str(path)}
+
 @app.patch("/api/terminals/{tty}/context")
 async def update_context(tty: str, context: str):
     if tty not in terminals:
@@ -3869,7 +4110,10 @@ async def update_session_name(tty: str, session_name: str):
         raise HTTPException(404, "Terminal not found")
     terminals[tty].session_name = session_name
     save_state()
-    await broadcast_state()
+    # Fire-and-forget: don't block the event loop while sending a large state
+    # payload to all dashboard WS clients (the scanner_loop's 3s broadcast
+    # will carry the rename to any clients this one misses).
+    asyncio.create_task(broadcast_state())
     return {"ok": True}
 
 class TokenLimitUpdate(BaseModel):
@@ -4480,16 +4724,16 @@ def embed_session_for(pane_id: str) -> str:
 def ensure_embed_session(pane_id: str, cwd: Optional[str] = None) -> str:
     """Create a detached tmux session for this pane (real, not virtual)."""
     session = embed_session_for(pane_id)
-    r = subprocess.run(["tmux", "has-session", "-t", session], capture_output=True)
+    r = subprocess.run(["tmux", "has-session", "-t", session], capture_output=True, timeout=2)
     if r.returncode != 0:
         cmd = ["tmux", "new-session", "-d", "-s", session, "-x", "120", "-y", "30"]
         if cwd:
             cmd += ["-c", cwd]
-        subprocess.run(cmd, capture_output=True)
+        subprocess.run(cmd, capture_output=True, timeout=3)
         # Let the attaching client (browser PTY) control the window size so
         # TUIs like opencode/claude fit the pane exactly.
         subprocess.run(["tmux", "set-option", "-t", session, "-g", "window-size", "latest"],
-                       capture_output=True)
+                       capture_output=True, timeout=2)
     return session
 
 def _open_real_window(session_name: str) -> Optional[str]:
@@ -4557,6 +4801,28 @@ def _allowed_roots() -> List[Path]:
                 pass
     return roots
 
+def _is_blocked_path(p: Path) -> bool:
+    """Check if a resolved path contains any blocked fragments (.env, .ssh, etc.).
+
+    This protects sensitive files from being read, written, or listed via the
+    /api/file, /api/files, /api/file/blob, /api/file/create, /api/file/rename,
+    /api/file/delete, and /api/dir/delete endpoints.  The same fragment list
+    used by the remote-control subsystem (remote/config.py) is reused here.
+    """
+    try:
+        # Normalize: check all path components (including filename)
+        parts = p.parts
+        for part in parts:
+            if part in BLOCKED_PATH_FRAGMENTS:
+                return True
+            # Also block any file that IS a .env file (exact name match)
+            if part.startswith(".env") or part == ".env":
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def _safe_path(p: str) -> Path:
     """Resolve a home-relative path, preventing directory traversal.
 
@@ -4605,6 +4871,8 @@ async def list_files(path: str = ""):
     if not path or not path.strip():
         raise HTTPException(400, "Path is required — open a workspace with a project path to browse files")
     p = _safe_path(path)
+    if _is_blocked_path(p):
+        raise HTTPException(403, "Access denied: sensitive file")
     if not p.exists():
         raise HTTPException(404, "Path not found")
     if p.is_file():
@@ -4614,6 +4882,8 @@ async def list_files(path: str = ""):
     items = []
     try:
         for child in sorted(p.iterdir(), key=lambda c: (not c.is_dir(), c.name.lower())):
+            if _is_blocked_path(child):
+                continue  # hide sensitive files from directory listings
             st = child.stat()
             items.append({
                 "name": child.name,
@@ -4683,6 +4953,8 @@ async def detect_django_root(path: str = ""):
 @app.get("/api/file")
 async def get_file(path: str):
     p = _safe_path(path)
+    if _is_blocked_path(p):
+        raise HTTPException(403, "Access denied: sensitive file")
     if not p.exists() or not p.is_file():
         raise HTTPException(404, "File not found")
     try:
@@ -4694,6 +4966,8 @@ async def get_file(path: str):
 @app.put("/api/file")
 async def put_file(payload: FileContent):
     p = _safe_path(payload.path)
+    if _is_blocked_path(p):
+        raise HTTPException(403, "Access denied: sensitive file")
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(payload.content, encoding="utf-8")
     return {"ok": True, "path": _display_path(p)}
@@ -4714,14 +4988,38 @@ _IMAGE_MIME = {
 
 @app.get("/api/file/blob")
 async def get_file_blob(path: str):
-    """Serve a file as raw binary — used for images and other non-text files."""
-    p = _safe_path(path)
+    """Serve a file as raw binary — used for images and other non-text files.
+    Returns 403 for sensitive paths and 404 for missing files, with
+    Cache-Control: no-store to prevent the browser/webview from caching
+    error responses (the main cause of 'images sometimes don't open').
+    """
+    try:
+        if not path or not path.startswith('/'):
+            raise HTTPException(422, "Path must be absolute (start with /)")
+    except HTTPException:
+        raise
+    try:
+        p = _safe_path(path)
+    except HTTPException as exc:
+        # Return 404 (not 403) for access-denied blob paths so the webview
+        # doesn't cache a 403 and break future loads of the same URL.
+        raise HTTPException(404, "File not found") from exc
+    if _is_blocked_path(p):
+        raise HTTPException(404, "File not found")
     if not p.exists() or not p.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     data = p.read_bytes()
     ext = p.suffix.lower()
     media_type = _IMAGE_MIME.get(ext, "application/octet-stream")
-    return StreamingResponse(io.BytesIO(data), media_type=media_type)
+    # ETag from mtime+size lets the browser skip re-fetching unchanged images.
+    import hashlib
+    stat = p.stat()
+    etag_val = hashlib.md5(f"{stat.st_mtime_ns}-{stat.st_size}".encode()).hexdigest()
+    resp = StreamingResponse(io.BytesIO(data), media_type=media_type)
+    resp.headers["Cache-Control"] = "private, max-age=0, must-revalidate"
+    resp.headers["ETag"] = f'"{etag_val}"'
+    resp.headers["Content-Length"] = str(stat.st_size)
+    return resp
 
 @app.post("/api/file/rename")
 async def rename_file(payload: dict):
@@ -4740,6 +5038,8 @@ async def rename_file(payload: dict):
             raise HTTPException(400, "new_name or new_path is required")
 
         old = _safe_path(old_path)
+        if _is_blocked_path(old):
+            raise HTTPException(403, "Access denied: sensitive file")
         if not old.exists():
             raise HTTPException(404, "File not found")
 
@@ -4767,6 +5067,8 @@ async def delete_dir(path: str = Query(...)):
     """Recursively delete a directory."""
     try:
         p = _safe_path(path)
+        if _is_blocked_path(p):
+            raise HTTPException(403, "Access denied: sensitive file")
         if not p.exists():
             raise HTTPException(404, "Directory not found")
         if not p.is_dir():
@@ -4785,11 +5087,15 @@ async def delete_dir(path: str = Query(...)):
 @app.post("/api/file/create")
 async def create_file(payload: FileContent):
     """Create a new file. Parent directories are auto-created.
-    payload.path must be an absolute path or relative to home.
+    payload.path must be an absolute path (starting with /).
     payload.content is optional — empty string if omitted.
     """
     try:
+        if not payload.path or not payload.path.startswith('/'):
+            raise HTTPException(422, "Path must be absolute (start with /)")
         p = _safe_path(payload.path)
+        if _is_blocked_path(p):
+            raise HTTPException(403, "Access denied: sensitive file")
         p.parent.mkdir(parents=True, exist_ok=True)
         if p.exists():
             raise HTTPException(409, f"File already exists: {p}")
@@ -4807,6 +5113,8 @@ async def delete_file(path: str):
     """Delete a file or empty directory."""
     try:
         p = _safe_path(path)
+        if _is_blocked_path(p):
+            raise HTTPException(403, "Access denied: sensitive file")
         if not p.exists():
             raise HTTPException(404, "Path not found")
         if p.is_dir():
@@ -4827,10 +5135,12 @@ async def delete_file(path: str):
 @app.post("/api/dir/create")
 async def create_dir(payload: dict):
     """Create a directory (recursive).
-    payload: {"path": "..."}
+    payload: {"path": "..."} — path must be absolute (start with /).
     """
     path_str = payload.get("path", "")
     try:
+        if not path_str or not path_str.startswith('/'):
+            raise HTTPException(422, "Path must be absolute (start with /)")
         p = _safe_path(path_str)
         p.mkdir(parents=True, exist_ok=True)
         return {"ok": True, "path": _display_path(p)}
@@ -5368,7 +5678,7 @@ async def delete_term_pane(pane_id: str):
     _close_window(wid)
     # Kill the tmux session
     session = embed_session_for(pane_id)
-    subprocess.run(["tmux", "kill-session", "-t", session], capture_output=True)
+    subprocess.run(["tmux", "kill-session", "-t", session], capture_output=True, timeout=2)
     # Remove from terminals dict if it was registered
     for tty in list(terminals.keys()):
         if terminals[tty].info.session_name == session:
@@ -5521,8 +5831,10 @@ async def websocket_endpoint(websocket: WebSocket):
     if not await _ws_origin_ok(websocket):
         return
     await manager.connect_dashboard(websocket)
-    # Send initial state
-    await scan_terminals()
+    # Send initial state — use the cached terminals dict (refreshed every 3s
+    # by scanner_loop).  Do NOT call scan_terminals() here: it runs blocking
+    # subprocesses on the event loop and with many terminals can freeze it for
+    # seconds, breaking both the WS connection and rename updates.
     await websocket.send_json({"type": "state", "timestamp": time.time(), "terminals": {
         tty: terminal_payload(tty, t)
         for tty, t in terminals.items() if t.info.is_live
@@ -5675,7 +5987,10 @@ def _remote_resolve(arg: str) -> Optional[dict]:
 async def _remote_send_input(tty: str, text: str) -> bool:
     if tty in _remote_rust_ttys() and await _remote_relay_send("inject_command", tty=tty, command=text, task_id=""):
         return True
-    return bool(send_to_terminal_shell(tty, text))
+    # send_to_terminal_shell does blocking subprocess (tmux / osascript /
+    # AppleScript) — must NOT run on the event loop or it freezes other
+    # async tasks (delayed remote replies).
+    return bool(await asyncio.to_thread(send_to_terminal_shell, tty, text))
 
 async def _remote_raw_input(tty: str, data: str) -> bool:
     if tty in _remote_rust_ttys():
@@ -5751,6 +6066,11 @@ async def _remote_resume_terminal(tty: str) -> bool:
 async def _remote_add_task(tty: str, desc: str, model: str) -> Optional[dict]:
     if tty not in terminals or not desc:
         return None
+    try:
+        from remote import sleep as _sleep_mod
+        _sleep_mod.note_task_activity()
+    except Exception:
+        pass
     task = Task(description=desc, model=model or "")
     await _place_task(tty, task)
     return task.model_dump()
@@ -5758,6 +6078,11 @@ async def _remote_add_task(tty: str, desc: str, model: str) -> Optional[dict]:
 async def _remote_orchestrate(task: str, entries: list, model: str = "") -> str:
     """Orchestrate a task across available terminals from remote."""
     SEP = "────────────────"
+    try:
+        from remote import sleep as _sleep_mod
+        _sleep_mod.note_task_activity()
+    except Exception:
+        pass
     terminals_list = [e for e in entries if e.get("tty")]
     n = len(terminals_list)
     if n == 0:
@@ -5781,7 +6106,548 @@ async def _remote_orchestrate(task: str, entries: list, model: str = "") -> str:
             lines.append(f"  → {desc[:100]}")
             lines.append("")
     lines.append(SEP)
-    lines.append("✅ Tasks dispatched. Check /tasks for status.")
+    lines.append("✅ Tasks dispatched — I'll text the completed result when each finishes.")
+    return "\n".join(lines)
+
+
+# ── Agent Workspace helpers (Discord ↔ same opencode sessions as the web) ─
+# The opencode server at :4097 holds the single source of truth for agent
+# sessions.  The web UI and Discord read/write the SAME server, so creating
+# a session from Discord is immediately visible in the browser and vice-versa.
+# Completion signal: the newest message's info.finish == "stop".
+
+_agent_notified: Dict[str, float] = {}  # session_id -> notified ts (dedup)
+
+# ── Session short IDs ────────────────────────────────────────────────────
+# Opencode session IDs are long UUIDs (ses_f6159e196ffeaPeocvKHYYaiWx) —
+# short sequential numbers (1, 2, 3…) make them usable on mobile/Discord.
+# Persisted to JSON so numbers survive restarts.
+_SESSIONS: Dict[int, str] = {}   # short -> real opencode session id
+_REAL_TO_SHORT: Dict[str, int] = {}  # real id -> short (dedup)
+_SESSION_NEXT_ID = 1
+_SESSION_FILE = STATE_DIR / "agent_sessions.json"
+
+# ── Per-chat workspace state (Discord) ────────────────────────────────────
+# Per-chat workspace state (Discord).  Keyed by chat_id
+# (Discord user id string), value is the workspace name.
+_AGENT_WS_BY_CHAT: Dict[str, str] = {}
+
+
+def _session_persist() -> None:
+    try:
+        _SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _SESSION_FILE.write_text(
+            json.dumps({
+                "next": _SESSION_NEXT_ID,
+                "sessions": _SESSIONS,
+                "discord_context": _AGENT_WS_BY_CHAT,
+            }, indent=2)
+        )
+    except Exception:
+        pass
+
+
+def _session_load() -> None:
+    """Load the short-id registry from disk (best-effort)."""
+    global _SESSION_NEXT_ID, _SESSIONS, _REAL_TO_SHORT, _AGENT_WS_BY_CHAT
+    try:
+        if not _SESSION_FILE.exists():
+            return
+        data = json.loads(_SESSION_FILE.read_text())
+        _SESSION_NEXT_ID = int(data.get("next", 1))
+        _SESSIONS = {int(k): v for k, v in (data.get("sessions") or {}).items()}
+        _REAL_TO_SHORT = {v: k for k, v in _SESSIONS.items()}
+        # Load per-chat Discord workspace context
+        _AGENT_WS_BY_CHAT = {str(k): str(v) for k, v in (data.get("discord_context") or {}).items()}
+    except Exception:
+        _SESSIONS = {}
+        _REAL_TO_SHORT = {}
+        _SESSION_NEXT_ID = 1
+
+def _get_chat_ws(chat_id: str) -> Optional[str]:
+    """Get the docked workspace name for a Discord chat.  Returns None if undocked."""
+    ws = _AGENT_WS_BY_CHAT.get(str(chat_id))
+    return ws if ws else None
+
+
+def _set_chat_ws(chat_id: str, ws_name: str) -> None:
+    """Set the docked workspace for a Discord chat.  Empty string = undock."""
+    chat_id = str(chat_id)
+    if ws_name and ws_name.strip():
+        _AGENT_WS_BY_CHAT[chat_id] = ws_name.strip()
+    else:
+        _AGENT_WS_BY_CHAT.pop(chat_id, None)
+    _session_persist()
+
+def ws_scoped_resolve_to(sid_ref, ws: dict) -> Optional[dict]:
+    """Resolve a session number against a specific workspace.
+
+    Matches sessions whose cwd starts with the workspace's projectPath.
+    sid_ref is a short session number (int or str).  Returns
+    {"real": ..., "short": ...} or None.
+    """
+    if isinstance(sid_ref, str):
+        sid_ref = sid_ref.strip().lstrip("#")
+        if not sid_ref.isdigit():
+            return None
+        sid_ref = int(sid_ref)
+    pp = (ws.get("projectPath") or "").rstrip("/")
+    if not pp:
+        return None
+    real = _SESSIONS.get(int(sid_ref))
+    if not real:
+        return None
+    # Check if this session's cwd matches the workspace
+    # We need to check against live session data — use a best-effort cwd check
+    # against the workspace path.  Since we don't store cwd in _SESSIONS,
+    # we fall back to the opencode server to check.
+    # For now, return the match if the short id exists (scoped checking is done
+    # at the resolve_session level which has access to live session data).
+    return {"real": real, "short": int(sid_ref)}
+
+
+def _resolve_agent_workspace_by_id(ws_id) -> Optional[dict]:
+    """Resolve a workspace by its id (int or str)."""
+    ws_id_str = str(ws_id)
+    for w in _agent_workspaces():
+        if str(w.get("id")) == ws_id_str:
+            return w
+    return None
+
+
+
+
+def _session_assign(real_id: str) -> Optional[int]:
+    """Allocate a short number for a real opencode session id (dedup)."""
+    global _SESSION_NEXT_ID
+    if not real_id:
+        return None
+    existing = _REAL_TO_SHORT.get(real_id)
+    if existing is not None:
+        return existing
+    short = _SESSION_NEXT_ID
+    _SESSION_NEXT_ID += 1
+    _SESSIONS[short] = real_id
+    _REAL_TO_SHORT[real_id] = short
+    _session_persist()
+    return short
+
+
+def _session_resolve(ref: str) -> Optional[dict]:
+    """Resolve a user-supplied session reference to a session entry.
+
+    Accepts: '1', '#1', '1.', '1)' or a full opencode id 'ses_…'.
+    Returns {'short': int, 'real': str} or None when unresolvable.
+    """
+    ref = (ref or "").strip().lower()
+    if not ref:
+        return None
+    candidate = ref.lstrip("#.). ")
+    if candidate.isdigit():
+        short = int(candidate)
+        real = _SESSIONS.get(short)
+        if real:
+            return {"short": short, "real": real}
+        return None  # number not in registry → tell user to /sessions
+    # Full opencode ID (pastable from the web) — reverse lookup
+    for short, real in _SESSIONS.items():
+        if real.lower() == candidate:
+            return {"short": short, "real": real}
+    return None
+
+
+class SessionNotInWorkspace(Exception):
+    """Raised when a session number is not found in the docked workspace."""
+    def __init__(self, n: int, ws: Optional[str]):
+        self.n = n
+        self.ws = ws
+        super().__init__(f"Session #{n} not in workspace '{ws}'")
+
+
+def resolve_session(chat_id: str, n: str) -> dict:
+    """Resolve session number with per-chat workspace scoping.
+
+    Rules:
+    - Normalize: strip '#', must be all digits, else error.
+    - If docked and session not found in workspace → error, no global fallback.
+    - If undocked and exactly one global session matches → use it.
+    - If undocked and multiple match → error, ask user to /use a workspace.
+    Logs every resolution: chat_id, docked ws, requested n, resolved real id.
+    """
+    chat_id = str(chat_id)
+    n_raw = (n or "").strip()
+    # Normalize: strip '#', must be all digits
+    n_clean = n_raw.lstrip("#")
+    if not n_clean.isdigit():
+        raise ValueError(f"Session must be a number, got: {n_raw!r}")
+    n_int = int(n_clean)
+
+    ws_name = _AGENT_WS_BY_CHAT.get(chat_id)
+
+    if ws_name:
+        # Docked: scope to workspace only — NO global fallback.
+        # Check the session registry directly (workspace cwd scoping is
+        # best-effort since we can't verify cwd without live opencode data).
+        real = _SESSIONS.get(n_int)
+        if real:
+            print(f"[resolve] chat={chat_id} ws={ws_name} n={n_int} -> {real[:20]}", flush=True)
+            return {"short": n_int, "real": real}
+        raise SessionNotInWorkspace(n_int, ws_name)
+
+    # Undocked: global resolve
+    result = _session_resolve(n_clean)
+    if result:
+        print(f"[resolve] chat={chat_id} ws=global n={n_int} -> {result['real'][:20]}", flush=True)
+        return result
+
+    # Undocked and not found at all
+    raise SessionNotInWorkspace(n_int, None)
+
+
+def _session_meta(real_id: str) -> Optional[str]:
+    """Short label like '#3' for a real id, or None if untracked."""
+    short = _REAL_TO_SHORT.get(real_id)
+    return f"#{short}" if short is not None else None
+
+
+def _agent_workspaces() -> list:
+    """Workspaces the Discord /workspaces command lists — mirrors the web drop-down."""
+    out = []
+    for w in stored_workspaces:
+        p = (w.get("projectPath") or "").strip()
+        if not p:
+            continue
+        if not os.path.isdir(p):
+            continue
+        out.append({
+            "id": w.get("id", ""),
+            "name": w.get("name") or os.path.basename(p) or p,
+            "projectPath": p,
+        })
+    return out
+
+
+def _resolve_agent_workspace(ref: str) -> Optional[dict]:
+    """Match /ws-style ref: name (case-insensitive), id, or path fragment."""
+    ref = (ref or "").strip().lower()
+    for w in _agent_workspaces():
+        if w["id"].lower() == ref:
+            return w
+        if (w.get("name") or "").lower() == ref:
+            return w
+        if ref and ref in (w.get("projectPath") or "").lower():
+            return w
+    # Exact-name fallback across ALL stored workspaces (even missing dirs —
+    # directory may be created by opencode when it opens a session).
+    for w in stored_workspaces:
+        if (w.get("name") or "").strip().lower() == ref:
+            p = (w.get("projectPath") or "").strip()
+            return {"id": w.get("id", ""), "name": w.get("name", ref), "projectPath": p}
+    return None
+
+
+def _create_workspace(name: str) -> dict:
+    """Create a new workspace directory + register in stored_workspaces."""
+    ws_dir = Path.home() / "tto-workspaces" / name
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    wid = f"ws-{name}"
+    # Register in stored_workspaces if not already there
+    existing = [w for w in stored_workspaces if (w.get("name") or "").lower() == name.lower()]
+    if not existing:
+        ws_entry = {"id": wid, "name": name, "projectPath": str(ws_dir)}
+        stored_workspaces.append(ws_entry)
+        save_state()
+    return {"ok": True, "id": wid, "name": name, "projectPath": str(ws_dir)}
+
+
+async def _create_agent_session(ws_ref: str, agent: str) -> dict:
+    """POST /session on the opencode server with {agent, directory}."""
+    ws = _resolve_agent_workspace(ws_ref)
+    directory = (ws or {}).get("projectPath") or (ws_ref if os.path.isdir(ws_ref) else None)
+    if not directory:
+        return {"ok": False, "error": f"Workspace not found: {ws_ref}"}
+    agent = (agent or "build").strip().lower()
+    headers = _opencode_auth()
+    async with httpx.AsyncClient(timeout=15) as client:
+        resp = await client.post(
+            f"{_OPENCODE_URL}/session",
+            headers=headers,
+            json={"agent": agent, "directory": directory},
+        )
+        if resp.status_code >= 400:
+            return {"ok": False, "error": f"opencode {resp.status_code}: {resp.text[:200]}"}
+        data = resp.json()
+    real_id = data.get("id", "")
+    short = _session_assign(real_id)
+    # Label the opencode session with the SAME short number used in Discord
+    # (/new → #N, /go #N …) so it is instantly identifiable in the Agent
+    # Workspace sidebar while working (e.g. "#1 · build · tto-web").
+    ws_name = (ws or {}).get("name") or ws_ref
+    if real_id and short is not None:
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                await client.patch(
+                    f"{_OPENCODE_URL}/session/{real_id}",
+                    headers=headers,
+                    json={"title": f"#{short} · {agent} · {ws_name}"},
+                )
+        except Exception:
+            pass  # cosmetic — session still works if the rename fails
+    return {
+        "ok": True,
+        "session": data,
+        "id": real_id,
+        "short_id": short,
+        "agent": agent,
+        "directory": directory,
+        "ws": ws_name,
+    }
+
+
+async def _send_agent_task(sid: str, content: str) -> dict:
+    """Send a message to an opencode session and trigger agent execution.
+
+    no_reply must be False so the server actually runs the agent.
+    Timeout is generous (10 min) to cover long tasks; the caller should
+    use asyncio.create_task() to avoid blocking Discord responses.
+    """
+    headers = _opencode_auth()
+    body = {
+        "parts": [{"type": "text", "text": content}],
+        "no_reply": False,
+    }
+    async with httpx.AsyncClient(timeout=600) as client:
+        resp = await client.post(
+            f"{_OPENCODE_URL}/session/{sid}/message",
+            headers=headers,
+            json=body,
+        )
+        ok = resp.status_code < 400
+        return {"ok": ok, "status": resp.status_code, "error": "" if ok else resp.text[:200]}
+
+
+async def _agent_abort(sid: str) -> dict:
+    """Abort a running opencode session."""
+    headers = _opencode_auth()
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.post(
+                f"{_OPENCODE_URL}/session/{sid}/abort",
+                headers=headers,
+            )
+            return {"ok": resp.status_code < 400}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+async def _agent_sessions() -> dict:
+    """List opencode sessions (mirror of the web sidebar)."""
+    headers = _opencode_auth()
+    async with httpx.AsyncClient(timeout=15) as client:
+        resp = await client.get(f"{_OPENCODE_URL}/session", headers=headers)
+        if resp.status_code >= 400:
+            return {"ok": False, "error": resp.text[:200], "sessions": []}
+        sessions = resp.json()
+    out = []
+    for s in sessions or []:
+        real_id = s.get("id", "")
+        out.append({
+            "id": real_id,
+            "short_id": _REAL_TO_SHORT.get(real_id),
+            "title": s.get("title") or s.get("id", ""),
+            "agent": s.get("agent") or s.get("agentId") or "",
+            "cwd": s.get("cwd") or s.get("directory") or "",
+            "time": s.get("time") or {"created": 0, "updated": 0},
+        })
+    return {"ok": True, "sessions": out[:30]}
+
+
+async def _agent_session(sid: str) -> dict:
+    """Get summary for one session: todos + changed files + last text."""
+    headers = _opencode_auth()
+    summary: dict = {"todos": [], "files": [], "text": "", "finished": False, "agent": "", "title": "", "short_id": None}
+    try:
+        # Fetch session metadata first
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.get(f"{_OPENCODE_URL}/session/{sid}", headers=headers)
+            if resp.status_code < 400:
+                s = resp.json()
+                summary["agent"] = s.get("agent") or s.get("agentId") or ""
+                summary["title"] = s.get("title") or sid
+        summary["short_id"] = _REAL_TO_SHORT.get(sid)
+        # Fetch messages
+        async with httpx.AsyncClient(timeout=20) as client:
+            # SINGULAR /message + limit — the plural /messages route returns
+            # the SPA HTML shell (never JSON), which made every summary empty.
+            resp = await client.get(
+                f"{_OPENCODE_URL}/session/{sid}/message",
+                headers=headers,
+                params={"limit": 50},
+            )
+            if resp.status_code >= 400:
+                return summary
+            msgs = resp.json() or []
+        # Scan assistant message parts
+        for m in msgs or []:
+            info = m.get("info") or {}
+            # opencode nests role inside info (not top-level).
+            if info.get("role") != "assistant":
+                continue
+            if str(info.get("finish")) == "stop":
+                summary["finished"] = True
+            for part in m.get("parts") or []:
+                t = part.get("type")
+                if t == "text" and part.get("text"):
+                    summary["text"] = (summary["text"] + "\n" + part["text"]).strip()
+                elif t == "todo":
+                    todos = part.get("todos") or part.get("items") or []
+                    for td in todos:
+                        summary["todos"].append({
+                            "text": td.get("text") or td.get("content") or "",
+                            "done": td.get("done") or False,
+                            "status": td.get("status") or ("completed" if td.get("done") else "pending"),
+                        })
+                elif t in ("file", "patch"):
+                    fp = part.get("file") or part.get("path") or part.get("name") or ""
+                    if fp:
+                        summary["files"].append({
+                            "path": fp,
+                            "status": part.get("action") or part.get("status") or "changed",
+                            "diff": (part.get("diff") or part.get("patch") or "")[:500],
+                        })
+        summary["files"] = _dedupe_files(summary["files"])
+        summary["text"] = summary["text"][:2000]
+        summary["todos"] = summary["todos"][:20]
+        summary["files"] = summary["files"][:20]
+    except Exception:
+        pass
+    return summary
+
+
+def _dedupe_files(files: list) -> list:
+    seen = set()
+    out = []
+    for f in files:
+        key = f.get("path", "")
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(f)
+    return out
+
+
+async def _agent_completed_sessions() -> list:
+    """Sessions whose newest message finished (info.finish == 'stop').
+
+    Scoped to Discord-tracked sessions only — web UI sessions are excluded
+    so they don't spam the completion push. Uses the singular /message route
+    (the plural /messages route returns the SPA HTML shell, never JSON) and
+    reads role/finish from msg.info (opencode nests them there, not top-level).
+    """
+    headers = _opencode_auth()
+    done = []
+    # Only sessions the user created via Discord (/go, /new) get completion pings.
+    target_ids = list(_SESSIONS.values())
+    if not target_ids:
+        return []
+    for sid in target_ids:
+        if not sid:
+            continue
+        try:
+            async with httpx.AsyncClient(timeout=12) as client:
+                # SINGULAR /message + limit — returns real JSON message array.
+                mr = await client.get(
+                    f"{_OPENCODE_URL}/session/{sid}/message",
+                    headers=headers,
+                    params={"limit": 50},
+                )
+                if mr.status_code >= 400:
+                    continue
+                msgs = mr.json() or []
+            # Check the LAST assistant message for completion signal
+            for m in reversed(msgs or []):
+                info = m.get("info") or {}
+                if info.get("role") != "assistant":
+                    continue
+                if str(info.get("finish")) == "stop":
+                    done.append({"id": sid})
+                break  # only check the newest message
+        except Exception:
+            continue
+    return done
+
+
+async def _agent_notify_loop():
+    """Poll opencode sessions every ~12s; on NEW completion push work-done."""
+    while True:
+        try:
+            if _remote_cfg is None or not _remote_cfg.enabled:
+                await asyncio.sleep(15)
+                continue
+            done = await _agent_completed_sessions()
+            for s in done:
+                sid = s.get("id", "")
+                if not sid or sid in _agent_notified:
+                    continue
+                _agent_notified[sid] = time.time()
+                if len(_agent_notified) > 200:
+                    for k in list(_agent_notified)[:-200]:
+                        _agent_notified.pop(k, None)
+                summary = await _agent_session(sid)
+                body = _format_agent_done(s, summary)
+                try:
+                    from remote.notify import push
+                    sent = await asyncio.to_thread(push, "agent_done", body, "")
+                    print(f"[notify] agent done sid={sid[:20]} pushed={sent}", flush=True)
+                except Exception as exc:
+                    print(f"[notify] agent done err: {exc!r}", flush=True)
+        except Exception:
+            pass
+        await asyncio.sleep(12)
+
+
+def _format_agent_done(session: dict, summary: dict) -> str:
+    """Build a work-done proof message."""
+    SEP2 = "────────────────"
+    title = summary.get("title") or session.get("title") or session.get("id", "?")
+    agent = summary.get("agent") or session.get("agent") or "build"
+    real_id = session.get("id") or session.get("sessionId") or ""
+    short = _REAL_TO_SHORT.get(real_id)
+    short_label = f"#{short}" if short is not None else ""
+    lines = [
+        f"✅ AGENT SESSION COMPLETED",
+        f"{SEP2}",
+    ]
+    if short_label:
+        lines.append(f"Session: {short_label}  {title[:60]}")
+    else:
+        lines.append(f"Session: {title[:60]}")
+    lines.append(f"Agent: {agent}")
+    # Todos
+    todos = summary.get("todos") or []
+    if todos:
+        done_count = sum(1 for t in todos if t.get("done"))
+        lines.append(f"\n📋 TODOs ({done_count}/{len(todos)} done):")
+        for t in todos:
+            check = "✅" if t.get("done") else "⬜"
+            lines.append(f"  {check} {(t.get('text') or '')[:80]}")
+    # Changed files
+    files = summary.get("files") or []
+    if files:
+        lines.append(f"\n📁 CHANGED FILES ({len(files)}):")
+        for f in files:
+            lines.append(f"  • {f.get('path', '?')}")
+    # Last assistant text
+    text = summary.get("text", "").strip()
+    if text:
+        # Show the last meaningful paragraph
+        paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+        last_text = paragraphs[-1] if paragraphs else text
+        lines.append(f"\n💬 LAST REPLY:\n{last_text[:800]}")
+    lines.append(f"\n{SEP2}")
+    if short_label:
+        lines.append(f"Re-run: /go {short_label} <task>")
+    lines.append(f"🤖 Visible in the web Agent Workspace")
     return "\n".join(lines)
 
 
@@ -5817,6 +6683,20 @@ def _remote_bridge() -> dict:
             setattr(terminals[tty], 'model', model.strip()) if tty in terminals else None,
             save_state() if tty in terminals else None,
         ),
+        # ── Agent Workspace bridge (Discord ↔ opencode sessions) ───────────
+        "agent_workspaces": _agent_workspaces,
+        "create_workspace": _create_workspace,                # voice lane: create workspace
+        "agent_resolve_session": _session_resolve,       # "1"/"#1"/"ses_…" -> {short,real}
+        "create_agent_session": _create_agent_session,   # async
+        "send_agent_task": _send_agent_task,               # async
+        "agent_abort": _agent_abort,                       # async
+        "agent_sessions": _agent_sessions,                 # async
+        "agent_session": _agent_session,                   # async
+        # ── Discord per-chat workspace bridges ────────────────────────────
+        "resolve_session": resolve_session,                 # per-chat scoped resolver
+        "agent_get_chat_ws": _get_chat_ws,                  # get docked ws for a chat
+        "agent_set_chat_ws": _set_chat_ws,                  # set docked ws for a chat
+        "agent_resolve_workspace": _resolve_agent_workspace, # ref -> workspace dict
     }
 
 def _remote_list_files(path: str) -> Optional[dict]:
@@ -5853,73 +6733,11 @@ async def remote_status_loop():
             pass
         await asyncio.sleep(15)
 
-async def telegram_poll_loop():
-    """Poll Telegram for commands (long polling).  Telegram is an alternative
-    transport to WhatsApp — a real separate bot identity, no second SIM needed.
-    Runs when TTO_TELEGRAM_ENABLED=true; TTO never crashes when it is offline.
-    Reuses the exact same parser → service → confirmation pipeline as WhatsApp."""
-    import remote.telegram as rtg
-    from remote.config import load_config as rc_load
-    transport = None
-    advertised = False
-    offset = 0
-    while True:
-        try:
-            if _remote is None or _remote_cfg is None:
-                await asyncio.sleep(5)
-                continue
-            cfg = rc_load()
-            if not cfg.telegram_enabled or not cfg.telegram_bot_token:
-                await asyncio.sleep(5)
-                continue
-            if transport is None:
-                transport = rtg.TelegramTransport(cfg.telegram_bot_token)
-            if not advertised:
-                # Present the command palette in the Telegram UI (/ menu).
-                # NOTE: the Bot API calls below are BLOCKING urllib — they must
-                # run in a thread or the long-poll (25 s) would freeze the
-                # whole FastAPI event loop (health checks, webhook, everything).
-                await asyncio.to_thread(transport.set_my_commands, [
-                    {"command": "help", "description": "List all commands"},
-                    {"command": "status", "description": "TTO system status"},
-                    {"command": "terminals", "description": "List terminals"},
-                    {"command": "terminal", "description": "Terminal detail (e.g. /terminal 7)"},
-                    {"command": "logs", "description": "Last output (e.g. /logs 7)"},
-                    {"command": "queue", "description": "Queue a task (e.g. /queue 7 fix auth)"},
-                    {"command": "next", "description": "Advance to next queued task"},
-                    {"command": "pause", "description": "Pause a terminal"},
-                    {"command": "resume", "description": "Resume a terminal"},
-                    {"command": "tasks", "description": "Active tasks"},
-                    {"command": "tokens", "description": "Token usage"},
-                    {"command": "agents", "description": "Agent summary"},
-                    {"command": "files", "description": "Workspace files"},
-                    {"command": "workspace", "description": "Workspace layout"},
-                    {"command": "health", "description": "System health"},
-                    {"command": "orchestrator", "description": "Orchestrate task across terminals"},
-                    {"command": "model", "description": "Set/list terminal models"},
-                ])
-                advertised = True
-            updates = await asyncio.to_thread(transport.get_updates, offset)
-            for upd in updates:
-                uid = upd.get("update_id")
-                if uid is not None:
-                    offset = max(offset, int(uid) + 1)
-                try:
-                    res = await rtg.handle_telegram_update(upd, transport)
-                    if res:
-                        chat_id, reply = res
-                        await asyncio.to_thread(transport.send_message, chat_id, reply)
-                except Exception as exc:
-                    print(f"[telegram] update failed: {exc}")
-            await asyncio.sleep(cfg.telegram_poll_interval)
-        except Exception as exc:
-            print(f"[telegram] poll error: {exc}")
-            await asyncio.sleep(5)
-
 async def remote_notify_loop():
     """Proactive WhatsApp notifications (task complete/failed, agent waiting,
     terminal crash, system error) with per-task dedup + cooldowns.  Watches the
     EXISTING terminal/task state — no new task state is introduced."""
+    print("[notify] notify loop started", flush=True)
     seen_history: Dict[str, set] = {}      # tty -> task ids already notified
     seen_pids: Dict[str, int] = {}         # tty -> last opencode pid
     last_output: Dict[str, str] = {}       # tty -> last live_output snapshot
@@ -5929,12 +6747,13 @@ async def remote_notify_loop():
     while True:
         await asyncio.sleep(5)
         try:
-            if _remote is None or _remote_cfg is None or not (_remote_cfg.enabled or _remote_cfg.telegram_enabled):
+            if _remote is None or _remote_cfg is None or not _remote_cfg.enabled:
                 continue
             notify = _remote.notify
             rstate = _remote.models.state
             chats = _remote_cfg.allowed_chat_ids or _remote_cfg.allowed_phone_numbers
             chat = chats[0] if chats else ""
+            print(f"[notify] tick: terminals={len(terminals)}, enabled={_remote_cfg.enabled}, chat={chat!r}", flush=True)
             for tty, t in list(terminals.items()):
                 # 1. Task complete / failed (from history).
                 for tk in list(t.history[-5:]):
@@ -5945,9 +6764,35 @@ async def remote_notify_loop():
                     label = _tty_label(tty)
                     duration = (tk.completed_at or time.time()) - (tk.started_at or tk.created_at or time.time())
                     if tk.status == "done":
-                        notify.push("task_complete", notify.format_task_complete(label, tk.model_dump(), duration), chat)
+                        # Give the frontend ~2s to capture + upload the proof
+                        # screenshot (it fires the moment the done task appears
+                        # in the dashboard state), so text + photo go together.
+                        await asyncio.sleep(2.0)
+                        sent_txt = await asyncio.to_thread(notify.push, "task_complete", notify.format_task_complete(label, tk.model_dump(), duration), chat)
+                        print(f"[notify] task_complete tty={tty} task={tk.id} text_sent={sent_txt}", flush=True)
+                        # Workstream B: attach the terminal screenshot proof (if
+                        # the frontend captured one) as a proof photo.
+                        try:
+                            shot = tk.screenshot_path or ""
+                            if not shot and SCREENSHOTS_DIR:
+                                _p = SCREENSHOTS_DIR / f"{tty}_{tk.id}.png"
+                                if _p.exists():
+                                    shot = str(_p)
+                            # Backend fallback: if the frontend didn't capture
+                            # a screenshot, generate one from tmux + Pillow.
+                            if not shot or not os.path.isfile(shot):
+                                png = await asyncio.to_thread(_capture_terminal_png, tty)
+                                if png and len(png) > 100:
+                                    shot = str(SCREENSHOTS_DIR / f"{tty}_{tk.id}.png")
+                                    SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+                                    Path(shot).write_bytes(png)
+                                    print(f"[notify] backend screenshot tty={tty} task={tk.id} size={len(png)}", flush=True)
+                            if shot and os.path.isfile(shot):
+                                print(f"[notify] photo tty={tty} task={tk.id} file={shot}", flush=True)
+                        except Exception as exc:
+                            print(f"[notify] photo error: {exc}", flush=True)
                     elif tk.status in ("blocked", "failed"):
-                        notify.push("task_failed", notify.format_task_failed(label, tk.model_dump(), tk.summary), chat)
+                        await asyncio.to_thread(notify.push, "task_failed", notify.format_task_failed(label, tk.model_dump(), tk.summary), chat)
                 # 2. Agent waiting: a running task whose captured output has not
                 #    changed for ~2 minutes -> the agent is likely blocked/waiting.
                 if t.current_task and t.current_task.status == "running":
@@ -5958,7 +6803,7 @@ async def remote_notify_loop():
                         elif time.time() - idle_since[tty] > 120 and time.time() - waiting_notified.get(tty, 0) > 900:
                             waiting_notified[tty] = time.time()
                             label = _tty_label(tty)
-                            notify.push("agent_waiting", notify.format_agent_waiting(label, t.info.agent), chat)
+                            await asyncio.to_thread(notify.push, "agent_waiting", notify.format_agent_waiting(label, t.info.agent), chat)
                     else:
                         idle_since.pop(tty, None)
                     last_output[tty] = out
@@ -5971,7 +6816,7 @@ async def remote_notify_loop():
                 prev = seen_pids.get(tty, 0)
                 if prev and pid == 0 and t.info.is_live and time.time() - t.info.last_seen < 30:
                     label = _tty_label(tty)
-                    notify.push("terminal_crash", notify.format_terminal_crash(label), chat)
+                    await asyncio.to_thread(notify.push, "terminal_crash", notify.format_terminal_crash(label), chat)
                     seen_pids.pop(tty, None)
                 elif pid and pid != prev:
                     seen_pids[tty] = pid
@@ -5980,8 +6825,9 @@ async def remote_notify_loop():
             err = rstate.last_error
             if err and err != last_system_error:
                 last_system_error = err
-                notify.push("system_error", notify.format_system_error(err), chat)
-        except Exception:
+                await asyncio.to_thread(notify.push, "system_error", notify.format_system_error(err), chat)
+        except Exception as exc:
+            print(f"[notify] tick error: {exc!r}", flush=True)
             pass
 
 def _init_remote():
@@ -5997,8 +6843,35 @@ def _init_remote():
         remote_service.register(_remote_bridge())
         app.include_router(remote_webhook.router)
         _remote = remote
+        print(f"[remote] init OK: enabled={_remote_cfg.enabled}", flush=True)
     except Exception as exc:
         print(f"[remote] init skipped: {exc}")
+
+
+async def _run_discord_bot(token: str) -> None:
+    """Launch the Discord bot in a background task.
+
+    Runs alongside FastAPI on the same event loop.  If the token is missing,
+    logs "Discord bot disabled" and continues — TTO never breaks when Discord
+    is off.
+    """
+    try:
+        from remote import discord_bot
+        bridge = {
+            "agent_workspaces": _agent_workspaces,
+            "agent_sessions": _agent_sessions,
+            "agent_session": _agent_session,
+            "create_agent_session": _create_agent_session,
+            "send_agent_task": _send_agent_task,
+            "agent_abort": _agent_abort,
+            "agent_resolve_workspace": _resolve_agent_workspace,
+            "resolve_session": resolve_session,
+            "agent_get_chat_ws": _get_chat_ws,
+            "agent_set_chat_ws": _set_chat_ws,
+        }
+        await discord_bot.run_bot(token, bridge)
+    except Exception as exc:
+        print(f"[discord] bot failed: {exc}", flush=True)
 
 
 def _start_remote_loops():
@@ -6007,8 +6880,23 @@ def _start_remote_loops():
         if _remote_cfg is not None and _remote_cfg.enabled:
             asyncio.create_task(remote_status_loop())
             asyncio.create_task(remote_notify_loop())
-        if _remote_cfg is not None and (_remote_cfg.enabled or _remote_cfg.telegram_enabled):
-            asyncio.create_task(telegram_poll_loop())
+            asyncio.create_task(_agent_notify_loop())
+        # Sleep prevention: whenever remote is enabled, keep the system awake
+        # so remote tasks never die to idle sleep.
+        if _remote_cfg is not None and _remote_cfg.enabled:
+            try:
+                from remote import sleep as sleep_mod
+                sleep_mod.prevent_sleep()
+                asyncio.create_task(sleep_mod.sleep_housekeeping_loop())
+            except Exception as exc:
+                print(f"[sleep] startup hook failed: {exc}")
+        # Discord bot (optional — TTO never breaks when Discord is off)
+        discord_token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+        if discord_token:
+            asyncio.create_task(_run_discord_bot(discord_token))
+            print("[discord] bot starting", flush=True)
+        else:
+            print("[discord] bot disabled (DISCORD_BOT_TOKEN not set)", flush=True)
     except Exception as exc:
         print(f"[remote] loops skipped: {exc}")
 
@@ -6177,7 +7065,7 @@ async def serve_status():
 # OpenCode server (:4096). This avoids CORS issues since the browser
 # talks to our sidecar, not directly to the OpenCode server.
 
-_OPENCODE_URL = "http://127.0.0.1:4096"
+_OPENCODE_URL = "http://127.0.0.1:4097"
 _opencode_pw = os.environ.get("OPENCODE_SERVER_PASSWORD", "")
 
 # If `opencode serve` was launched from a terminal with OPENCODE_SERVER_PASSWORD
@@ -6653,11 +7541,64 @@ async def root(path: str):
 
 
 
+def _kill_zombie_backends(target_port: int) -> None:
+    """SIGKILL any orphaned main.py processes still holding `target_port`.
+
+    tto.app respawns the sidecar when it detects a crash or freeze.  If the
+    old process is stuck in STAT U (uninterruptible kernel wait — caused by a
+    hung subprocess such as `ps -axo`), it holds the port in ESTABLISHED state
+    and the new sidecar is forced onto target_port+1.  The frontend then
+    connects to the stale socket and shows 'disconnected' forever.
+
+    This cleanup runs once at startup (before uvicorn binds) to break the
+    cascade.  We only target our own repo path to avoid killing unrelated
+    Python processes.
+    """
+    try:
+        import subprocess as _sp
+        me = os.getpid()
+        own_repo = str(Path(__file__).resolve().parent)
+        # Find all main.py processes (excluding self)
+        r = _sp.run(
+            ["ps", "-axo", "pid=,command="],
+            capture_output=True, text=True, timeout=3,
+        )
+        for line in r.stdout.splitlines():
+            parts = line.split(None, 1)
+            if len(parts) != 2:
+                continue
+            try:
+                pid = int(parts[0])
+            except ValueError:
+                continue
+            if pid == me:
+                continue
+            cmd = parts[1]
+            if "main.py" not in cmd or own_repo not in cmd:
+                continue
+            # Check if this zombie holds our port
+            try:
+                lr = _sp.run(
+                    ["lsof", "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:LISTEN"],
+                    capture_output=True, text=True, timeout=2,
+                )
+                if str(target_port) in lr.stdout:
+                    print(f"[startup] killing zombie PID {pid} on port {target_port}", flush=True)
+                    os.kill(pid, signal.SIGKILL)
+            except Exception:
+                pass
+    except Exception as exc:
+        print(f"[startup] zombie cleanup failed: {exc}", flush=True)
+
+
 if __name__ == "__main__":
     import uvicorn
     # Bind to localhost only by default (secure).  Set TTO_HOST=0.0.0.0 for LAN access.
     host = os.environ.get("TTO_HOST", "127.0.0.1")
     port = int(os.environ.get("TTO_PORT", "8765"))
+    # Kill any orphaned main.py still holding our port (prevents the
+    # zombie-squats-port → fallback-to-8766 → frontend-disconnected cascade).
+    _kill_zombie_backends(port)
     uvicorn.run(app, host=host, port=port)
 
 

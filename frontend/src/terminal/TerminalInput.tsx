@@ -48,7 +48,33 @@ export function TerminalInput({ sessionId }: { sessionId: string }) {
   const chunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
 
+  // ── Live sound-wave visualization while listening ──────────────────────
+  // AnalyserNode feeds a mirrored, frequency-driven equalizer with
+  // exponential smoothing (buttery motion, no jitter) rendered via direct DOM
+  // writes in a rAF loop (zero React re-renders).
+  const eqRef = useRef<HTMLSpanElement>(null);
+  const rafRef = useRef<number>(0);
+  const audioRef = useRef<{ ctx: AudioContext; analyser: AnalyserNode } | null>(null);
+  const heightsRef = useRef<number[]>([]);
+  const NBARS = 18;
+  const [eqFallback, setEqFallback] = useState(false);
+
   const cleanup = useCallback(() => {
+    // Stop the analyser animation loop + audio graph before tearing down.
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    rafRef.current = 0;
+    try {
+      audioRef.current?.ctx.close();
+    } catch {
+      /* noop */
+    }
+    audioRef.current = null;
+    // Flatten any visible bars left behind.
+    if (eqRef.current) {
+      for (const bar of Array.from(eqRef.current.children)) {
+        (bar as HTMLElement).style.height = '';
+      }
+    }
     try {
       streamRef.current?.getTracks().forEach((t) => t.stop());
     } catch {
@@ -57,7 +83,9 @@ export function TerminalInput({ sessionId }: { sessionId: string }) {
     streamRef.current = null;
     recRef.current = null;
     chunksRef.current = [];
+    heightsRef.current = [];
     setListening(false);
+    setEqFallback(false);
   }, []);
 
   const transcribe = useCallback(async (blob: Blob, mime: string) => {
@@ -133,6 +161,66 @@ export function TerminalInput({ sessionId }: { sessionId: string }) {
         recRef.current = rec;
         rec.start();
         setListening(true);
+        // ── Live waveform: wire the SAME mic stream into an AnalyserNode and
+        // drive a mirrored, frequency-driven equalizer (no React re-renders —
+        // heights are written directly in the rAF loop, smoothed per frame).
+        let audio: { ctx: AudioContext; analyser: AnalyserNode } | null = null;
+        try {
+          const Ctor =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (Ctor) {
+            const ctx = new Ctor();
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 256;
+            analyser.smoothingTimeConstant = 0.65;
+            const src = ctx.createMediaStreamSource(stream);
+            src.connect(analyser);
+            audio = { ctx, analyser };
+            audioRef.current = audio;
+            if (ctx.state === 'suspended') void ctx.resume();
+          }
+        } catch {
+          audio = null;
+        }
+        if (!audio) setEqFallback(true); // CSS-only animation fallback
+        if (heightsRef.current.length !== NBARS) {
+          heightsRef.current = Array(NBARS).fill(4);
+        }
+        const freq = audio ? new Uint8Array(audio.analyser.frequencyBinCount) : null;
+        const loop = () => {
+          // Loop lives until cleanup() nulls audioRef; keep scheduling even if
+          // the bars aren't mounted on this exact frame (mount race).
+          if (!audioRef.current || !freq) return;
+          const el = eqRef.current;
+          if (el) {
+            const analyser = audioRef.current.analyser;
+            analyser.getByteFrequencyData(freq);
+            const bins = freq.length;
+            const N = el.children.length;
+            const cur = heightsRef.current;
+            for (let i = 0; i < N; i++) {
+              // Mirror the spectrum so the wave grows symmetrically from the
+              // center — the classic "sound wave" look.
+              const half = i < N / 2 ? i : N - 1 - i;
+              const f = half / (N / 2); // 0..1 folded
+              // Log-ish bin sampling, weighting bass/mids where speech lives.
+              const binIdx = Math.min(bins - 1, Math.floor(2 + f * f * bins * 0.35));
+              const level = freq[binIdx] / 255;
+              // Deterministic per-bar shimmer so the wave looks organic even
+              // in silence, then scaled hard by the live spectrum level.
+              const seed = Math.sin(i * 12.9898 + 1) * 43758.5453;
+              const frac = seed - Math.floor(seed);
+              const target = Math.min(1, level * 1.25 + 0.05 + frac * 0.14);
+              // Exponential smoothing -> buttery, non-jittery motion.
+              const next = cur[i] + (target * 14 + 3 - cur[i]) * 0.32;
+              cur[i] = next;
+              (el.children[i] as HTMLElement).style.height = `${Math.round(next)}px`;
+            }
+          }
+          rafRef.current = requestAnimationFrame(loop);
+        };
+        if (audio) rafRef.current = requestAnimationFrame(loop);
       })
       .catch(() => {
         setVoiceError('Microphone access denied — allow it in System Settings');
@@ -249,6 +337,17 @@ export function TerminalInput({ sessionId }: { sessionId: string }) {
       {voiceError && (
         <span className="ws-input-voice-error" title={voiceError}>
           {voiceError}
+        </span>
+      )}
+      {listening && (
+        <span
+          className={`ws-eq${eqFallback ? ' fallback' : ''}`}
+          ref={eqRef}
+          aria-hidden="true"
+        >
+          {Array.from({ length: NBARS }, (_, i) => (
+            <i key={i} data-i={i} />
+          ))}
         </span>
       )}
       <button

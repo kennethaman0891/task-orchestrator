@@ -75,6 +75,8 @@ interface Props {
   onSetLayoutMode: (id: string, mode: GridMode) => void;
   onAddTerminal: () => void;
   onToggleSidebar: () => void;
+  onToggleGridFocus: (id: string) => void;
+  gridFocusMode?: boolean;
   onView: (v: View) => void;
 }
 
@@ -93,6 +95,8 @@ export function WorkspaceBar({
   onSetLayoutMode,
   onAddTerminal,
   onToggleSidebar,
+  onToggleGridFocus,
+  gridFocusMode,
   onView,
 }: Props) {
   const active = workspaces.find((w) => w.id === activeId) || workspaces[0];
@@ -196,18 +200,27 @@ export function WorkspaceBar({
           +
         </button>
         {active && (
-          <select
-            className="ws-select"
-            value={active.layoutMode ?? 'auto'}
-            onChange={(e) => onSetLayoutMode(active.id, e.target.value as GridMode)}
-            title="Grid layout mode — Auto adapts columns to the window, Grid uses the template design, Compact fits more terminals, Large shows fewer bigger ones"
-          >
-            {GRID_MODES.map((m) => (
-              <option key={m.key} value={m.key} title={m.hint}>
-                ▦ {m.label}
-              </option>
-            ))}
-          </select>
+          <>
+            <select
+              className="ws-select"
+              value={active.layoutMode ?? 'auto'}
+              onChange={(e) => onSetLayoutMode(active.id, e.target.value as GridMode)}
+              title="Grid layout mode — Auto adapts columns to the window, Grid uses the template design, Compact fits more terminals, Large shows fewer bigger ones"
+            >
+              {GRID_MODES.map((m) => (
+                <option key={m.key} value={m.key} title={m.hint}>
+                  ▦ {m.label}
+                </option>
+              ))}
+            </select>
+            <button
+              className={`ws-btn ws-grid-focus${gridFocusMode ? ' active' : ''}`}
+              onClick={() => onToggleGridFocus(active.id)}
+              title={gridFocusMode ? 'Exit Grid Focus (Esc) — restore sidebar, 1x zoom' : 'Enter Grid Focus — hide sidebar, zoom grid for readability'}
+            >
+              {gridFocusMode ? '🔍⤡' : '🔍⤢'}
+            </button>
+          </>
         )}
         <div className="ws-secondary">
           {cliToggle}

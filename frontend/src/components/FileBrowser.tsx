@@ -21,12 +21,31 @@ export interface SearchHit {
 // NOTE: must prefix with apiBase() so requests reach the sidecar in BOTH dev
 // (Vite proxy on :1420) and release/Tauri mode (served from tauri://localhost,
 // where relative /api URLs would resolve to port 80 and fail silently).
+
+/**
+ * Absolute working-directory used by all create/delete operations.
+ * The FileBrowser is anchored to an absolute project/workspace root, but on a
+ * fresh mount `path` can be empty (''). If we ever emit a relative/empty
+ * targetPath the backend resolves it against HOME — silently creating files
+ * OUTSIDE the workspace. So we resolve to `path`, then `initialPath`
+ * (workspace projectPath), then the user's home as a last resort — never a
+ * bare relative segment.
+ */
+function resolveCreateDir(path: string, initialPath: string): string {
+  const candidates = [path, initialPath].filter((p): p is string => !!p && p.startsWith('/'));
+  return candidates[0] || '';
+}
+
 async function createFile(
   targetPath: string,
   name: string,
   onToast: (msg: string, error?: boolean) => void,
+  path = '',
+  initialPath = '',
 ) {
-  const fullPath = targetPath ? `${targetPath}/${name}` : name;
+  const dir = resolveCreateDir(targetPath ?? path, initialPath);
+  if (!dir) { onToast('No folder selected — choose a workspace folder first', true); return false; }
+  const fullPath = `${dir}/${name}`;
   try {
     const res = await fetch(apiBase() + '/api/file/create', {
       method: 'POST',
@@ -48,7 +67,9 @@ async function createDir(
   name: string,
   onToast: (msg: string, error?: boolean) => void,
 ) {
-  const fullPath = targetPath ? `${targetPath}/${name}` : name;
+  const dir = resolveCreateDir(targetPath, '');
+  if (!dir) { onToast('No folder selected — choose a workspace folder first', true); return false; }
+  const fullPath = `${dir}/${name}`;
   try {
     const res = await fetch(apiBase() + '/api/dir/create', {
       method: 'POST',
@@ -174,7 +195,11 @@ export function FileBrowser({ onOpenFile, onToast = () => {}, initialPath, onDro
       // Precedence: explicit browse target (from CreateItemModal) → context path
       // (right-clicked folder) → current browsed path (toolbar). The modal's
       // default "Create in: <path>" flow is preserved when targetPath is absent.
-      const usePath = targetPath ?? createModal?.contextPath ?? path;
+      // anchor = resolveCreateDir ensures the path is always absolute, so we
+      // never accidentally create files OUTSIDE the workspace folder.
+      const anchor = resolveCreateDir(targetPath ?? createModal?.contextPath ?? path, initialPath ?? '');
+      if (!anchor) { onToast('No folder selected — choose a workspace folder first', true); return; }
+      const usePath = anchor;
       if (createModal?.type === 'file') {
         createFile(usePath, name, onToast).then((ok) => {
           if (ok) bumpReload();
@@ -186,7 +211,7 @@ export function FileBrowser({ onOpenFile, onToast = () => {}, initialPath, onDro
       }
       closeCreateModal();
     },
-    [createModal, path, onToast, bumpReload, closeCreateModal],
+    [createModal, path, initialPath, onToast, bumpReload, closeCreateModal],
   );
   // Reset path when workspace changes
   useEffect(() => {

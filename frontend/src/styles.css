@@ -437,6 +437,20 @@ h1 {
 .ws-btn.active svg {
   stroke: var(--accent);
 }
+.ws-btn.ws-grid-focus {
+  font-size: 16px;
+  padding: 4px 8px;
+  line-height: 1;
+}
+.ws-btn.ws-grid-focus.active {
+  background: rgba(74, 158, 255, 0.15);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+/* Grid Focus Mode — just marks the grid; sizing stays native (no scaling) */
+.ws-grid.focus-mode {
+  overflow: auto;
+}
 
 /* App body + sidebar ── Professional Redesign ────────────────────────────── */
 .app-body {
@@ -814,6 +828,7 @@ h1 {
   align-content: stretch;
   background: #0b0c0b;
 }
+
 .ws-pane {
   background: #090a09;
   border: 1px solid #2c302c;
@@ -833,8 +848,10 @@ h1 {
     padding: 2px 6px;
     gap: 4px;
   }
-  .ws-traffic {
-    gap: 4px;
+  .ws-cli-logo svg,
+  .ws-cli-logo img {
+    width: 12px;
+    height: 12px;
   }
   .pane-expand-btn,
   .pane-restore-btn {
@@ -846,10 +863,10 @@ h1 {
   }
 }
 @container (max-width: 300px) {
-  .ws-traffic i,
-  .ws-traffic button.t-max {
-    width: 9px;
-    height: 9px;
+  .ws-cli-logo svg,
+  .ws-cli-logo img {
+    width: 11px;
+    height: 11px;
   }
   .ws-pane-title {
     font-size: 9px;
@@ -870,8 +887,10 @@ h1 {
   .pane-restore-btn {
     display: none;
   }
-  .ws-traffic {
-    gap: 3px;
+  .ws-cli-logo svg,
+  .ws-cli-logo img {
+    width: 10px;
+    height: 10px;
   }
 }
 .ws-pane > .terminal-card {
@@ -1022,10 +1041,13 @@ h1 {
   color: var(--text);
 }
 .ws-input-voice.listening {
-  background: rgba(244, 63, 94, 0.18);
+  background: rgba(244, 63, 94, 0.22);
   border-color: #f43f5e;
-  color: #f43f5e;
+  color: #ff8fa3;
   animation: voice-pulse 1.2s ease-in-out infinite;
+}
+.ws-input-voice.listening svg {
+  filter: drop-shadow(0 0 4px rgba(244, 63, 94, 0.95));
 }
 .ws-input-voice.busy {
   color: #facc15;
@@ -1061,10 +1083,61 @@ h1 {
 @keyframes voice-pulse {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.35);
+    box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.5), 0 0 8px rgba(244, 63, 94, 0.55);
   }
   50% {
-    box-shadow: 0 0 0 4px rgba(244, 63, 94, 0);
+    box-shadow: 0 0 0 5px rgba(244, 63, 94, 0), 0 0 3px rgba(244, 63, 94, 0.35);
+  }
+}
+/* ── Live sound-wave equalizer: appears beside the mic while listening ──
+   Mirrored, frequency-driven bars (TerminalInput rAF loop) inside a glassy
+   pill. The .fallback variant uses a CSS-only bounce when Web Audio is
+   unavailable. */
+.ws-eq {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 18px;
+  padding: 2px 6px;
+  flex: none;
+  background: linear-gradient(180deg, rgba(244, 63, 94, 0.1), rgba(244, 63, 94, 0.04));
+  border: 1px solid rgba(244, 63, 94, 0.32);
+  border-radius: 999px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 0 10px rgba(244, 63, 94, 0.18);
+}
+.ws-eq i {
+  display: block;
+  width: 3px;
+  height: 4px;
+  min-height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #fecdd3 0%, #fb7185 45%, #f43f5e 100%);
+  box-shadow: 0 0 5px rgba(244, 63, 94, 0.65);
+}
+/* Center bars read brightest — the energy of the wave. */
+.ws-eq i:nth-last-child(n + 6):nth-child(n + 7) {
+  box-shadow: 0 0 8px rgba(244, 63, 94, 0.85);
+}
+.ws-eq.fallback i {
+  height: 4px;
+  animation: ws-eq-bounce 0.85s ease-in-out infinite;
+}
+.ws-eq.fallback i:nth-child(odd) {
+  animation-delay: -0.42s;
+}
+.ws-eq.fallback i:nth-child(3n) {
+  animation-delay: -0.2s;
+}
+@keyframes ws-eq-bounce {
+  0%,
+  100% {
+    height: 4px;
+  }
+  50% {
+    height: 15px;
   }
 }
 .ws-pane-term .term-pane {
@@ -1081,60 +1154,51 @@ h1 {
   user-select: none;
   min-height: 38px;
 }
-.ws-traffic {
-  display: flex;
+/* CLI brand logo chip (replaces the old macOS traffic-light dots): the running
+   CLI's monochrome mark in its brand color, instantly recognizable. */
+.ws-cli-logo {
+  display: inline-flex;
   align-items: center;
-  gap: 7px;
+  justify-content: center;
   flex: none;
+  line-height: 0;
+  opacity: 0.95;
+  transition: opacity 0.15s ease;
 }
-.ws-traffic i,
-.ws-traffic .t-max {
-  position: relative;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  display: inline-block;
-  flex: none;
+.ws-pane:hover .ws-cli-logo {
+  opacity: 1;
 }
-/* Native macOS traffic-light dots: exact colors + a soft inner highlight and a
-   crisp 1px outer rim for that glassy, high-contrast title-bar look. */
-.ws-traffic i::after,
-.ws-traffic .t-max::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  box-shadow: inset 0 0 2px rgba(0, 0, 0, 0.35);
+.ws-cli-logo svg {
+  display: block;
 }
-.ws-traffic .t-close {
-  background: #ff5f56;
-  border: 1px solid #d1443c;
+.ws-cli-logo svg path {
+  fill: currentColor;
 }
-.ws-traffic .t-min {
-  background: #ffbd2e;
-  border: 1px solid #e09b18;
+/* Raster brand marks (e.g. Claude's PNG): crisp, non-tinted, scaled down. */
+.ws-cli-logo img {
+  display: block;
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+  border-radius: 2px;
+  user-select: none;
+  -webkit-user-drag: none;
 }
-.ws-traffic .t-max {
-  background: #27c93f;
-  border: 1px solid #1fae35;
-}
-.ws-traffic i.t-close:hover {
-  filter: brightness(1.1);
-}
-.ws-traffic i.t-min:hover {
-  filter: brightness(1.1);
-}
-.ws-traffic button.t-max {
-  border: 1px solid #1fae35;
-  padding: 0;
-  cursor: pointer;
-  background: #27c93f;
-}
-.ws-traffic button.t-max:hover {
-  filter: brightness(1.1);
-}
-.ws-traffic button.t-max.active {
-  box-shadow: 0 0 0 2px rgba(39, 201, 63, 0.55);
+/* Letter-badge fallback for tools without a bundled mark. */
+.ws-cli-logo.ws-cli-badge {
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 15px;
+  text-transform: uppercase;
+  user-select: none;
 }
 .ws-grid.has-expanded .ws-pane:not(.ws-pane-expanded) {
   display: none;
@@ -1161,13 +1225,10 @@ h1 {
 .ws-grid[data-grid-mode='grid'] .ws-pane-title {
   font-size: 9px;
 }
-.ws-grid[data-grid-mode='grid'] .ws-traffic i {
-  width: 8px;
-  height: 8px;
-}
-.ws-grid[data-grid-mode='grid'] .ws-traffic button.t-max {
-  width: 8px;
-  height: 8px;
+.ws-grid[data-grid-mode='grid'] .ws-cli-logo svg,
+.ws-grid[data-grid-mode='grid'] .ws-cli-logo img {
+  width: 11px;
+  height: 11px;
 }
 .ws-grid[data-grid-mode='grid'] .pane-expand-btn,
 .ws-grid[data-grid-mode='grid'] .pane-restore-btn,
@@ -1184,13 +1245,10 @@ h1 {
 .ws-grid[data-grid-mode='compact'] .ws-pane-title {
   font-size: 9px;
 }
-.ws-grid[data-grid-mode='compact'] .ws-traffic i {
-  width: 9px;
-  height: 9px;
-}
-.ws-grid[data-grid-mode='compact'] .ws-traffic button.t-max {
-  width: 9px;
-  height: 9px;
+.ws-grid[data-grid-mode='compact'] .ws-cli-logo svg,
+.ws-grid[data-grid-mode='compact'] .ws-cli-logo img {
+  width: 12px;
+  height: 12px;
 }
 .ws-grid[data-grid-mode='compact'] .pane-expand-btn,
 .ws-grid[data-grid-mode='compact'] .pane-restore-btn {
@@ -1206,13 +1264,10 @@ h1 {
 .ws-grid[data-grid-mode='large'] .ws-pane-title {
   font-size: 11px;
 }
-.ws-grid[data-grid-mode='large'] .ws-traffic i {
-  width: 12px;
-  height: 12px;
-}
-.ws-grid[data-grid-mode='large'] .ws-traffic button.t-max {
-  width: 12px;
-  height: 12px;
+.ws-grid[data-grid-mode='large'] .ws-cli-logo svg,
+.ws-grid[data-grid-mode='large'] .ws-cli-logo img {
+  width: 15px;
+  height: 15px;
 }
 .ws-grid[data-grid-mode='large'] .pane-expand-btn,
 .ws-grid[data-grid-mode='large'] .pane-restore-btn {
@@ -13442,7 +13497,7 @@ h1 {
 }
 .aw-agent-item.active {
   border-color: var(--agent-accent);
-  background: rgba(42, 161, 152, 0.08);
+  background: rgba(255, 255, 255, 0.06);
 }
 .aw-agent-icon {
   font-size: 14px;
@@ -13533,6 +13588,50 @@ h1 {
   max-height: 320px;
   overflow-y: auto;
 }
+.aw-session-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin: 0 8px 2px;
+}
+.aw-session-search-input {
+  flex: 1;
+  width: 100%;
+  padding: 5px 26px 5px 8px;
+  border: 1px solid var(--agent-border);
+  border-radius: var(--agent-radius-sm);
+  background: var(--agent-bg);
+  color: var(--agent-text-bright);
+  font-family: var(--agent-mono);
+  font-size: var(--agent-mono-xs);
+  outline: none;
+  transition:
+    border-color var(--agent-transition),
+    box-shadow var(--agent-transition);
+}
+.aw-session-search-input::placeholder {
+  color: var(--agent-text-dim);
+}
+.aw-session-search-input:focus {
+  border-color: var(--agent-accent);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.20);
+}
+.aw-session-search-clear {
+  position: absolute;
+  right: 4px;
+  border: none;
+  background: none;
+  color: var(--agent-text-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: var(--agent-radius-sm);
+}
+.aw-session-search-clear:hover {
+  color: var(--agent-text-bright);
+  background: var(--agent-surface-hover);
+}
 .aw-session-item {
   display: flex;
   align-items: center;
@@ -13562,7 +13661,7 @@ h1 {
 }
 .aw-session-btn.active {
   border-color: var(--agent-accent);
-  background: rgba(42, 161, 152, 0.08);
+  background: rgba(255, 255, 255, 0.06);
 }
 .aw-session-status {
   font-size: var(--agent-mono-sm);
@@ -13800,7 +13899,7 @@ h1 {
   flex-direction: column;
   align-items: stretch;
   gap: 6px;
-  background-image: radial-gradient(rgba(42, 161, 152, 0.05) 1px, transparent 1px);
+  background-image: radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px);
   background-size: 22px 22px;
 }
 
@@ -13837,7 +13936,7 @@ h1 {
   padding: 8px 20px;
   border: 1px solid var(--agent-accent);
   border-radius: var(--agent-radius-md);
-  background: rgba(42, 161, 152, 0.1);
+  background: rgba(255, 255, 255, 0.08);
   color: var(--agent-accent);
   cursor: pointer;
   font-family: var(--agent-mono);
@@ -13846,7 +13945,7 @@ h1 {
   transition: background var(--agent-transition);
 }
 .aw-start-btn:hover {
-  background: rgba(42, 161, 152, 0.18);
+  background: rgba(255, 255, 255, 0.14);
 }
 
 /* ── Streaming indicator ────────────────────────────────────────────────── */
@@ -13919,13 +14018,13 @@ h1 {
   box-shadow: 0 1px 1px rgba(0, 0, 0, 0.25);
 }
 .aw-bubble.user {
-  background: #005c4b;
-  color: #e9ffef;
+  background: #111111;
+  color: #f2f2f2;
   border-top-right-radius: 2px;
 }
 .aw-bubble.agent {
-  background: #202c33;
-  color: #e9edef;
+  background: #0d0d0d;
+  color: #e8e8e8;
   border-top-left-radius: 2px;
 }
 .aw-bubble-text {
@@ -13948,10 +14047,10 @@ h1 {
   line-height: 1;
 }
 .aw-bubble.user .aw-bubble-meta {
-  color: rgba(233, 255, 239, 0.7);
+  color: rgba(242, 242, 242, 0.6);
 }
 .aw-bubble.agent .aw-bubble-meta {
-  color: rgba(233, 237, 239, 0.6);
+  color: rgba(232, 232, 232, 0.5);
 }
 .aw-bubble-checks {
   letter-spacing: -1px;
@@ -13969,7 +14068,7 @@ h1 {
   gap: 4px;
   padding: 9px 12px;
   border-radius: 14px;
-  background: #202c33;
+  background: #0d0d0d;
   border-top-left-radius: 2px;
   box-shadow: 0 1px 1px rgba(0, 0, 0, 0.25);
 }
@@ -13977,7 +14076,7 @@ h1 {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #8696a0;
+  background: #666666;
   animation: aw-blink 1.2s infinite;
 }
 .aw-typing-dot:nth-child(2) {
@@ -13993,7 +14092,7 @@ h1 {
   margin: 2px 0;
   padding: 8px 10px;
   border-radius: 10px;
-  background: #202c33;
+  background: #0d0d0d;
   color: var(--agent-text);
   box-shadow: 0 1px 1px rgba(0, 0, 0, 0.25);
   font-size: var(--agent-mono-base);
@@ -14489,7 +14588,7 @@ h1 {
 }
 .aw-composer-input:focus {
   border-color: var(--agent-accent);
-  box-shadow: 0 0 0 1px rgba(42, 161, 152, 0.15);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12);
 }
 .aw-composer-input:disabled {
   opacity: 0.4;
@@ -14498,7 +14597,7 @@ h1 {
 .aw-send-btn {
   border: 1px solid var(--agent-accent);
   border-radius: var(--agent-radius-md);
-  background: rgba(42, 161, 152, 0.12);
+  background: rgba(255, 255, 255, 0.10);
   color: var(--agent-accent);
   cursor: pointer;
   padding: 6px 10px;
@@ -14507,7 +14606,7 @@ h1 {
   transition: background var(--agent-transition);
 }
 .aw-send-btn:hover {
-  background: rgba(42, 161, 152, 0.22);
+  background: rgba(255, 255, 255, 0.16);
 }
 .aw-send-btn:disabled {
   opacity: 0.25;
@@ -14550,7 +14649,7 @@ h1 {
 .aw-agent-chip.active {
   border-color: var(--agent-accent);
   color: var(--agent-accent);
-  background: rgba(42, 161, 152, 0.08);
+  background: rgba(255, 255, 255, 0.06);
 }
 
 /* ── Timeline empty state ───────────────────────────────────────────────── */

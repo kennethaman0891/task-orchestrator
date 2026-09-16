@@ -7,8 +7,25 @@ import { AgentTimeline } from '../components/AgentTimeline';
 import { AgentComposer } from '../components/AgentComposer';
 import { ChangedFilesPanel } from '../components/ChangedFilesPanel';
 import { TodoPanel } from '../components/TodoPanel';
+import { NewSessionModal, type WizardConfig } from '../components/NewSessionModal';
+import { AgentIcon } from '../components/AgentIcon';
 
-export function AgentWorkspace({ projectPath }: { projectPath?: string }) {
+export interface WorkspaceRef {
+  id: string;
+  name: string;
+  projectPath?: string;
+}
+
+/** Only these agents are shown/usable in the Agent Workspace UI. */
+const AGENT_WHITELIST = ['build', 'plan'];
+
+interface Props {
+  projectPath?: string;
+  workspaces?: WorkspaceRef[];
+  onCreateWorkspace?: (config: WizardConfig) => Promise<string | undefined> | string | undefined;
+}
+
+export function AgentWorkspace({ projectPath, workspaces = [], onCreateWorkspace }: Props) {
   const { agents } = useAgents();
   const { sessions, createSession, deleteSession } = useAgentSessions();
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -22,6 +39,26 @@ export function AgentWorkspace({ projectPath }: { projectPath?: string }) {
   // (session state lives in module scope, not in the mounted component).
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [showRightPanel, setShowRightPanel] = useState(false);
+  // The working directory new sessions run in. Defaults to the active
+  // workspace's projectPath; the header workspace drop-down overrides it.
+  const [projectDir, setProjectDir] = useState<string | undefined>(projectPath);
+  const [showNewSession, setShowNewSession] = useState(false);
+
+  // Keep the drop-down in sync when the active workspace changes externally.
+  useEffect(() => {
+    if (projectPath) setProjectDir(projectPath);
+  }, [projectPath]);
+
+  // Agents restricted to the whitelist (build + plan) — the only two real
+  // primary agents. Everything else (explore, fixer, boss, …) stays out of
+  // the UI; sessions already using other agents still render fine.
+  const visibleAgents = agents.filter((a) => AGENT_WHITELIST.includes(a.id));
+  // If the whitelisted set isn't loaded yet (server down), fall back to the
+  // two known-good ids so the UI is never empty.
+  const agentList =
+    visibleAgents.length > 0
+      ? visibleAgents
+      : agents.filter((a) => AGENT_WHITELIST.includes(a.id) || a.id === 'planner');
 
   const { session, isStreaming, sendMessage, stopStreaming, refresh } =
     useAgentSession(activeSessionId);
@@ -39,13 +76,18 @@ export function AgentWorkspace({ projectPath }: { projectPath?: string }) {
     setActiveAgentId(id);
   }, []);
 
-  const handleNewSession = useCallback(
-    async (agentId: string) => {
-      // cwd = the active project (not '/'!) so agents operate on the real repo.
-      const s = await createSession({ agentId, cwd: projectPath });
+  const doCreateSession = useCallback(
+    async (agentId: string, dir: string | undefined, firstTask?: string) => {
+      // cwd = the chosen workspace directory (not '/'!) so agents operate on
+      // the real repo. Fall back to the header drop-down selection.
+      const s = await createSession({ agentId, cwd: dir || projectDir || projectPath });
       setActiveSessionId(s.id);
+      if (firstTask && firstTask.trim()) {
+        await sendMessage(firstTask.trim(), s.id, agentId, sessionModel || undefined);
+      }
+      setShowNewSession(false);
     },
-    [createSession, projectPath],
+    [createSession, projectDir, projectPath, sendMessage, sessionModel],
   );
 
   const handleDeleteSession = useCallback(
@@ -62,7 +104,7 @@ export function AgentWorkspace({ projectPath }: { projectPath?: string }) {
     async (message: string) => {
       if (!activeSessionId) {
         // Create a new session if none active
-        const s = await createSession({ agentId: activeAgentId, cwd: projectPath });
+        const s = await createSession({ agentId: activeAgentId, cwd: projectDir || projectPath });
         setActiveSessionId(s.id);
         // NOTE: sendMessage signature is (content, sessionId, agentId, model).
         await sendMessage(message, s.id, activeAgentId, sessionModel || undefined);
@@ -70,7 +112,7 @@ export function AgentWorkspace({ projectPath }: { projectPath?: string }) {
         await sendMessage(message, activeSessionId, activeAgentId, sessionModel || undefined);
       }
     },
-    [activeSessionId, activeAgentId, createSession, sendMessage, projectPath, sessionModel],
+    [activeSessionId, activeAgentId, createSession, sendMessage, projectDir, projectPath, sessionModel],
   );
 
   const handleRenameSession = useCallback(
@@ -80,9 +122,22 @@ export function AgentWorkspace({ projectPath }: { projectPath?: string }) {
     [refresh],
   );
 
+  const handleWsChange = useCallback((dir: string | undefined) => {
+    setProjectDir(dir);
+  }, []);
+
+  const handleWsCreated = useCallback(
+    async (config: WizardConfig) => {
+      const dir = onCreateWorkspace ? await onCreateWorkspace(config) : config.projectPath;
+      if (dir) setProjectDir(dir);
+      return dir;
+    },
+    [onCreateWorkspace],
+  );
+
   // Build agent lookup map
   const agentMap = new Map(
-    agents.map((a) => [a.id, { name: a.name, color: a.color, icon: a.icon }]),
+    agentList.map((a) => [a.id, { name: a.name, color: a.color, icon: a.icon }]),
   );
 
   return (
@@ -90,7 +145,7 @@ export function AgentWorkspace({ projectPath }: { projectPath?: string }) {
       {/* ── Left Sidebar ── */}
       <div className="aw-sidebar-wrap">
         <AgentSidebar
-          agents={agents}
+          agents={agentList}
           sessions={sessions.map((s) => ({
             id: s.id,
             title: s.title,
@@ -102,7 +157,7 @@ export function AgentWorkspace({ projectPath }: { projectPath?: string }) {
           activeAgentId={activeAgentId}
           onSelectSession={handleSelectSession}
           onSelectAgent={handleSelectAgent}
-          onNewSession={handleNewSession}
+          onNewSession={() => setShowNewSession(true)}
           onDeleteSession={handleDeleteSession}
           onRenameSession={handleRenameSession}
         />
@@ -146,6 +201,26 @@ export function AgentWorkspace({ projectPath }: { projectPath?: string }) {
             )}
           </div>
           <div className="aw-header-right">
+            {/* Workspace drop-down — the directory new sessions run in */}
+            <select
+              className="aw-ws-select"
+              value={projectDir || ''}
+              onChange={(e) => handleWsChange(e.target.value || undefined)}
+              title="Workspace directory for new sessions"
+              aria-label="Workspace directory"
+            >
+              <option value="">No folder</option>
+              {workspaces.map((w) => (
+                <option key={w.id} value={w.projectPath || ''}>
+                  {w.name || w.projectPath || w.id}
+                </option>
+              ))}
+            </select>
+            {projectDir && (
+              <span className="aw-ws-path" title={projectDir}>
+                {projectDir.split('/').filter(Boolean).slice(-2).join('/')}
+              </span>
+            )}
             <button
               className={`aw-panel-toggle ${showRightPanel ? 'active' : ''}`}
               onClick={() => setShowRightPanel(!showRightPanel)}
@@ -172,18 +247,17 @@ export function AgentWorkspace({ projectPath }: { projectPath?: string }) {
             ) : (
               <div className="aw-empty">
                 <div className="aw-empty-icon" aria-hidden="true">
-                  $
+                  <AgentIcon agentId="build" size={32} />
                 </div>
                 <div className="aw-empty-title">Agent Workspace</div>
                 <div className="aw-empty-hint">Select an agent and start a conversation</div>
-                <button className="aw-start-btn" onClick={() => handleNewSession(activeAgentId)}>
-                  Start New Session
+                <button className="aw-start-btn" onClick={() => setShowNewSession(true)}>
+                  + New session
                 </button>
               </div>
             )}
           </div>
-
-          {/* Right Panel */}
+          {/* Right Panel (only when a session is active) */}
           {showRightPanel && session && (
             <div className="aw-right-panel">
               <ChangedFilesPanel events={session.messages} />
@@ -199,11 +273,23 @@ export function AgentWorkspace({ projectPath }: { projectPath?: string }) {
           isStreaming={isStreaming}
           model={sessionModel}
           onModelChange={setSessionModel}
-          agents={agents.map((a) => ({ id: a.id, name: a.name, icon: a.icon }))}
+          agents={agentList.map((a) => ({ id: a.id, name: a.name, icon: a.icon }))}
           activeAgentId={activeAgentId}
           onAgentChange={handleSelectAgent}
         />
       </div>
+
+      {/* ── New Session modal (with built-in workspace creation) ── */}
+      {showNewSession && (
+        <NewSessionModal
+          workspaces={workspaces}
+          projectDir={projectDir}
+          agents={agentList.map((a) => ({ id: a.id, name: a.name, icon: a.icon }))}
+          onCreate={doCreateSession}
+          onCreateWorkspace={handleWsCreated}
+          onClose={() => setShowNewSession(false)}
+        />
+      )}
     </div>
   );
 }

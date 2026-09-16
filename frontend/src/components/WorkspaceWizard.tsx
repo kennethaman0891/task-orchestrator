@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { tauri, isTauri } from '../terminal/channels';
+import { apiBase } from '../api/base';
 import { templateCols } from '../workspace';
 import { baseName } from '../lib/format';
 
@@ -147,8 +148,29 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
         setLaunchCwdReady(true);
       });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const submit = () =>
-    onCreate({ projectPath: expandTilde(projectPath.trim()), command: command.trim(), template });
+  const [creating, setCreating] = useState(false);
+
+  const submit = async () => {
+    const expanded = expandTilde(projectPath.trim());
+    if (expanded && expanded.startsWith('/')) {
+      // Auto-create the directory (recursive) if it doesn't exist yet.
+      // This is the user's explicit ask: "auto-create the directory."
+      try {
+        setCreating(true);
+        await fetch(apiBase() + '/api/dir/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: expanded }),
+        });
+      } catch {
+        // Best-effort: if the backend is unreachable, the terminal will fall
+        // back to home.  We don't block the wizard for this.
+      } finally {
+        setCreating(false);
+      }
+    }
+    onCreate({ projectPath: expanded, command: command.trim(), template });
+  };
 
   // Keyboard: Esc closes, Enter submits (unless a button has focus —
   // focused buttons already fire their own click on Enter).
@@ -348,8 +370,8 @@ export function WorkspaceWizard({ onCreate, onClose }: Props) {
           <span className="wz2-summary" title={summary}>
             {summary}
           </span>
-          <button className="wz2-create" onClick={submit}>
-            Create Workspace
+          <button className="wz2-create" onClick={submit} disabled={creating}>
+            {creating ? 'Creating…' : 'Create Workspace'}
           </button>
         </footer>
       </div>

@@ -8,6 +8,8 @@ export interface SessionMeta {
   title: string;
   status: 'running' | 'exited' | 'killed' | 'restarting';
   agent: string;
+  /** Foreground CLI detected by the process scan (vim, htop, opencode, ...). */
+  cli?: string;
   created_at: number;
   last_activity: number;
   cols: number;

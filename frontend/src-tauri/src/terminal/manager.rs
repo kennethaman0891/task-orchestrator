@@ -53,6 +53,41 @@ fn detect_agent(command: &str) -> String {
     String::new()
 }
 
+/// Broader CLI detection — returns a recognizable cli id for ANY terminal
+/// tool the user launches (matches the frontend CliLogo map keys).
+fn detect_cli(command: &str) -> String {
+    let a = detect_agent(command);
+    if !a.is_empty() {
+        return a;
+    }
+    let base = command
+        .split_whitespace()
+        .next()
+        .map(|w| w.rsplit('/').next().unwrap_or(w))
+        .unwrap_or("")
+        .trim_start_matches('-')
+        .to_lowercase();
+    let table: &[(&str, &str)] = &[
+        ("vim", "vim"), ("nvim", "nvim"), ("neovim", "nvim"),
+        ("htop", "htop"), ("top", "top"), ("btop", "btop"),
+        ("tmux", "tmux"),
+        ("python", "python"), ("python3", "python"),
+        ("node", "node"), ("nodejs", "node"),
+        ("npm", "npm"), ("npx", "npm"), ("yarn", "npm"), ("pnpm", "npm"),
+        ("git", "git"),
+        ("docker", "docker"),
+        ("zsh", "zsh"), ("bash", "bash"), ("sh", "bash"), ("fish", "bash"),
+        ("cargo", "cargo"),
+        ("ssh", "ssh"), ("curl", "curl"), ("wget", "curl"),
+    ];
+    for (key, id) in table {
+        if *key == base {
+            return id.to_string();
+        }
+    }
+    String::new()
+}
+
 impl TerminalManager {
     pub fn new(app: AppHandle) -> Self {
         Self {
@@ -117,6 +152,7 @@ impl TerminalManager {
             title: "tto · shell".to_string(),
             status: "running".to_string(),
             agent: String::new(),
+            cli: String::new(),
             created_at: now(),
             last_activity: now(),
             cols,
@@ -204,6 +240,10 @@ impl TerminalManager {
         if !agent.is_empty() {
             session.meta.lock().agent = agent;
         }
+        let cli = detect_cli(command);
+        if !cli.is_empty() {
+            session.meta.lock().cli = cli;
+        }
         let r = session.send_command(command);
         eprintln!("[MANAGER] send_command id={} -> {:?}", id, r.as_ref().err());
         r
@@ -222,6 +262,10 @@ impl TerminalManager {
                 let agent = detect_agent(command);
                 if !agent.is_empty() {
                     session.meta.lock().agent = agent;
+                }
+                let cli = detect_cli(command);
+                if !cli.is_empty() {
+                    session.meta.lock().cli = cli;
                 }
                 return session.send_command(command);
             }

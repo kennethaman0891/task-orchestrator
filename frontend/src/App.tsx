@@ -34,6 +34,7 @@ import { DevicesView } from './components/DevicesView';
 
 import { tauri, listenEvent, isTauri, type EgoLiteStatus } from './terminal/channels';
 import { Scheduler } from './terminal/TerminalScheduler';
+import { registerSession } from './lib/screenshot';
 import { TerminalManager } from './terminal/TerminalManager';
 import { IDEView } from './components/IDEView';
 import { EmbeddedBrowser } from './components/EmbeddedBrowser';
@@ -359,6 +360,8 @@ const gridRef = useRef<HTMLDivElement>(null);
               prevSnapshot = snap;
               setNativeSessions(sessions);
             }
+            // Keep the tty↔session map fresh for screenshot-proof capture.
+            for (const s of sessions) registerSession(s);
             // Only set loaded once — never re-trigger the startup effect.
             setSessionsLoaded((loaded) => {
               if (!loaded) return true;
@@ -1098,6 +1101,22 @@ const gridRef = useRef<HTMLDivElement>(null);
       `Workspace "${ws.name}" ready (${ws.template} terminals)` +
         (config.command ? ` · launching ${config.command}` : ''),
     );
+  };
+
+  /** Entry-only workspace creation used by the Agent Workspace "New Session"
+   *  modal: registers the workspace (name/path/command) so sessions can run
+   *  in it, but spawns NO terminals. Returns the directory so the caller can
+   *  point the new agent session at it. */
+  const handleAgentWsCreate = async (config: WizardConfig): Promise<string | undefined> => {
+    const name = config.projectPath ? baseName(config.projectPath) || 'Workspace' : undefined;
+    const ws = newWorkspace(name, (config.template || 4) as TemplateKey);
+    ws.projectPath = config.projectPath || undefined;
+    ws.command = config.command || undefined;
+    setWorkspaces((w) => [...w, ws]);
+    setActiveId(ws.id);
+    showToast(`Workspace "${ws.name}" registered for agent sessions`);
+    void pushWorkspaces([ws]).catch(() => {});
+    return ws.projectPath;
   };
 
   const closeWorkspace = (id: string) => {
@@ -2427,7 +2446,7 @@ const gridRef = useRef<HTMLDivElement>(null);
       <header>
         <h1>
           <span className="logo">tto</span> Terminal Task Orchestrator
-          <span className="app-version">v2.3.0</span>
+          <span className="app-version">v2.3.1</span>
         </h1>
         <div className="header-right">
           <span id="conn-status" style={{ color: connected ? 'var(--green)' : 'var(--red)' }}>
@@ -3106,7 +3125,15 @@ const gridRef = useRef<HTMLDivElement>(null);
             </div>
           ) : view === 'agent' ? (
             /* ── AGENT WORKSPACE ── */
-            <AgentWorkspace projectPath={activeWs?.projectPath} />
+            <AgentWorkspace
+              projectPath={activeWs?.projectPath}
+              workspaces={workspaces.map((w) => ({
+                id: w.id,
+                name: w.name,
+                projectPath: w.projectPath,
+              }))}
+              onCreateWorkspace={handleAgentWsCreate}
+            />
           ) : view === 'devices' ? (
             /* ── DEVICES (remote access / gateway) ── */
             <DevicesView onToast={showToast} />
@@ -3390,7 +3417,7 @@ const gridRef = useRef<HTMLDivElement>(null);
             <h2 className="welcome-popup-title">Welcome to tto</h2>
             <p className="welcome-popup-sub">
               Terminal Task Orchestrator
-              <span className="welcome-popup-version">v2.3.0</span>
+              <span className="welcome-popup-version">v2.3.1</span>
             </p>
             <p className="welcome-popup-note">Get started with the control panel on the right</p>
           </div>

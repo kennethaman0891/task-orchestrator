@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback } from 'react';
+import { AgentIcon } from './AgentIcon';
 
 interface Props {
   onSend: (message: string) => void;
@@ -114,7 +115,7 @@ export function AgentComposer({
               aria-label={`Switch to ${agent.name}`}
               aria-pressed={activeAgentId === agent.id}
             >
-              {agent.icon} {agent.name}
+              <AgentIcon agentId={agent.id} size={12} /> {agent.name}
             </button>
           ))}
         </div>

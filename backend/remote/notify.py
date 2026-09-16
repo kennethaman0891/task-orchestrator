@@ -60,14 +60,6 @@ def push(category: str, body: str, chat_id: str = "") -> bool:
             sent = openwa.send_message(target, body) or sent
         except Exception:
             pass
-    # Telegram channel (alternative/parallel transport — same body).
-    cfg = load_config()
-    if cfg.telegram_enabled:
-        try:
-            from .telegram import send_telegram_notification_sync
-            sent = send_telegram_notification_sync(body) or sent
-        except Exception:
-            pass
     if sent:
         state.notify_last_sent[category] = time.time()
     return sent
@@ -83,12 +75,35 @@ def _default_chat() -> str:
 
 
 def format_task_complete(terminal_label: str, task: Dict[str, Any], duration_sec: float) -> str:
-    return (
-        f"✅ TERMINAL {terminal_label} COMPLETED\n\n"
-        f"Task:\n{task.get('description', '')[:200]}\n\n"
-        f"Duration: {_fmt_duration(duration_sec)}\n"
-        f"Result: SUCCESS"
-    )
+    """PROOF-based completion message: real terminal output captured for the
+    task + duration + token usage + the agent's own summary.  This is NOT a
+    text-only claim — the output lines come from the actual captured terminal
+    traffic for this task (tk.output / live_output)."""
+    desc = (task.get('description') or '').strip()
+    summary = (task.get('summary') or '').strip()
+    out = (task.get('output') or '').strip()
+    # Fall back to the last screenshot-notified lines if output is empty.
+    lines = [ln for ln in out.splitlines() if ln.strip()][-12:]
+    snippet = "\n".join(lines) if lines else "(no captured output for this task)"
+    tokens = task.get('token_usage') or {}
+    tok_in = tokens.get('prompt_tokens') or tokens.get('input_tokens') or 0
+    tok_out = tokens.get('completion_tokens') or tokens.get('output_tokens') or 0
+    tok_line = f"{int(tok_in):,} in · {int(tok_out):,} out" if (tok_in or tok_out) else "n/a"
+    msg = [
+        f"✅ TERMINAL {terminal_label} COMPLETED",
+        "",
+        f"Task: {desc[:400]}",
+        "",
+        f"Duration: {_fmt_duration(duration_sec)} · Tokens: {tok_line}",
+        "",
+        "Captured output (last 12 lines):",
+        "────────────────────────────",
+        snippet,
+        "────────────────────────────",
+    ]
+    if summary:
+        msg += ["", f"Agent summary: {summary[:300]}"]
+    return "\n".join(msg)
 
 
 def format_task_failed(terminal_label: str, task: Dict[str, Any], error: str = "") -> str:

@@ -24,6 +24,7 @@ pub struct SessionMeta {
     pub title: String,
     pub status: String, // running | exited | killed | restarting
     pub agent: String,  // detected agent CLI (claude, codex, opencode, ...)
+    pub cli: String,    // detected foreground CLI (vim, htop, python, node, git, ...)
     pub created_at: f64,
     pub last_activity: f64,
     pub cols: u16,

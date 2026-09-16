@@ -39,8 +39,16 @@ COMMANDS = {
     "health":     (["ping"], "read", (0, 0)),
     "orchestrator": (["orch", "split"], "write", (1, -1)),
     "model":       (["setmodel", "set-model"], "write", (0, -1)),
+    "sleep":       (["sleeptoggle"], "write", (0, 1)),
     "confirm":    ([], "dangerous", (1, 1)),
     "cancel":     ([], "read", (0, 0)),
+    # ── Agent Workspace commands (Discord ↔ opencode sessions) ──────────
+    "agent-new":    (["new", "ns"], "write", (1, 2)),      # /new <workspace> [agent]
+    "agent-go":     (["go", "task-send"], "write", (2, -1)), # /go <session_id> <task text>
+    "agent-sessions": (["sessions", "ss"], "read", (0, 0)),  # /sessions
+    "agent-session":  (["session", "si"], "read", (1, 1)),   # /session <id>
+    "agent-enter":   (["enter", "enter-ws"], "write", (0, 1)),  # /enter <workspace#>
+    "agent-abort":    (["abort"], "write", (1, 1)),           # /abort <session_id>
 }
 
 # Per-command usage examples — used for the targeted usage-error reply.
@@ -69,8 +77,16 @@ USAGE_HINTS = {
     "health":    "/health",
     "orchestrator": "/orchestrator [model:<key>] <task description>",
     "model":      "/model [terminal_number] [model_key]",
+    "sleep":      "/sleep prevent | /sleep allow | /sleep",
     "confirm":   "CONFIRM <token>",
     "cancel":    "CANCEL",
+    # Agent Workspace commands
+    "agent-new":    "/new <workspace> [agent]  e.g. /new tto-journey build",
+    "agent-go":     "/go <session_id> <task>  e.g. /go abc123 add a README",
+    "agent-sessions": "/sessions",
+    "agent-session":  "/session <session_id>",
+    "agent-enter":    "/enter <workspace#> | /enter 0 to leave",
+    "agent-abort":    "/abort <session_id>",
 }
 
 

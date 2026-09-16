@@ -1,6 +1,6 @@
 [package]
 name = "tto"
-version = "2.3.0"
+version = "2.3.1"
 description = "tto — Terminal Task Orchestrator (native desktop workspace)"
 authors = ["Kenneth Aman"]
 edition = "2021"

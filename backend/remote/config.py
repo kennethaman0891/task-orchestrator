@@ -18,7 +18,6 @@ _SECRET_KEYS = {
     "OPENWA_API_KEY",
     "OPENWA_WEBHOOK_SECRET",
     "OPENWA_SESSION_TOKEN",
-    "TELEGRAM_BOT_TOKEN",
 }
 
 # Sensitive path fragments that /files must always block (in addition to the
@@ -40,7 +39,12 @@ BLOCKED_PATH_FRAGMENTS = (
 
 
 def load_dotenv(path: str | Path | None = None) -> None:
-    """Minimal .env loader — sets only variables that are not already set.
+    """Minimal .env loader — the sidecar's config file is AUTHORITATIVE.
+
+    Values declared in .env override anything inherited in the environment.
+    This is deliberate: a stray exported variable left in a shell
+    silently broke remote delivery before; for a desktop-app sidecar
+    the .env file is the single source of truth.
 
     Searches, in order: an explicit path, the project root, and the project's
     backend directory.  Comments (#), blank lines and KEY=value / export KEY=value
@@ -68,7 +72,7 @@ def load_dotenv(path: str | Path | None = None) -> None:
                 val = val.strip()
                 if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
                     val = val[1:-1]
-                if key and key not in os.environ:
+                if key:
                     os.environ[key] = val
         except OSError:
             pass
@@ -128,12 +132,6 @@ class RemoteConfig:
     notify_system_error: bool = True
     notify_min_interval_seconds: int = 30  # cooldown per category
 
-    # Telegram bot (alternative/parallel transport — no second SIM needed).
-    telegram_enabled: bool = False
-    telegram_bot_token: str = ""
-    telegram_allowed_user_ids: List[str] = field(default_factory=list)
-    telegram_poll_interval: float = 1.0
-
     # Audit.
     audit_log_path: str = ""
 
@@ -164,11 +162,6 @@ class RemoteConfig:
                 "terminal_crash": self.notify_terminal_crash,
                 "system_error": self.notify_system_error,
             },
-            "telegram": {
-                "enabled": self.telegram_enabled,
-                "has_token": bool(self.telegram_bot_token),
-                "allowed_user_ids": [redact_secrets(u, self.secret_values) for u in self.telegram_allowed_user_ids],
-            },
         }
 
 
@@ -194,10 +187,7 @@ def load_config() -> RemoteConfig:
         notify_system_error=_env_bool("TTO_REMOTE_NOTIFY_SYSTEM_ERROR", True),
         notify_min_interval_seconds=_env_int("TTO_REMOTE_NOTIFY_MIN_INTERVAL", 30),
         audit_log_path=os.environ.get("TTO_REMOTE_AUDIT_LOG", ""),
-        telegram_enabled=_env_bool("TTO_TELEGRAM_ENABLED", False),
-        telegram_bot_token=os.environ.get("TELEGRAM_BOT_TOKEN", ""),
-        telegram_allowed_user_ids=_env_list("TELEGRAM_ALLOWED_USER_IDS"),
-        telegram_poll_interval=max(0.5, min(float(os.environ.get("TELEGRAM_POLL_INTERVAL", "1")), 10.0)),
+
     )
 
 

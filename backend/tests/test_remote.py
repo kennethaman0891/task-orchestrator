@@ -110,6 +110,9 @@ class FakeBridge:
     def get_workspaces(self):
         return [{"name": "Alpha", "panes": [{"id": "p1"}]}]
 
+    def agent_workspaces(self):
+        return [{"id": "ws-1", "name": "Alpha", "projectPath": "/Users/me/proj"}]
+
     def get_overall(self):
         return {"terminals": {t["tty"]: t for t in self.terminals.values()}, "token_usage": self.get_token_usage()}
 
@@ -572,80 +575,6 @@ class TestWebhookEventExtraction(unittest.TestCase):
         self.assertEqual(parser.parse_message("/status").name, "status")
         self.assertEqual(parser.parse_message("/terminal 7").name, "terminal")
         self.assertEqual(parser.parse_message("what is terminal status").name, "status")
-
-
-class TestTelegram(unittest.TestCase):
-    """Telegram transport — same pipeline as WhatsApp, only the transport differs.
-    No real Bot API calls are made: dispatch is exercised with fake updates."""
-
-    def setUp(self):
-        os.environ["TTO_TELEGRAM_ENABLED"] = "true"
-        os.environ["TELEGRAM_BOT_TOKEN"] = "fake:token"
-        os.environ["TELEGRAM_ALLOWED_USER_IDS"] = "111"
-        os.environ["OPENWA_ALLOWED_PHONE_NUMBERS"] = "+15551234567"
-        os.environ["OPENWA_ALLOWED_CHAT_IDS"] = "chat-1"
-        os.environ["OPENWA_WEBHOOK_SECRET"] = "s"
-        reset_state()
-        service.register(FakeBridge())
-
-    def tearDown(self):
-        for k in ("TTO_TELEGRAM_ENABLED", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_USER_IDS",
-                  "OPENWA_ALLOWED_PHONE_NUMBERS", "OPENWA_ALLOWED_CHAT_IDS", "OPENWA_WEBHOOK_SECRET"):
-            os.environ.pop(k, None)
-        service.register(None)
-
-    @staticmethod
-    def _upd(user_id, text, chat_id=None):
-        return {"update_id": 1, "message": {"message_id": 1,
-                "from": {"id": user_id, "is_bot": False},
-                "chat": {"id": chat_id if chat_id is not None else user_id},
-                "text": text}}
-
-    def test_update_parts(self):
-        from remote.telegram import _update_parts
-        upd = self._upd(111, "/status", 999)
-        self.assertEqual(_update_parts(upd), (999, 111, "/status"))
-        upd["message"]["from"]["is_bot"] = True
-        self.assertIsNone(_update_parts(upd))
-        upd["message"]["from"]["is_bot"] = False
-        upd["message"].pop("text")
-        self.assertIsNone(_update_parts(upd))  # media / non-text
-
-    def test_unauthorized_silently_ignored(self):
-        from remote.telegram import handle_telegram_update
-        self.assertIsNone(run(handle_telegram_update(self._upd(999, "/status"))))
-
-    def test_start_reports_user_id(self):
-        from remote.telegram import handle_telegram_update
-        res = run(handle_telegram_update(self._upd(999, "/start")))
-        self.assertIsNotNone(res)
-        chat_id, reply = res
-        self.assertEqual(chat_id, 999)
-        self.assertIn("999", reply)
-        self.assertIn("NOT authorized", reply)
-
-    def test_authorized_command_dispatches(self):
-        from remote.telegram import handle_telegram_update
-        res = run(handle_telegram_update(self._upd(111, "/help")))
-        self.assertIsNotNone(res)
-        chat_id, reply = res
-        self.assertEqual(chat_id, 111)
-        self.assertIn("/status", reply)
-
-    def test_dangerous_command_confirmation_via_telegram(self):
-        from remote.telegram import handle_telegram_update
-        res = run(handle_telegram_update(self._upd(111, "/kill 1")))
-        self.assertIsNotNone(res)
-        _, reply = res
-        self.assertIn("CONFIRMATION REQUIRED", reply)
-
-    def test_notification_sync_disabled_without_flag(self):
-        from remote.telegram import send_telegram_notification_sync
-        os.environ.pop("TTO_TELEGRAM_ENABLED", None)
-        self.assertFalse(send_telegram_notification_sync("x"))
-        os.environ.pop("TELEGRAM_BOT_TOKEN", None)
-        os.environ["TTO_TELEGRAM_ENABLED"] = "true"
-        self.assertFalse(send_telegram_notification_sync("x"))
 
 
 class TestWebhookIdempotency(unittest.TestCase):

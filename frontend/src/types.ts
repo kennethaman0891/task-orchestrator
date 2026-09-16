@@ -24,6 +24,8 @@ export interface Tokens {
 export interface TerminalEntry {
   tty: string;
   agent: string;
+  /** Foreground CLI detected by the process scan (vim, htop, opencode, ...). */
+  cli?: string;
   cwd: string;
   is_live: boolean;
   tokens: Tokens;

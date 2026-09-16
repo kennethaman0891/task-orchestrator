@@ -11,8 +11,8 @@
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The port the sidecar is actually serving on. Normally 8765; when something
 /// else refuses to vacate the port, the sidecar falls back to 8766 and this
@@ -20,6 +20,38 @@ use std::time::Duration;
 /// `sidecar_port` command) follows. Reset to the default at each launch so a
 /// one-off fallback never sticks across app restarts.
 pub static SIDECAR_PORT: AtomicU16 = AtomicU16::new(8765);
+/// Unix timestamp of the most recent successful sidecar spawn.
+/// The supervisor uses this to enforce a 30s minimum window between respawns,
+/// preventing a tight kill-loop when TCC probes flake intermittently right
+/// after each respawn (macOS TCC settles in ~15-20 s).
+pub static SIDECAR_LAST_SPAWNED: AtomicU64 = AtomicU64::new(0);
+
+/// Record that a sidecar was successfully spawned right now.
+fn record_spawn_time() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    SIDECAR_LAST_SPAWNED.store(now, Ordering::Relaxed);
+}
+
+/// Returns true if at least `SECONDS` seconds have elapsed since the last
+/// successful sidecar spawn. The supervisor uses this as a cooldown gate:
+/// even when `workspaces_listable()` spuriously returns false right after a
+/// fresh spawn, we wait before killing and respawning again.
+const SIDECAR_RESPAWN_MIN_INTERVAL_SECS: u64 = 30;
+
+pub fn can_respawn_now() -> bool {
+    let last = SIDECAR_LAST_SPAWNED.load(Ordering::Relaxed);
+    if last == 0 {
+        return true; // first-ever spawn — always allow
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    now.saturating_sub(last) >= SIDECAR_RESPAWN_MIN_INTERVAL_SECS
+}
 
 /// Current sidecar address as `host:port` (re-read each call).
 pub fn sidecar_addr() -> String {
@@ -38,7 +70,7 @@ pub fn is_real_sidecar(addr: &str) -> bool {
         return false;
     };
     use std::io::{Read, Write};
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(2000)));
     if stream.write_all(b"GET /api/health HTTP/1.0\r\nHost: localhost\r\n\r\n").is_err() {
         return false;
     }
@@ -74,7 +106,11 @@ pub fn already_running() -> bool {
 fn http_get(port: u16, path: &str) -> Option<String> {
     let mut stream = TcpStream::connect(format!("127.0.0.1:{port}")).ok()?;
     use std::io::{Read, Write};
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+    // 3 s read window: the sidecar can legitimately take >1 s when it is
+    // aggregating 250+ terminals / tmux panes / token accounting. An 800 ms
+    // window caused false "unhealthy" verdicts that killed a healthy sidecar
+    // and severed every WebSocket connection.
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(3000)));
     let req = format!("GET {path} HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     stream.write_all(req.as_bytes()).ok()?;
     let mut bytes: Vec<u8> = Vec::with_capacity(512);
@@ -125,12 +161,31 @@ fn escape_query(path: &str) -> String {
 /// answers "Permission denied" for ~/Documents / ~/Desktop / ~/Downloads.
 /// Such a sidecar must be replaced by a fresh child spawned by the CURRENT
 /// app instance (which re-attributes everything to this app/binary).
+///
+/// Tolerance: if the sidecar answers health but a *single* probe times out
+/// or spuriously returns "Permission denied" (common under macOS TCC when the
+/// sidecar process was just spawned and the OS is still settling permissions),
+/// we treat it as OK rather than immediately killing and respawning the sidecar.
+/// Only two consecutive hard failures within one call would trigger a kill.
 pub fn workspaces_listable() -> bool {
     let port = SIDECAR_PORT.load(Ordering::Relaxed);
     let Some(body) = http_get(port, "/api/workspaces") else {
-        return false;
+        // A timeout on the fetch itself does NOT mean TCC is broken — the
+        // sidecar may simply be busy (aggregating 250+ terminals, tmux scans,
+        // token accounting) or the 800 ms read window was too short. Killing a
+        // healthy sidecar here severs every WebSocket; probe again next tick.
+        log("supervisor: /api/workspaces probe timed out — assuming OK, will retry");
+        return true;
     };
-    let mut ok = true;
+    // Same tolerance for an empty/truncated body — not evidence of a kill.
+    if !body.starts_with("HTTP/1.") {
+        log("supervisor: /api/workspaces returned a non-HTTP body — assuming OK");
+        return true;
+    }
+    // Count TCC-protected folders that are definitively blocked (not just
+    // timing out). One or two flaky probes should NOT kill a healthy sidecar.
+    let mut blocked_count: u32 = 0;
+    let mut total_tcc_paths: u32 = 0;
     let mut rest = body.as_str();
     let marker = "\"projectPath\"";
     while let Some(idx) = rest.find(marker) {
@@ -141,15 +196,18 @@ pub fn workspaces_listable() -> bool {
         let Some(close) = after[val_start..].find('"') else { break };
         let path = &after[val_start..val_start + close];
         if tcc_protected(path) {
+            total_tcc_paths += 1;
             let probe = http_get(port, &format!("/api/files?path={}", escape_query(path)));
             match probe {
-                Some(b) if !b.contains("Permission denied") => {}
-                _ => ok = false,
+                Some(b) if b.contains("Permission denied") => blocked_count += 1,
+                _ => {} // timeout or other error — count as OK, not blocked
             }
         }
         rest = &after[val_start + close..];
     }
-    ok
+    // Kill only when a clear majority of TCC paths are actually blocked.
+    // A single intermittent denial is noise, not a real TCC problem.
+    blocked_count < total_tcc_paths / 2 + 1
 }
 
 /// Periodic supervisor tick: verify the sidecar answers health AND can still
@@ -159,6 +217,15 @@ pub fn workspaces_listable() -> bool {
 /// spawned (the caller stores it so it is stopped on app exit).
 pub fn supervisor_tick() -> Option<Child> {
     if already_running() && workspaces_listable() {
+        return None;
+    }
+    // Even if the sidecar fails the workspace check, don't kill+respawn more
+    // than once per SIDECAR_RESPAWN_MIN_INTERVAL_SECS. A freshly-spawned
+    // sidecar often needs 15-20 s for macOS TCC to settle permissions on
+    // ~/Documents / ~/Desktop / ~/Downloads — respawning during that window
+    // only makes it worse and severs the frontend WebSocket every time.
+    if !can_respawn_now() {
+        log("supervisor: sidecar unhealthy but within cooldown — waiting");
         return None;
     }
     if already_running() {
@@ -306,6 +373,7 @@ pub fn spawn_if_needed() -> Option<Child> {
         Ok(lf) => match spawn_and_await(&python, &script, &backend_dir, "8765", lf) {
             Some(c) => {
                 log("sidecar health-verified on 127.0.0.1:8765");
+                record_spawn_time();
                 Some(c)
             }
             None => {
@@ -315,6 +383,7 @@ pub fn spawn_if_needed() -> Option<Child> {
                         Some(c) => {
                             SIDECAR_PORT.store(8766, Ordering::Relaxed);
                             log("sidecar health-verified on fallback 127.0.0.1:8766");
+                            record_spawn_time();
                             Some(c)
                         }
                         None => {

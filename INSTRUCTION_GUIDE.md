@@ -1,5 +1,5 @@
 # tto — Terminal Task Orchestrator
-## Complete Instruction Guide (v2.1.0: Tauri 2 Native Desktop)
+## Complete Instruction Guide (v2.4.0: Tauri 2 Native Desktop)
 
 ---
 
@@ -395,11 +395,16 @@ Quick access to files and actions:
 | `⌘⇧,` | Settings |
 | `⌘⇧A` | UI Inspector |
 | `⌘+1–9` | Switch to workspace 1–9 |
+| `⌃+⇧+F` | Toggle Grid Focus Mode |
+| `Esc` (in grid focus) | Exit Grid Focus Mode |
 
 ## 5.9 File Drag & Drop
 
 Drag files from your OS file manager directly onto a terminal pane. The file
 path is automatically escaped and injected into the PTY.
+
+
+---
 
 ---
 
@@ -423,6 +428,43 @@ TTO is completely unaffected.
 - **Config:** `.env` (see `.env.example` + `docs/remote-control.md`).
 - **UI:** 🛰️ button in the header → Remote Control panel (status, QR, test).
 - **Tests:** `cd backend && ~/tto-web/venv/bin/python -m unittest tests.test_remote -v`
+
+
+## 5.11 Grid Focus Mode
+
+A distraction-free view that hides the sidebar and lets the terminal grid fill the workspace.
+
+- **Toggle:** Click the magnifying glass icon (🔍⤢) in the workspace bar, or press `Ctrl+Shift+F` / `⌃+⇧+F`
+- **Exit:** Press `Esc` or click the toggle again
+- **Behavior:** When active, the sidebar is hidden and the grid uses native overflow with scrollbars instead of scaling down
+- **Per-workspace:** Grid Focus Mode state is stored per workspace in localStorage
+
+## 5.12 CLI Logo Brand Icons
+
+Each grid pane header now shows the brand logo of the running CLI tool instead of the old macOS traffic-light dots.
+
+**Supported brands** (with bundled SVG/PNG assets):
+- **opencode**, **codex**, **claude** (Claude), **gemini** (Google Gemini)
+- **vim**, **nvim/neovim**, **htop**, **tmux**
+- **python**, **node**, **npm**, **git**, **docker**
+- **zsh**, **bash**
+
+**Fallback badge:** For tools without a bundled logo (e.g., cargo, go, rust, kubectl), a colored letter badge is shown.
+
+Detection logic prioritizes: real foreground CLI (vim, htop, git, tmux) > agent brand (opencode, claude, codex, gemini) > idle shell/runtime.
+
+Assets live in `frontend/src/assets/cli-logos/`. The component is at `frontend/src/lib/cliLogos.tsx`.
+
+## 5.13 Live Sound Wave Equalizer
+
+When using voice input (speech-to-text), a real-time audio equalizer visualization appears beside the mic button.
+
+- **How it works:** Uses the Web Audio API AnalyserNode to read microphone frequencies
+- **Visual:** Mirrored, frequency-driven bars with exponential smoothing for buttery motion
+- **Rendering:** Direct DOM writes in a requestAnimationFrame loop (zero React re-renders)
+- **Fallback:** If Web Audio is unavailable, a CSS-only bouncing animation is used
+- **Styling:** Glassy pill with pink/red gradient bars matching the listening state
+
 
 ---
 
@@ -545,8 +587,10 @@ cd ~/tto-web && source venv/bin/activate && python3 agent/agent.py
 | tto-agent | "agent.py" in command | Built-in agent |
 | unknown | shell only | Shows as shell |
 
-Detection lives in both Rust (`manager.rs`) and Python (`detect_agent` in
+Detection lives in both Rust (`manager.rs`) and Python (`detect_agent` + `detect_cli` in
 `backend/main.py`).
+
+In addition to AI agents, the backend and Rust engine detect **any foreground CLI** running in a terminal (vim, nvim, htop, tmux, python, node, git, docker, cargo, go, etc.) and display its brand logo in the pane header via the `cli` field.
 
 ---
 
@@ -561,6 +605,8 @@ Detection lives in both Rust (`manager.rs`) and Python (`detect_agent` in
 │   ├── index.html / package.json / tsconfig.json / vite.config.ts
 │   ├── src/                 # React app (App.tsx, workspace.ts, api/, components/,
 │   │                        #   terminal/ — xterm renderers + IPC layer, hooks/)
+│   ├── src/assets/cli-logos/  # Brand logos for CLI panes (SVGs + Claude PNG)
+│   ├── src/lib/cliLogos.tsx    # CliLogo component + logo registry
 │   ├── src-tauri/           # Rust engine (src/terminal/*, src/ipc/, sidecar.rs)
 │   └── dist/                # production build
 ├── agent/
@@ -640,7 +686,8 @@ npm run tauri build  # rebuild the desktop app with the new UI
 | 2.0.0 | 2026-08-13 | Tauri 2 Desktop (React 19 + Vite 6 + xterm.js + CodeMirror 6). Native terminals replace the Python/tmux engine; Python sidecar stays for tasks/tokens/files/LLM. Unified terminal map links workspace panes ↔ cards/kanban/table |
 | 2.1.0 | 2026-08-16 | Kanban becomes the **Orchestrator**: ChatGPT-style chat that splits one goal into per-terminal sub-tasks with live progress, per-workspace isolation (`workspace_id`-filtered runs), task **auto-completion** via opencode's `step-finish/stop` DB marker, Task Center model pinning with CLI restart, CLI recovery on broken models, workspace-scoped clear, `tto` one-word launcher, mobile-responsive chat UI |
 | 2.2.0 | 2026-08-16 | **Remote Control (WhatsApp via OpenWA)**: optional `backend/remote/` subsystem (parser, auth/allowlist, rate limit, safety classification, expiring confirmations, formatter, service bridge, OpenWA client, webhook, notifications), `/api/remote/*` routes, Rust relay `raw_input`/`restart`/`close` by tty, Remote Control panel in the header, `scripts/start-openwa.sh` etc., `.env` support, stdlib test suite, `docs/remote-control.md` |
-| 2.3.0 | 2026-08-29 | **Current** — **IDE View** (VS Code layout: activity bar, file explorer sidebar, tabbed CodeMirror editor, breadcrumbs, welcome page with TTO logo, Send-to-Terminal panel, resizable sidebar, status bar), **Workspace two-panel layout** (SplitView: terminal + control panel), **UI Inspector** (`⌘+Shift+A`), **Command Palette** (`⌘+P`), **File Drag & Drop** onto terminals, **Floating colorful wire connections** in Task Center (8-color palette, animated flowing particles, click-to-connect endpoints), **Attractive sidebar redesign** (gradient background, glowing live dots, hover animations, active state with accent border), improved **CEO Scheduler dispatch** with Tauri PTY support, keyboard shortcuts table, `ide-send-file` Tauri fallback for native sessions |
+| 2.4.0 | 2026-09-13 | **Grid Focus Mode** (hide sidebar, zoom grid; toggle via button or Ctrl+Shift+F, exit with Esc), **CLI Logo Brand Icons** (replace traffic lights with branded SVG/png for opencode/claude/codex/gemini/vim/nvim/htop/tmux/python/node/npm/git/docker/zsh/bash + letter badges for others), **Live Sound Wave Equalizer** (Web Audio API analyser with rAF loop, mirrored frequency-driven bars, CSS fallback), **Async WebSocket connection** (wsBaseAsync resolves live port before connecting), **Foreground CLI detection** (backend + Rust detect any running CLI — vim, htop, git, tmux, node, etc. — not just AI agents), **Gateway URL validation** (reject empty/scheme-only URLs in Rust) |
+| 2.3.0 | 2026-08-29 | **IDE View** (VS Code layout: activity bar, file explorer sidebar, tabbed CodeMirror editor, breadcrumbs, welcome page with TTO logo, Send-to-Terminal panel, resizable sidebar, status bar), **Workspace two-panel layout** (SplitView: terminal + control panel), **UI Inspector** (`⌘+Shift+A`), **Command Palette** (`⌘+P`), **File Drag & Drop** onto terminals, **Floating colorful wire connections** in Task Center (8-color palette, animated flowing particles, click-to-connect endpoints), **Attractive sidebar redesign** (gradient background, glowing live dots, hover animations, active state with accent border), improved **CEO Scheduler dispatch** with Tauri PTY support, keyboard shortcuts table, `ide-send-file` Tauri fallback for native sessions |
 
 ---
 
@@ -650,7 +697,7 @@ MIT — use freely, modify freely, sell if you want.
 
 ---
 
-*End of Guide — v2.3.0 Tauri 2 Native Desktop Architecture*
+\*End of Guide — v2.4.0 Tauri 2 Native Desktop Architecture\*
 *Built for Kenneth Aman's 30+ terminal workflow. Solves: "I don't know which
 terminal has which task, I can't see tmux session names, I need to send tasks
 from a web UI without page reloads."*
