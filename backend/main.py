@@ -6862,6 +6862,7 @@ async def _run_discord_bot(token: str) -> None:
             "agent_sessions": _agent_sessions,
             "agent_session": _agent_session,
             "create_agent_session": _create_agent_session,
+            "create_workspace": _create_workspace,
             "send_agent_task": _send_agent_task,
             "agent_abort": _agent_abort,
             "agent_resolve_workspace": _resolve_agent_workspace,

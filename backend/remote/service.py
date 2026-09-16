@@ -587,7 +587,7 @@ async def _execute_read_write(sender: str, cmd: ParsedCommand) -> CommandResult:
             paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
             last_text = paragraphs[-1] if paragraphs else text
             lines.append(f"\n💬 Reply:\n{last_text[:600]}")
-        lines.append(f"\n🎙️ Say "abort" to stop.")
+            lines.append(f"\n🎙️ Say 'abort' to stop.")
         return CommandResult(ok=True, reply="\n".join(lines))
 
     if name == "agent-abort":

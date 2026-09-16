@@ -163,7 +163,7 @@ def install_listener(bot, bridge: dict) -> None:
             try:
                 create_ws = _b("create_workspace")
                 if create_ws:
-                    result = await create_ws(ws_name)
+                    result = create_ws(ws_name)
                     result_msg = f"✅ Created workspace **{ws_name}**" if result.get("ok") else f"❌ Failed: {result.get('error', 'unknown')}"
                 else:
                     # Fallback: use the opencode API directly
