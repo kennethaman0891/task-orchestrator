@@ -179,18 +179,20 @@ def install_listener(bot, bridge: dict) -> None:
             m_new_session = re.search(r'(?:create|make|new)\s+(?:a\s+)?(?:session)\s+(.+?)(?:\.|$)', text_lower)
         if m_new_session:
             sess_name = m_new_session.group(1).strip().strip('"').strip("'")
+            # Voice gives ONE name → bridge it directly to the opencode session
+            # sidecar (:4097) the TTO web UI reads — NO arity mismatch possible.
             try:
-                create_fn = _b("create_agent_session")
-                if create_fn:
-                    result = await create_fn(sess_name)
-                    if result.get("ok"):
-                        result_msg = f"✅ Session **#{sess_name}** created (id: {result.get('short_id', '?')})"
-                    else:
-                        result_msg = f"❌ Failed: {result.get('error', 'unknown')}"
+                ws_dir = _resolve_default_ws_dir()
+                if not ws_dir:
+                    result_msg = f"❌ No workspace yet — say *\"create workspace called X\"* first."
                 else:
-                    result_msg = f"🎙️ Heard: **{text}**\n💡 Session creation not yet wired in bridge."
+                    result = _create_session_on_sidecar(ws_dir, sess_name)
+                    if result.get("ok"):
+                        result_msg = f"✅ Session **#{sess_name}** created (id: `{result.get('short_id','?')}` · in *{result.get('ws_name','?')}*)"
+                    else:
+                        result_msg = f"❌ Failed: {result.get('error','unknown')}"
             except Exception as e:
-                result_msg = f"❌ Error creating session: {e}"
+                result_msg = f"❌ Session creation error: {e}"
             await message.channel.send(f"🎙️ Heard: **{text}**\n{result_msg}")
             return
 

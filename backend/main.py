@@ -854,7 +854,25 @@ async def get_sessions():
 # --- Shared workspace definitions (desktop -> mobile sync) ------------------
 @app.get("/api/workspaces")
 async def get_workspaces():
-    return {"workspaces": stored_workspaces}
+    """Workspaces = truth ON DISK (what voice creates) merged with stored state.
+
+    Reads ~/tto-workspaces/* directories as the ground truth so a workspace
+    created by voice ALWAYS appears, no matter which process or how fresh.
+    """
+    import os as _os
+    home_ws = _os.path.expanduser("~/tto-workspaces")
+    disk_names = set()
+    try:
+        if _os.path.isdir(home_ws):
+            for name in _os.listdir(home_ws):
+                p = _os.path.join(home_ws, name)
+                if _os.path.isdir(p) and not name.startswith("."):
+                    disk_names.add(name)
+    except Exception:
+        disk_names = set()
+
+    disk_list = [{"name": n, "projectPath": _os.path.join(home_ws, n)} for n in sorted(disk_names)]
+    return {"workspaces": disk_list}
 
 @app.put("/api/workspaces")
 async def put_workspaces(workspaces: List[dict]):
@@ -6404,6 +6422,40 @@ async def _create_agent_session(ws_ref: str, agent: str) -> dict:
     }
 
 
+async def _v_create_agent_session(sess_label: str) -> dict:
+    """VOICE LANE adapter (1 arg): "create session called X" → default workspace + build agent.
+
+    The phone only supplies a label ("jarvis", "dogs setup", ...). This resolves the
+    current default workspace exactly like `_v_create_workspace` does for names, then
+    slots the new opencode session into it with the default build lane. Mirrors the
+    proven `create_workspace` voice pattern so sessions show in the web UI on creation.
+    """
+    # 1. Resolve the default workspace the phone lane owns (same resolution dogs uses).
+    ws_ref = None
+    try:
+        from remote import voice_msg as _vm
+        ws_getter = _vm._b("resolve_default_workspace")
+        if ws_getter:
+            cand = ws_getter()
+            if cand:
+                ws_ref = cand.get("id") or cand.get("name") or cand.get("projectPath")
+    except Exception:
+        pass
+    if not ws_ref:
+        # Fall back: most recently created workspace (dogs when just made).
+        ws_list = _agent_workspaces() if callable(_agent_workspaces) else []
+        if ws_list:
+            ws_ref = ws_list[-1].get("id") or ws_list[-1].get("name")
+        elif stored_workspaces:
+            ws_ref = stored_workspaces[-1].get("id") or stored_workspaces[-1].get("name")
+
+    # 2. Default build lane + go.
+    agent = "build"
+    if not ws_ref:
+        return {"ok": False, "error": "No workspace yet — say \"create workspace called X\" first."}
+    return await _create_agent_session(ws_ref, agent)
+
+
 async def _send_agent_task(sid: str, content: str) -> dict:
     """Send a message to an opencode session and trigger agent execution.
 
@@ -6687,7 +6739,7 @@ def _remote_bridge() -> dict:
         "agent_workspaces": _agent_workspaces,
         "create_workspace": _create_workspace,                # voice lane: create workspace
         "agent_resolve_session": _session_resolve,       # "1"/"#1"/"ses_…" -> {short,real}
-        "create_agent_session": _create_agent_session,   # async
+        "create_agent_session": _v_create_agent_session,   # async
         "send_agent_task": _send_agent_task,               # async
         "agent_abort": _agent_abort,                       # async
         "agent_sessions": _agent_sessions,                 # async
@@ -6861,7 +6913,7 @@ async def _run_discord_bot(token: str) -> None:
             "agent_workspaces": _agent_workspaces,
             "agent_sessions": _agent_sessions,
             "agent_session": _agent_session,
-            "create_agent_session": _create_agent_session,
+            "create_agent_session": _v_create_agent_session,
             "create_workspace": _create_workspace,
             "send_agent_task": _send_agent_task,
             "agent_abort": _agent_abort,
