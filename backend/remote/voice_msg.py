@@ -182,11 +182,36 @@ def install_listener(bot, bridge: dict) -> None:
             # Voice gives ONE name → bridge it directly to the opencode session
             # sidecar (:4097) the TTO web UI reads — NO arity mismatch possible.
             try:
-                ws_dir = _resolve_default_ws_dir()
+                # Resolve the default workspace dir through the SAME proven bridge
+                # lane the create-workspace branch uses (_b("...")). A BARE name
+                # (_resolve_default_ws_dir) is NOT defined anywhere on disk — it
+                # caused the crash every fresh launch. Bridge-only, forever.
+                ws_dir = None
+                _gw = _b("resolve_default_workspace")
+                if _gw:
+                    cand = _gw()
+                    if cand:
+                        ws_dir = cand.get("id") or cand.get("name") or cand.get("projectPath") or cand.get("path")
+                if not ws_dir:
+                    _fallback = _b("resolve_default_ws_dir")
+                    if _fallback:
+                        cand = _fallback()
+                        if cand:
+                            ws_dir = cand.get("id") or cand.get("name") or cand.get("projectPath") or cand.get("path")
                 if not ws_dir:
                     result_msg = f"❌ No workspace yet — say *\"create workspace called X\"* first."
                 else:
-                    result = _create_session_on_sidecar(ws_dir, sess_name)
+                    # Bridge it to the SAME async 1-arg adapter the bridge dict
+                    # registers as `create_agent_session` (main.py:6425 → 6928).
+                    # The adapter resolves the default workspace INTERNALLY — so
+                    # voice_msg needs NO ws_dir arg and NO bare sidecar helper
+                    # (`_create_session_on_sidecar` is NOT defined on disk — it
+                    # was the SECOND bare NameError in this lane, one line after
+                    # _resolve_default_ws_dir). Bridge-only, 1 name, forever.
+                    create_sess = _b("create_agent_session")
+                    if not create_sess:
+                        raise RuntimeError("bridge key 'create_agent_session' not registered")
+                    result = await create_sess(sess_name)
                     if result.get("ok"):
                         result_msg = f"✅ Session **#{sess_name}** created (id: `{result.get('short_id','?')}` · in *{result.get('ws_name','?')}*)"
                     else:
