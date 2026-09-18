@@ -28,7 +28,7 @@ export const tauri = {
   create: (cwd?: string, workspaceId?: string, cols?: number, rows?: number) =>
     invoke<SessionMeta>('terminal_create', {
       cwd: cwd || null,
-      workspaceId: workspaceId || null,
+      workspace_id: workspaceId || null,
       cols: cols || 120,
       rows: rows || 40,
     }),
@@ -42,8 +42,8 @@ export const tauri = {
     exitChannel.onmessage = onExit;
     return invoke('terminal_attach', {
       id,
-      onOutput: outputChannel,
-      onExit: exitChannel,
+      on_output: outputChannel,
+      on_exit: exitChannel,
     });
   },
 

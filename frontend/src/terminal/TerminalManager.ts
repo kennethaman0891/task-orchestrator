@@ -139,8 +139,8 @@ export const TerminalManager = {
     try {
       await cachedInvoke('terminal_attach', {
         id,
-        onOutput: outputChannel,
-        onExit: exitChannel,
+        on_output: outputChannel,
+        on_exit: exitChannel,
       });
       console.log(`[TerminalManager] terminal_attach SUCCESS for ${id}`);
     } catch (err) {
