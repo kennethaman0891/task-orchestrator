@@ -1516,11 +1516,11 @@ async def output_loop():
         await asyncio.sleep(1)
         changed = False
         for tty, t in list(terminals.items()):
-            pane = tmux_pane_targets.get(tty) or find_tmux_pane(tty)
+            pane = tmux_pane_targets.get(tty) or await find_tmux_pane(tty)
             if not pane:
                 continue
             # Capture live_output for all terminals with panes
-            live = _capture_pane(pane)
+            live = await asyncio.to_thread(_capture_pane, pane)
             if live != t.live_output:
                 t.live_output = live
                 changed = True
@@ -1733,11 +1733,13 @@ async def scan_terminals():
     # Get tmux pane info: tty, session_name, window_name, pane_title, pane_target
     tmux_info = {}
     try:
-        tmux_out = subprocess.run(
-            ["tmux", "list-panes", "-a", "-F",
-             "#{pane_tty}|#{session_name}|#{window_name}|#{pane_title}|#{session_name}:#{window_index}.#{pane_index}"],
-            capture_output=True, text=True, timeout=2
-        ).stdout
+        tmux_out = await asyncio.to_thread(
+            lambda: subprocess.run(
+                ["tmux", "list-panes", "-a", "-F",
+                 "#{pane_tty}|#{session_name}|#{window_name}|#{pane_title}|#{session_name}:#{window_index}.#{pane_index}"],
+                capture_output=True, text=True, timeout=2
+            ).stdout
+        )
         for line in tmux_out.splitlines():
             parts = line.strip().split("|")
             if len(parts) >= 6:
@@ -2103,8 +2105,11 @@ async def launch_cli(tty: str, payload: LaunchCommand):
     pane = tmux_pane_targets.get(tty)
     if pane:
         try:
-            subprocess.run(["tmux", "send-keys", "-t", pane, command, "Enter"],
-                           capture_output=True, timeout=2)
+            await asyncio.to_thread(
+                subprocess.run,
+                ["tmux", "send-keys", "-t", pane, command, "Enter"],
+                capture_output=True, timeout=2
+            )
         except Exception as e:
             raise HTTPException(500, f"Failed to launch: {e}")
     else:
@@ -2117,7 +2122,11 @@ async def launch_cli(tty: str, payload: LaunchCommand):
         end tell
         '''
         try:
-            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=8)
+            r = await asyncio.to_thread(
+                subprocess.run,
+                ["osascript", "-e", script],
+                capture_output=True, text=True, timeout=8
+            )
         except Exception as e:
             raise HTTPException(500, f"Failed to launch: {e}")
         if r.returncode != 0:
@@ -2150,10 +2159,11 @@ async def send_file_to_terminal(tty: str, payload: SendFileRequest):
     except OSError as e:
         raise HTTPException(500, f"Failed to read file: {e}")
     # Use tmux send-keys to paste the raw content into the pane (no Enter).
-    pane = tmux_pane_targets.get(tty) or find_tmux_pane(tty)
+    pane = tmux_pane_targets.get(tty) or await find_tmux_pane(tty)
     if pane:
         try:
-            subprocess.run(
+            await asyncio.to_thread(
+                subprocess.run,
                 ["tmux", "send-keys", "-l", content.decode("utf-8", "replace")],
                 capture_output=True, timeout=5,
             )
@@ -2172,7 +2182,11 @@ async def send_file_to_terminal(tty: str, payload: SendFileRequest):
         end tell
         '''
         try:
-            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=8)
+            r = await asyncio.to_thread(
+                subprocess.run,
+                ["osascript", "-e", script],
+                capture_output=True, text=True, timeout=8
+            )
             if r.returncode != 0:
                 raise HTTPException(500, f"Failed to send: {r.stderr.strip()[:300]}")
             return {"success": True}
@@ -2194,7 +2208,7 @@ async def send_command_to_terminal(tty: str, payload: CommandRequest):
     # Guarantee Claude Code always launches a fresh session (strip resume).
     command = normalize_claude_fresh(command)
     try:
-        send_to_terminal_shell(tty, command)
+        await send_to_terminal_shell(tty, command)
         return {"success": True}
     except Exception as e:
         raise HTTPException(500, f"Failed to send command: {e}")
@@ -2208,12 +2222,15 @@ async def close_terminal(tty: str):
     if tty not in terminals:
         raise HTTPException(404, "Terminal not found")
     # 1) Kill the tmux session this tty belongs to (if any).
-    pane = tmux_pane_targets.get(tty) or find_tmux_pane(tty)
+    pane = tmux_pane_targets.get(tty) or await find_tmux_pane(tty)
     if pane:
         session = pane.split(":")[0] if ":" in pane else pane
         try:
-            subprocess.run(["tmux", "kill-session", "-t", session],
-                           capture_output=True, text=True, timeout=3)
+            await asyncio.to_thread(
+                subprocess.run,
+                ["tmux", "kill-session", "-t", session],
+                capture_output=True, text=True, timeout=3
+            )
         except Exception:
             pass
     # 2) Close the Terminal.app window if we can find it.
@@ -2260,14 +2277,16 @@ def _kill_processes_on_tty(tty: str):
     except Exception:
         pass
 
-def find_tmux_pane(tty: str):
+async def find_tmux_pane(tty: str):
     """Find the tmux pane target for a given TTY."""
     try:
-        result = subprocess.run(
-            ["tmux", "list-panes", "-a", "-F",
-             "#{pane_tty}|#{session_name}|#{window_name}|#{pane_title}|#{session_name}:#{window_index}.#{pane_index}"],
-            capture_output=True, text=True, timeout=2
-        ).stdout
+        result = await asyncio.to_thread(
+            lambda: subprocess.run(
+                ["tmux", "list-panes", "-a", "-F",
+                 "#{pane_tty}|#{session_name}|#{window_name}|#{pane_title}|#{session_name}:#{window_index}.#{pane_index}"],
+                capture_output=True, text=True, timeout=2
+            ).stdout
+        )
         for line in result.splitlines():
             parts = line.strip().split("|")
             if len(parts) == 6 and parts[0].replace("/dev/", "") == tty:
@@ -2301,7 +2320,7 @@ def _capture_pane(pane: str, max_chars: int = 2000) -> str:
     except Exception:
         return ""
 
-def send_to_terminal_shell(tty: str, command: str):
+async def send_to_terminal_shell(tty: str, command: str):
     """Send a command to a terminal — three-tier delivery.
 
     1. tmux send-keys  (fastest, for tmux sessions)
@@ -2315,10 +2334,11 @@ def send_to_terminal_shell(tty: str, command: str):
     not managed by Rust) path 2 is the reliable delivery mechanism.
     """
     # --- Path 1: tmux send-keys (fastest, works for tmux sessions) ---
-    pane = tmux_pane_targets.get(tty) or find_tmux_pane(tty)
+    pane = tmux_pane_targets.get(tty) or await find_tmux_pane(tty)
     if pane:
         try:
-            subprocess.run(
+            await asyncio.to_thread(
+                subprocess.run,
                 ["tmux", "send-keys", "-t", pane, command, "Enter"],
                 capture_output=True, timeout=2
             )
@@ -2333,7 +2353,7 @@ def send_to_terminal_shell(tty: str, command: str):
     # (new tab — guaranteed delivery, imprecise) and then keystroke typing.
     wid, tab_idx = _find_tab_by_tty(tty)
     if not wid:
-        wid = terminal_windows.get(tty) or _find_window_by_tty(tty)
+        wid = terminal_windows.get(tty) or await _find_window_by_tty(tty)
     if wid:
         escaped = _as_script_str(command)
         if tab_idx is not None:
@@ -2349,7 +2369,8 @@ def send_to_terminal_shell(tty: str, command: str):
             end tell
             '''
         try:
-            r = subprocess.run(
+            r = await asyncio.to_thread(
+                subprocess.run,
                 ["osascript", "-e", script],
                 capture_output=True, text=True, timeout=5
             )
@@ -2378,7 +2399,8 @@ def send_to_terminal_shell(tty: str, command: str):
         end tell
         '''
         try:
-            subprocess.run(
+            await asyncio.to_thread(
+                subprocess.run,
                 ["osascript", "-e", script],
                 capture_output=True, text=True, timeout=5
             )
@@ -3788,7 +3810,7 @@ async def _execute_delivery(tty: str, task: Task, plan: list[tuple[float, str]],
                         except Exception:
                             pass
                         await asyncio.sleep(1)
-            sent = send_to_terminal_shell(tty, command)
+            sent = await send_to_terminal_shell(tty, command)
             print(f"[delivery] {tty} step {i}: sent={sent} cmd={command[:40]!r}", flush=True)
             # After a launch command (opencode [-m model]), wait until a NEW
             # opencode process owns the tty before the next step (the prompt).
@@ -3809,7 +3831,7 @@ async def _execute_delivery(tty: str, task: Task, plan: list[tuple[float, str]],
                     # with a BARE launch, then let the prompt step deliver, so
                     # the task still runs and the CLI is not "closed".
                     print(f"[delivery] {tty} model launch failed — restoring bare opencode", flush=True)
-                    send_to_terminal_shell(tty, "opencode")
+                    await send_to_terminal_shell(tty, "opencode")
                     await _wait_for_new_opencode(tty, old_pid, timeout=30)
                     await asyncio.sleep(4)
     except Exception as exc:
@@ -4669,7 +4691,7 @@ async def accept_suggestion(tty: str):
         if plan:
             asyncio.create_task(_execute_delivery(tty, task, plan, sent))
     elif not sent:
-        send_to_terminal_shell(tty, task.description)
+        await send_to_terminal_shell(tty, task.description)
     return {"ok": True, "task": task.model_dump()}
 
 @app.post("/api/terminals/{tty}/suggest-task/dismiss")
@@ -6008,7 +6030,7 @@ async def _remote_send_input(tty: str, text: str) -> bool:
     # send_to_terminal_shell does blocking subprocess (tmux / osascript /
     # AppleScript) — must NOT run on the event loop or it freezes other
     # async tasks (delayed remote replies).
-    return bool(await asyncio.to_thread(send_to_terminal_shell, tty, text))
+    return bool(await send_to_terminal_shell(tty, text))
 
 async def _remote_raw_input(tty: str, data: str) -> bool:
     if tty in _remote_rust_ttys():
@@ -6329,19 +6351,54 @@ def _session_meta(real_id: str) -> Optional[str]:
 
 
 def _agent_workspaces() -> list:
-    """Workspaces the Discord /workspaces command lists — mirrors the web drop-down."""
+    """Workspaces the Discord /workspaces command lists — mirrors the web drop-down.
+
+    Reads ~/tto-workspaces/* directories as the ground truth (same as
+    /api/workspaces) so a workspace created by voice OR web UI ALWAYS
+    appears, no matter which process or how fresh.  Merges with
+    stored_workspaces to preserve any metadata (id, color, etc.).
+    """
+    home_ws = os.path.expanduser("~/tto-workspaces")
+    seen = set()
     out = []
+
+    # 1. Scan disk directories (ground truth — what's actually on disk)
+    try:
+        if os.path.isdir(home_ws):
+            for name in sorted(os.listdir(home_ws)):
+                p = os.path.join(home_ws, name)
+                if os.path.isdir(p) and not name.startswith("."):
+                    seen.add(name.lower())
+                    # Check stored_workspaces for metadata
+                    meta = None
+                    for w in stored_workspaces:
+                        if (w.get("name") or "").lower() == name.lower():
+                            meta = w
+                            break
+                    out.append({
+                        "id": (meta or {}).get("id", f"ws-{name}"),
+                        "name": name,
+                        "projectPath": p,
+                    })
+    except Exception:
+        pass
+
+    # 2. Add any stored_workspaces whose directories still exist but weren't
+    #    caught by the disk scan (e.g. custom paths outside ~/tto-workspaces)
     for w in stored_workspaces:
         p = (w.get("projectPath") or "").strip()
-        if not p:
+        if not p or not os.path.isdir(p):
             continue
-        if not os.path.isdir(p):
+        name = (w.get("name") or os.path.basename(p) or p)
+        if name.lower() in seen:
             continue
+        seen.add(name.lower())
         out.append({
             "id": w.get("id", ""),
-            "name": w.get("name") or os.path.basename(p) or p,
+            "name": name,
             "projectPath": p,
         })
+
     return out
 
 
@@ -6442,12 +6499,24 @@ async def _v_create_agent_session(sess_label: str) -> dict:
     except Exception:
         pass
     if not ws_ref:
-        # Fall back: most recently created workspace (dogs when just made).
-        ws_list = _agent_workspaces() if callable(_agent_workspaces) else []
-        if ws_list:
-            ws_ref = ws_list[-1].get("id") or ws_list[-1].get("name")
-        elif stored_workspaces:
-            ws_ref = stored_workspaces[-1].get("id") or stored_workspaces[-1].get("name")
+        # Fall back: most recently created workspace (dogs when just made) —
+        # resolved via the SAME proven `_b("resolve_default_workspace")` bridge
+        # the create_workspace lane uses, NEVER a bare internal name (permanent).
+        ws_ref = None
+        try:
+            default_getter = _b("resolve_default_workspace")
+            if default_getter:
+                d = default_getter()
+                if d:
+                    ws_ref = d.get("id") or d.get("name") or d.get("projectPath")
+        except Exception:
+            pass
+        if not ws_ref:
+            ws_list = _agent_workspaces() if callable(_agent_workspaces) else []
+            if ws_list:
+                ws_ref = ws_list[-1].get("id") or ws_list[-1].get("name")
+            elif stored_workspaces:
+                ws_ref = stored_workspaces[-1].get("id") or stored_workspaces[-1].get("name")
 
     # 2. Default build lane + go.
     agent = "build"
@@ -6754,8 +6823,12 @@ def _remote_bridge() -> dict:
 def _remote_list_files(path: str) -> Optional[dict]:
     """Home-scoped directory listing for /files (remote sandbox)."""
     try:
-        target = (Path.home() / (path or "")).resolve()
-        if not str(target).startswith(str(Path.home().resolve())):
+        home = Path.home().resolve()
+        target = (home / (path or "")).resolve()
+        # Use relative_to instead of startswith to prevent symlink bypass
+        try:
+            target.relative_to(home)
+        except ValueError:
             return None
         if not target.exists():
             return None
