@@ -1,0 +1,396 @@
+// tto — unified desktop shell (LEGACY PARITY port, Next.js).
+// Byte-atomic, ASCII-only build. Renders the terminal pool exactly the
+// way the legacy shell did: ONE pool keyed by session id, panes wired
+// by pane.tty, and a BOOT effect that auto-spawns a fresh Rust PTY
+// session for every pane with tty:null (old ensureSessions logic).
+
+'use client';
+
+import {
+  useCallback, useEffect, useMemo, useRef, useState,
+} from 'react';
+import { useTheme } from '@/contexts/ThemeContext';
+import { isTauri, tauri, listenEvent } from '@/lib/tauri';
+import {
+  loadWorkspaces, saveWorkspaces, loadActiveWsId, saveActiveWsId,
+  newWorkspace, type Workspace, type View, type Pane, type TemplateKey,
+} from '@/lib/workspace';
+import { TerminalPool } from '@/components/terminal/TerminalPool';
+import { TopBar } from '@/components/shell/TopBar';
+import { Sidebar } from '@/components/shell/Sidebar';
+import { WorkspaceView } from '@/views/workspace/WorkspaceView';
+import { GridView } from '@/views/grid/GridView';
+import { WizardView } from '@/views/wizard/WizardView';
+import { KanbanView } from '@/views/kanban/KanbanView';
+import { CardsView } from '@/views/cards/CardsView';
+import { PlannerView } from '@/views/planner/PlannerView';
+import { AgentView } from '@/views/agent/AgentView';
+import { DevicesView } from '@/views/devices/DevicesView';
+import { DjangoView } from '@/views/django/DjangoView';
+import { useTerminals } from '@/hooks/useTerminals';
+import { useTerminalState } from '@/hooks/useTerminalState';
+import type { NativeSessionEntry, UnifiedTerminal } from '@/types';
+
+export default function App() {
+  const { theme: t } = useTheme();
+
+  // ── Sidecar data (tasks, tokens, opencode status) ──
+  const { terminals: sidecarTerminals, tokenUsage: sidecarTokenUsage } = useTerminals();
+  const terminalState = useTerminalState();
+
+  const [workspaces, setWorkspaces] = useState<Workspace[]>(() => loadWorkspaces());
+  const [activeWsId, setActiveWsId] = useState<string>(() => loadActiveWsId());
+  const [view, setView] = useState<View>('workspace');
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [focusedTerminal, setFocusedTerminal] = useState<string | null>(null);
+  const [nativeSessions, setNativeSessions] = useState<NativeSessionEntry[]>([]);
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
+  const [toast, setToast] = useState<{ msg: string; error: boolean } | null>(null);
+
+  // ── Workspace-level UI state ──
+  const [viewMode, setViewMode] = useState<'focus' | 'split' | 'grid'>('focus');
+  const [expandedPane, setExpandedPane] = useState<string | null>(null);
+  const [selectedPane, setSelectedPane] = useState<string | null>(null);
+  const [openFiles, setOpenFiles] = useState<{ path: string; name: string; dirty?: boolean }[]>([]);
+  const [activeFile, setActiveFile] = useState<string | null>(null);
+  const [gotoNonce, setGotoNonce] = useState(0);
+  const [connected, setConnected] = useState(false);
+
+  // ── Derived: active workspace ──
+  const activeWorkspace = useMemo(
+    () => workspaces.find((w) => w.id === activeWsId) || workspaces[0],
+    [workspaces, activeWsId],
+  );
+
+  // ── Persist workspace changes ──
+  useEffect(() => { saveWorkspaces(workspaces); }, [workspaces]);
+  useEffect(() => { saveActiveWsId(activeWsId); }, [activeWsId]);
+
+  // ── Boot: auto-spawn Rust PTY sessions for tty:null panes ─────
+  const bootCreated = useRef(new Set<string>());
+  useEffect(() => {
+    if (!isTauri() || !sessionsLoaded) {
+      console.log('[App] Boot effect skipped: isTauri=', isTauri(), 'sessionsLoaded=', sessionsLoaded);
+      return;
+    }
+    const missing: Array<{ ws: Workspace; pane: Pane }> = [];
+    for (const ws of workspaces) {
+      for (const p of ws.panes) {
+        if (!p.tty && !bootCreated.current.has(p.id)) missing.push({ ws, pane: p });
+      }
+    }
+    console.log('[App] Boot effect: missing panes =', missing.length, 'of', workspaces.flatMap(w => w.panes).length);
+    if (missing.length === 0) return;
+    const run = async () => {
+      for (const { ws, pane } of missing) {
+        if (bootCreated.current.has(pane.id)) continue;
+        bootCreated.current.add(pane.id);
+        try {
+          console.log(`[App] Creating PTY for pane ${pane.id} in workspace ${ws.id}...`);
+          const created = await tauri.create(ws.projectPath || undefined, ws.id);
+          const result = created as { id?: string; tty?: string };
+          const sid = result?.id || result?.tty;
+          console.log(`[App] PTY created: id=${result?.id} tty=${result?.tty} → sid=${sid}`);
+          if (!sid) continue;
+          setWorkspaces((prev) =>
+            prev.map((w) =>
+              w.id === ws.id
+                ? { ...w, panes: w.panes.map((pp) =>
+                    pp.id === pane.id ? { ...pp, tty: sid } : pp) }
+                : w));
+          if (!focusedTerminal) setFocusedTerminal(sid);
+        } catch (err) {
+          console.error(`[App] PTY creation FAILED for pane ${pane.id}:`, err);
+        }
+      }
+      // Re-fetch sessions so boot-created ones appear in nativeSessions
+      try {
+        const refreshed = await tauri.list();
+        if (Array.isArray(refreshed)) {
+          console.log(`[App] Refreshed sessions: ${refreshed.length} sessions`);
+          setNativeSessions(refreshed as unknown as NativeSessionEntry[]);
+        }
+      } catch (err) {
+        console.error('[App] Session list refresh FAILED:', err);
+      }
+    };
+    void run();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionsLoaded, isTauri(), workspaces, focusedTerminal]);
+
+  // ── Listen for session lifecycle events from Rust ──
+  useEffect(() => {
+    if (!isTauri()) {
+      setSessionsLoaded(true);
+      return;
+    }
+    (async () => {
+      try {
+        const sessions = await tauri.list();
+        console.log(`[App] Initial session list: ${Array.isArray(sessions) ? sessions.length : 'N/A'} sessions`);
+        if (Array.isArray(sessions)) {
+          setNativeSessions(sessions as unknown as NativeSessionEntry[]);
+        }
+      } catch (err) {
+        console.error('[App] Initial session list FAILED:', err);
+      }
+      setSessionsLoaded(true);
+
+      // Listen for session updates
+      const unlisten = await listenEvent('terminal:session-changed', (payload: any) => {
+        if (payload && Array.isArray(payload.sessions)) {
+          console.log(`[App] Session changed event: ${payload.sessions.length} sessions`);
+          setNativeSessions(payload.sessions);
+        }
+      });
+      return () => { unlisten(); };
+    })();
+  }, []);
+
+  // ── Connection status ──
+  useEffect(() => {
+    if (!isTauri()) return;
+    (async () => {
+      try {
+        await tauri.gatewayStatus();
+        setConnected(true);
+      } catch {
+        setConnected(false);
+      }
+    })();
+  }, []);
+
+  // ── Unified terminals: merge Rust native sessions + sidecar data ──
+  const unifiedTerminals: Record<string, UnifiedTerminal> = useMemo(() => {
+    const map: Record<string, UnifiedTerminal> = {};
+
+    // Start with sidecar data (has tasks, tokens, opencode status)
+    for (const [key, entry] of Object.entries(sidecarTerminals)) {
+      map[key] = entry;
+    }
+
+    // Layer Rust session metadata on top (status, agent, cwd, title)
+    for (const s of nativeSessions) {
+      const key = s.id;
+      const existing = map[key];
+      if (existing) {
+        // Merge: keep sidecar's tasks/tokens, update Rust metadata
+        existing.agent = s.agent || existing.agent;
+        existing.cli = s.cli || existing.cli;
+        existing.cwd = s.cwd || existing.cwd;
+        existing.is_live = s.status === 'running';
+        existing.rust_status = s.status;
+        existing.session_name = s.title || existing.session_name;
+        existing.pane_title = s.title || existing.pane_title;
+      } else {
+        // Rust-only session (no sidecar data yet)
+        map[key] = {
+          tty: s.tty || key,
+          agent: s.agent || '',
+          cli: s.cli || '',
+          cwd: s.cwd || '',
+          is_live: s.status === 'running',
+          tokens: { tokens_input: 0, tokens_output: 0, cost: 0, model: '', session_title: s.title },
+          session_name: s.title,
+          window_name: '',
+          pane_title: s.title,
+          session_context: '',
+          session_summary: '',
+          pending_cli: false,
+          live_output: '',
+          suggested_task: '',
+          current_task: null,
+          next_task: null,
+          queue: [],
+          history: [],
+          session_id: key,
+          rust_status: s.status,
+        };
+      }
+    }
+
+    return map;
+  }, [nativeSessions, sidecarTerminals]);
+
+  // ── All session IDs for terminal pool (canonical key = Rust session ID) ──
+  const allSessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    // Workspace panes hold the Rust session ID as pane.tty (set by boot effect)
+    for (const ws of workspaces) {
+      for (const p of ws.panes) {
+        if (p.tty) ids.add(p.tty);
+      }
+    }
+    // Native sessions: prefer the Rust session id (s.id), NOT the OS tty (s.tty)
+    for (const s of nativeSessions) {
+      if (s.id) ids.add(s.id);
+    }
+    if (focusedTerminal) ids.add(focusedTerminal);
+    return Array.from(ids);
+  }, [workspaces, focusedTerminal, nativeSessions]);
+
+  // ── Workspace handlers ──
+  const handleNewWorkspace = useCallback(() => {
+    setView('wizard');
+  }, []);
+
+  const handleCreateWorkspace = useCallback((config: { projectPath?: string; template: TemplateKey; command?: string }) => {
+    const ws = newWorkspace(undefined, config.template);
+    if (config.projectPath) ws.projectPath = config.projectPath;
+    if (config.command) ws.command = config.command;
+    setWorkspaces((prev) => [...prev, ws]);
+    setActiveWsId(ws.id);
+    setView('workspace');
+  }, []);
+
+  const handleCloseWorkspace = useCallback((id: string) => {
+    setWorkspaces((prev) => {
+      const next = prev.filter((w) => w.id !== id);
+      if (next.length === 0) next.push(newWorkspace());
+      return next;
+    });
+  }, []);
+
+  const handleRenameWorkspace = useCallback((id: string, name: string) => {
+    setWorkspaces((prev) => prev.map((w) => w.id === id ? { ...w, name } : w));
+  }, []);
+
+  const handleSetProjectPath = useCallback((id: string, path: string) => {
+    setWorkspaces((prev) => prev.map((w) => w.id === id ? { ...w, projectPath: path } : w));
+  }, []);
+
+  const handleOpenFile = useCallback((_path: string, _name: string) => {
+    // TODO: open in editor panel
+  }, []);
+
+  const handleCloseFile = useCallback((path: string) => {
+    setOpenFiles((prev) => prev.filter((f) => f.path !== path));
+    if (activeFile === path) setActiveFile(null);
+  }, [activeFile]);
+
+  return (
+    <div style={{
+      height: '100vh', display: 'flex', flexDirection: 'column',
+      background: t.colors.bg.primary, color: t.colors.text.primary,
+      fontFamily: t.fontFamily.sans,
+    }}>
+      <TopBar
+        workspaces={workspaces}
+        activeId={activeWsId}
+        view={view}
+        sidebarOpen={sidebarOpen}
+        connected={connected}
+        onToggleSidebar={() => setSidebarOpen((o) => !o)}
+        onSelectWorkspace={setActiveWsId}
+        onNewWorkspace={handleNewWorkspace}
+        onCloseWorkspace={handleCloseWorkspace}
+        onView={setView}
+      />
+      <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
+        {sidebarOpen && (
+          <Sidebar
+            workspaces={workspaces}
+            activeId={activeWsId}
+            activeWorkspace={activeWorkspace}
+            onSelectWorkspace={setActiveWsId}
+            onRenameWorkspace={handleRenameWorkspace}
+            onSetProjectPath={handleSetProjectPath}
+            onCloseWorkspace={handleCloseWorkspace}
+            onNewWorkspace={handleNewWorkspace}
+            onOpenFile={handleOpenFile}
+          />
+        )}
+        <main style={{
+          flex: 1, display: 'flex', flexDirection: 'column',
+          overflow: 'hidden', minWidth: 0,
+        }}>
+          <TerminalPool sessionIds={allSessionIds} view={view} />
+          {view === 'workspace' && (
+            <WorkspaceView
+              activeWorkspace={activeWorkspace}
+              workspaces={workspaces}
+              terminals={unifiedTerminals}
+              tokenUsage={sidecarTokenUsage}
+              focusedTerminal={focusedTerminal}
+              viewMode={viewMode}
+              openFiles={openFiles}
+              activeFile={activeFile}
+              gotoNonce={gotoNonce}
+              onSelectTerminal={setFocusedTerminal}
+              onSetViewMode={setViewMode}
+              onOpenFile={handleOpenFile}
+              onCloseFile={handleCloseFile}
+              onSetGotoNonce={setGotoNonce}
+              onToast={(m, e) => setToast({ msg: m, error: !!e })}
+              onSetProjectPath={handleSetProjectPath}
+            />
+          )}
+          {view === 'grid' && (
+            <GridView
+              activeWorkspace={activeWorkspace}
+              workspaces={workspaces}
+              terminals={unifiedTerminals}
+              expandedPane={expandedPane}
+              selectedPane={selectedPane}
+              onExpandPane={setExpandedPane}
+              onSelectPane={setSelectedPane}
+              onToast={(m, e) => setToast({ msg: m, error: !!e })}
+              onOpenFile={handleOpenFile}
+            />
+          )}
+          {view === 'wizard' && (
+            <WizardView
+              onCreate={handleCreateWorkspace}
+              onClose={() => setView('workspace')}
+            />
+          )}
+          {view === 'kanban' && (
+            <KanbanView
+              terminals={unifiedTerminals}
+              onToast={(m, e) => setToast({ msg: m, error: !!e })}
+            />
+          )}
+          {view === 'cards' && (
+            <CardsView
+              workspaces={workspaces}
+              terminals={unifiedTerminals}
+              activeId={activeWsId}
+              onToast={(m, e) => setToast({ msg: m, error: !!e })}
+            />
+          )}
+          {view === 'planner' && (
+            <PlannerView
+              workspaces={workspaces}
+              terminals={unifiedTerminals}
+              activeId={activeWsId}
+              onToast={(m, e) => setToast({ msg: m, error: !!e })}
+            />
+          )}
+          {view === 'agent' && (
+            <AgentView
+              projectPath={activeWorkspace?.projectPath}
+              workspaces={workspaces}
+              onToast={(m, e) => setToast({ msg: m, error: !!e })}
+            />
+          )}
+          {view === 'devices' && (
+            <DevicesView onToast={(m, e) => setToast({ msg: m, error: !!e })} />
+          )}
+          {view === 'django-reviewer' && (
+            <DjangoView />
+          )}
+        </main>
+      </div>
+      {toast && (
+        <div style={{
+          position: 'fixed', bottom: 16, left: '50%',
+          transform: 'translateX(-50%)', padding: '8px 14px',
+          borderRadius: 6, background: toast.error ? '#e5484d' : t.colors.accent.primary,
+          color: '#fff', fontSize: 13,
+        }}>
+          {toast.msg}
+        </div>
+      )}
+    </div>
+  );
+}

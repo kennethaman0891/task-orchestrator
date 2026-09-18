@@ -1,10 +1,8 @@
+// useTerminalState — per-terminal scroll/auto-scroll state without re-renders.
+// Ported from src-legacy/hooks/useTerminalState.ts
+
 import { useCallback, useRef } from 'react';
 
-/**
- * Per-terminal scroll state — stored in a ref-backed Map to avoid re-renders
- * when unrelated terminals update.  Each terminal (keyed by session id) tracks
- * its own scroll position and auto-scroll toggle.
- */
 interface TerminalScrollState {
   /** Whether new output should auto-scroll the terminal to the bottom. */
   autoScroll: boolean;
@@ -17,14 +15,6 @@ const DEFAULT_STATE: TerminalScrollState = {
   pendingLines: 0,
 };
 
-/**
- * Hook that manages per-terminal scroll/auto-scroll state without causing
- * re-renders on every terminal update.
- *
- * Usage:
- *   const { isAutoScroll, pendingLines, markScrolled, markNewOutput, resetTerminal } =
- *     useTerminalState(sessionId);
- */
 export function useTerminalState() {
   const stateMap = useRef<Map<string, TerminalScrollState>>(new Map());
 

@@ -1,0 +1,329 @@
+'use client';
+
+import { useEffect, useRef } from 'react';
+import { useTheme } from '@/contexts/ThemeContext';
+import { isTauri as checkTauri } from '@/lib/tauri';
+import { TerminalManager } from '@/terminal/TerminalManager';
+import { FitAddon } from '@xterm/addon-fit';
+import { WebLinksAddon } from '@xterm/addon-web-links';
+import type { View } from '@/lib/workspace';
+
+/** Style used when a host div is parked in the hidden pool (never measured). */
+const POOL_HOST_STYLE =
+  'position:absolute;left:-99999px;top:0;width:800px;height:600px;';
+
+/** Style used when a host div is anchored into a visible container. */
+const ANCHOR_HOST_STYLE = 'position:absolute;left:0;top:0;width:100%;height:100%;';
+
+interface PoolProps {
+  sessionIds: string[];
+  view: View;
+}
+
+/**
+ * TerminalPool — renders hidden xterm instances, one per session.
+ * Each xterm is wired to Tauri via TerminalManager (attach/write/resize).
+ * Views use TerminalAnchor to position visible terminals.
+ *
+ * Anti-patterns fixed:
+ *  - No blind `setInterval(fit)` — fitting is event-driven (ResizeObserver in
+ *    TerminalAnchor) + TUI-transition driven (global poll below) + ownership
+ *    guarded so parked (hidden pool) hosts are NEVER measured. Previously the
+ *    pool resized every terminal to the 800x600 pool every 2s, firing
+ *    SIGWINCH at TUIs (opencode/vim) and thrashing their layout.
+ */
+export function TerminalPool({ sessionIds }: PoolProps) {
+  const { theme } = useTheme();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(false);
+  const creatingRef = useRef(new Set<string>());
+  // Capture latest theme without re-running the main creation effect
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+
+  // Update theme on all existing terminals when theme changes (no recreation)
+  useEffect(() => {
+    for (const handle of TerminalManager.all()) {
+      try {
+        handle.term.options.theme = {
+          background: theme.colors.bg.primary,
+          foreground: theme.colors.text.primary,
+          cursor: theme.colors.accent.primary,
+          selectionBackground: theme.colors.accent.light,
+        };
+        handle.term.options.fontFamily = theme.fontFamily.mono;
+      } catch {}
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    if (!checkTauri() || !containerRef.current) {
+      console.log('[TerminalPool] Skipping: isTauri=', checkTauri(), 'container=', !!containerRef.current);
+      return;
+    }
+    mountedRef.current = true;
+
+    const currentIds = new Set(sessionIds);
+    console.log('[TerminalPool] Effect running, sessionIds:', Array.from(currentIds));
+
+    // Create terminals for new sessions — with error handling
+    (async () => {
+      try {
+        const { Terminal } = await import('@xterm/xterm');
+        const { CanvasAddon } = await import('@xterm/addon-canvas');
+
+        for (const sessionId of currentIds) {
+          if (TerminalManager.has(sessionId)) {
+            console.log(`[TerminalPool] Session ${sessionId} already registered, skipping`);
+            continue;
+          }
+          if (creatingRef.current.has(sessionId)) {
+            console.log(`[TerminalPool] Session ${sessionId} already being created, skipping`);
+            continue;
+          }
+          if (!containerRef.current || !mountedRef.current) {
+            console.log(`[TerminalPool] Container gone or unmounted, stopping`);
+            continue;
+          }
+
+          creatingRef.current.add(sessionId);
+
+          // Use latest theme from ref
+          const t = themeRef.current;
+          const term = new Terminal({
+            fontFamily: t.fontFamily.mono,
+            fontSize: 13,
+            lineHeight: 1.3,
+            cursorBlink: true,
+            cursorStyle: 'bar',
+            scrollback: 50000,
+            allowProposedApi: true,
+            cols: 120,
+            rows: 30,
+            theme: {
+              background: t.colors.bg.primary,
+              foreground: t.colors.text.primary,
+              cursor: t.colors.accent.primary,
+              selectionBackground: t.colors.accent.light,
+            },
+          });
+
+          const fitAddon = new FitAddon();
+          term.loadAddon(fitAddon);
+          term.loadAddon(new WebLinksAddon());
+          try { term.loadAddon(new CanvasAddon()); } catch (e) { console.log(`[TerminalPool] CanvasAddon failed (OK, using DOM renderer):`, e); }
+
+          // Create host div, parked off-screen until an anchor claims it
+          const host = document.createElement('div');
+          host.style.cssText = POOL_HOST_STYLE;
+          containerRef.current.appendChild(host);
+
+          term.open(host);
+
+          // Wire keyboard input → PTY
+          term.onData((data) => {
+            TerminalManager.write(sessionId, data);
+          });
+
+          // Register with TerminalManager
+          TerminalManager.register({ sessionId, term, host });
+          console.log(`[TerminalPool] Registered ${sessionId} with TerminalManager`);
+
+          // Attach to PTY output stream
+          TerminalManager.attachToPty(sessionId).then(() => {
+            console.log(`[TerminalPool] attachToPty resolved for ${sessionId}`);
+          }).catch((err) => {
+            console.error(`[TerminalPool] attachToPty FAILED for ${sessionId}:`, err);
+          });
+
+          // Wire resize: xterm geometry change → PTY SIGWINCH (fit-driven)
+          const resizeDisposable = term.onResize(({ cols, rows }) => {
+            TerminalManager.resize(sessionId, cols, rows);
+          });
+          (host as any).__ttoFitAddon = fitAddon;
+          (host as any).__ttoResizeDisposable = resizeDisposable;
+
+          console.log(`[TerminalPool] Terminal ${sessionId} fully created and registered`);
+        }
+        console.log('[TerminalPool] IIFE loop complete');
+      } catch (err) {
+        console.error('[TerminalPool] IIFE FAILED:', err);
+      }
+    })();
+
+    // Cleanup: remove terminals that are no longer in sessionIds
+    for (const handle of TerminalManager.all()) {
+      if (!currentIds.has(handle.sessionId)) {
+        const host = handle.host;
+        const resizeDisp = (host as any).__ttoResizeDisposable;
+        if (resizeDisp) resizeDisp.dispose();
+        host.remove();
+        TerminalManager.unregister(handle.sessionId);
+      }
+    }
+
+    // ── Global TUI poll (1s) ─────────────────────────────────────────────
+    // Detects alternate-screen transitions (opencode/vim/htop) so Rust's
+    // scheduler knows the presentation context, and safety-net-fits only
+    // VISIBLE hosts. xterm's fit() no-ops when dimensions are unchanged, so
+    // this cannot cause a SIGWINCH resize loop.
+    const tuiPoll = setInterval(() => {
+      if (!mountedRef.current) return;
+      for (const handle of TerminalManager.all()) {
+        let tuiActive = false;
+        try {
+          tuiActive =
+            !!handle.term.buffer.active &&
+            handle.term.buffer.active !== handle.term.buffer.normal;
+        } catch {}
+        if (tuiActive !== handle.tuiActive) {
+          TerminalManager.setTui(handle.sessionId, tuiActive);
+        }
+        TerminalManager.fitNow(handle.sessionId);
+      }
+    }, 1000);
+
+    return () => {
+      mountedRef.current = false;
+      clearInterval(tuiPoll);
+    };
+  }, [sessionIds]); // theme handled by separate effect above
+
+  // Expose TerminalManager globally for debugging
+  useEffect(() => {
+    (window as any).__ttoTerminalManager = TerminalManager;
+  }, []);
+
+  return (
+    <div
+      ref={containerRef}
+      style={{
+        position: 'fixed',
+        left: '-99999px',
+        top: 0,
+        width: '100%',
+        height: '100%',
+        pointerEvents: 'none',
+      }}
+    />
+  );
+}
+
+/**
+ * TerminalAnchor — positions an xterm from the pool into a visible container.
+ *
+ * Fitting is EVENT-DRIVEN, never timer-driven:
+ *  - A `ResizeObserver` on the container fires when the flex layout changes
+ *    the terminal area (window resize, split toggles, sidebar collapse).
+ *  - A `window` resize listener is a belt-and-braces fallback for webviews
+ *    that don't reflow the flex container on zoom/CSS-pixel changes.
+ *  - Callbacks are requestAnimationFrame-debounced so a burst of resize
+ *    events coalesces into exactly one fit with the final geometry.
+ * Every fit is ownership-guarded via `TerminalManager.fitNow` / `isOwnedBy`,
+ * so a stale observer can never resize a terminal that a different anchor
+ * (or the hidden pool) currently owns.
+ */
+export function TerminalAnchor({ sessionId }: { sessionId: string }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const attachedRef = useRef(false);
+  const rafRef = useRef<number>(0);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || !sessionId) return;
+    attachedRef.current = false;
+
+    let disposed = false;
+    let teardownEvents: (() => void) | null = null;
+
+    /** Park the host back in the hidden pool — only if WE still own it. */
+    const park = () => {
+      if (!TerminalManager.isOwnedBy(sessionId, container)) return;
+      const handle = TerminalManager.get(sessionId);
+      if (!handle) return;
+      handle.host.style.cssText = POOL_HOST_STYLE;
+      TerminalManager.setVisible(sessionId, false);
+      TerminalManager.setFocus(sessionId, false);
+    };
+
+    /** rAF-debounced fit request (ResizeObserver can fire in bursts). */
+    const requestFit = () => {
+      if (rafRef.current) return;
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = 0;
+        if (!disposed && attachedRef.current) {
+          TerminalManager.fitNow(sessionId);
+        }
+      });
+    };
+
+    /** Move the host into this anchor and subscribe to size events. */
+    const attach = () => {
+      if (attachedRef.current || disposed) return;
+      const handle = TerminalManager.get(sessionId);
+      if (!handle) return;
+      attachedRef.current = true;
+
+      console.log(`[TerminalAnchor] Found handle for ${sessionId}, moving host into anchor`);
+      handle.host.style.cssText = ANCHOR_HOST_STYLE;
+      container.appendChild(handle.host);
+
+      TerminalManager.setVisible(sessionId, true);
+      TerminalManager.setFocus(sessionId, true);
+
+      // First fit on the next frame (container has layout by then); the
+      // ResizeObserver keeps it correct afterwards.
+      requestFit();
+
+      let ro: ResizeObserver | null = null;
+      try {
+        ro = new ResizeObserver(requestFit);
+        ro.observe(container);
+      } catch {
+        // ResizeObserver unavailable (very old webview) — the window resize
+        // listener below still covers the main case.
+      }
+      window.addEventListener('resize', requestFit);
+
+      teardownEvents = () => {
+        ro?.disconnect();
+        window.removeEventListener('resize', requestFit);
+        ro = null;
+      };
+      console.log(`[TerminalAnchor] Attached and visible: ${sessionId}`);
+    };
+
+    attach();
+
+    // Handle not registered yet — subscribe to registrations + poll.
+    const unsub = TerminalManager.onRegister((id) => {
+      if (id === sessionId) attach();
+    });
+    const pollTimer = setInterval(() => {
+      if (!attachedRef.current && !disposed) attach();
+    }, 500);
+
+    return () => {
+      disposed = true;
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+      unsub();
+      clearInterval(pollTimer);
+      teardownEvents?.();
+      park();
+    };
+  }, [sessionId]);
+
+  return (
+    <div
+      ref={containerRef}
+      style={{
+        position: 'relative',
+        flex: 1,
+        overflow: 'hidden',
+        background: '#0a0a0a',
+        minHeight: '100px',
+      }}
+    />
+  );
+}

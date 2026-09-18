@@ -1,290 +1,292 @@
-// TerminalManager (spec §7, §28, §36).
-//
-// Owns one persistent renderer handle per terminal session. Creating T5 never
-// rebuilds T1–T4: each session has its own xterm instance, its own write queue,
-// its own Tauri output channel.
-//
-// Responsibilities:
-// - attach/detach channels per session (Rust keeps the PTY alive either way)
-// - forward input/resize/title/tui/focus/visibility to Rust
-// - watchdog recovery: recreate the renderer if xterm stalls (PTY untouched)
-// - expose per-session diagnostics
+// TerminalManager — owns persistent per-session xterm instances (the "pool").
+// Views render TerminalAnchor that reposition the host div. Input, resize,
+// attach, scrollback-replay, and synchronized-output filters all live here.
+// `tauri.attach()` is the ONLY source of terminal streaming.
 
 import type { Terminal } from '@xterm/xterm';
-import { tauri } from './channels';
 import { WriteQueue } from './writeQueue';
 import { SynchronizedOutputFilter } from './synchronizedOutputFilter';
-import { normalizeClaudeFresh } from '../lib/claude';
 
-export interface RendererHandle {
+interface Handle {
   sessionId: string;
   term: Terminal;
   host: HTMLDivElement;
   queue: WriteQueue;
   attached: boolean;
-  focused: boolean;
-  visible: boolean;
-  onExit: (() => void) | null;
-  /** Fires on TUI (alternate-screen) transitions — used for auto-expand layout. */
-  onTuiChange: ((active: boolean) => void) | null;
-  /** Unix ms of the most recent terminal→xterm write (output activity). */
+  fit: () => void;
+  onExit?: () => void;
+  /** Unix ms of the most recent terminal output delivered to xterm. */
   lastOutputAt: number;
   /** Whether the session is currently in an alternate-screen TUI. */
   tuiActive: boolean;
+  /** Fires on TUI transitions — used for auto-expand layout. */
+  onTuiChange?: (active: boolean) => void;
 }
 
-class TerminalManagerImpl {
-  private renderers = new Map<string, RendererHandle>();
+// Cached Tauri IPC references (imported once, reused for every write/resize/etc.)
+let _invoke: ((cmd: string, args?: Record<string, unknown>) => Promise<any>) | null = null;
+let _Channel: (new (...args: any[]) => any) | null = null;
 
-  /**
-   * Per-session raw output journal — the full "book" for the Session History
-   * reader. Mirrors the Rust persistent scrollback locally (replay base +
-   * every live chunk) because xterm's alternate-screen buffer has NO
-   * scrollback: while a full-screen TUI like opencode is running, nothing
-   * scrolled past is reachable in the live pane. The journal makes the entire
-   * session readable/searchable anytime. Bounded by the same 64 MB ceiling as
-   * the Rust side so memory can't grow without limit.
-   */
-  private journals = new Map<string, Uint8Array[]>();
-  private journalBytes = new Map<string, number>();
-  private static readonly JOURNAL_CAP = 64 * 1024 * 1024;
+async function ensureTauri() {
+  if (_invoke) return;
+  const mod = await import('@tauri-apps/api/core');
+  _invoke = mod.invoke;
+  _Channel = mod.Channel;
+  console.log('[TerminalManager] Tauri IPC initialized');
+}
 
-  private journalSetBase(sessionId: string, base: Uint8Array | null): void {
-    if (base && base.byteLength > 0) {
-      this.journals.set(sessionId, [base]);
-      this.journalBytes.set(sessionId, base.byteLength);
-    } else {
-      this.journals.set(sessionId, []);
-      this.journalBytes.set(sessionId, 0);
-    }
-  }
+function cachedInvoke(cmd: string, args?: Record<string, unknown>): Promise<any> {
+  if (!_invoke) throw new Error('Tauri not initialized');
+  return _invoke(cmd, args);
+}
 
-  private journalAppend(sessionId: string, chunk: Uint8Array): void {
-    let list = this.journals.get(sessionId);
-    if (!list) {
-      list = [];
-      this.journals.set(sessionId, list);
-    }
-    list.push(chunk);
-    let bytes = (this.journalBytes.get(sessionId) ?? 0) + chunk.byteLength;
-    while (bytes > TerminalManagerImpl.JOURNAL_CAP && list.length > 1) {
-      const dropped = list.shift()!;
-      bytes -= dropped.byteLength;
-    }
-    this.journalBytes.set(sessionId, bytes);
-  }
+export const TerminalManager = {
+  handles: new Map<string, Handle>(),
+  registered: [] as string[],
 
-  /** Concatenate a session's journal for the history reader (snapshot copy). */
-  getJournal(sessionId: string): Uint8Array | null {
-    const list = this.journals.get(sessionId);
-    if (!list || list.length === 0) return null;
-    const total = list.reduce((n, c) => n + c.byteLength, 0);
-    const out = new Uint8Array(total);
-    let off = 0;
-    for (const c of list) {
-      out.set(c, off);
-      off += c.byteLength;
-    }
-    return out;
-  }
+  has(id: string): boolean { return TerminalManager.handles.has(id); },
 
-  clearJournal(sessionId: string): void {
-    this.journals.delete(sessionId);
-    this.journalBytes.delete(sessionId);
-  }
-
-  /**
-   * Register a freshly-created xterm instance for a session and open the
-   * Tauri output channel. Idempotent: re-registering the same session id
-   * replaces the handle (recovery path).
-   */
   register(opts: {
-    sessionId: string;
-    term: Terminal;
-    host: HTMLDivElement;
-    onExit?: () => void;
-    onStall?: (sessionId: string) => void;
-    onTuiChange?: (active: boolean) => void;
-  }): RendererHandle {
-    const prev = this.renderers.get(opts.sessionId);
-    if (prev) {
-      // Recovery path: dispose the old renderer wiring, keep the session.
-      prev.queue.reset();
+    sessionId: string; term: Terminal; host: HTMLDivElement;
+    deliver?: (data: Uint8Array) => void; fit?: () => void; onExit?: () => void;
+  }): Handle {
+    const existing = TerminalManager.handles.get(opts.sessionId);
+    if (existing) {
+      existing.host.remove();
+      existing.term.dispose();
     }
 
-    const synchronizedOutput = new SynchronizedOutputFilter();
-    const handle = {
+    const syncFilter = new SynchronizedOutputFilter();
+    const deliverFn = opts.deliver || ((data: Uint8Array) => {
+      opts.term.write(data);
+    });
+
+    const handle: Handle = {
       sessionId: opts.sessionId,
       term: opts.term,
       host: opts.host,
+      queue: new WriteQueue({
+        deliver: (data: Uint8Array, done: () => void) => {
+          deliverFn(syncFilter.filter(data));
+          done();
+        },
+      }),
       attached: false,
-      focused: false,
-      visible: true,
-      onExit: opts.onExit ?? null,
-      onTuiChange: opts.onTuiChange ?? null,
-      lastOutputAt: Date.now(),
+      fit: opts.fit || (() => {}),
+      onExit: opts.onExit,
+      lastOutputAt: 0,
       tuiActive: false,
-    } as RendererHandle;
-    const queue = new WriteQueue({
-      deliver: (data, done) => {
-        const filtered = synchronizedOutput.filter(data);
-        // The filter can intentionally remove a complete ED2 sequence. xterm
-        // would not call its write callback for an empty payload, so settle the
-        // queue synchronously in that case.
-        handle.lastOutputAt = Date.now();
-        if (filtered.byteLength === 0) done();
-        else opts.term.write(filtered, done);
-      },
-      onStall: () => opts.onStall?.(opts.sessionId),
-    });
-    handle.queue = queue;
-
-    this.renderers.set(opts.sessionId, handle);
-    this.attach(handle).catch(() => {});
+      onTuiChange: undefined,
+    };
+    TerminalManager.handles.set(opts.sessionId, handle);
+    if (!TerminalManager.registered.includes(opts.sessionId)) {
+      TerminalManager.registered.push(opts.sessionId);
+      TerminalManager._notify(opts.sessionId);
+    }
+    console.log(`[TerminalManager] Registered session ${opts.sessionId}`);
     return handle;
-  }
+  },
 
-  /** Open the output channel for a renderer handle (reattach-safe).
-   *  Plain callbacks are passed down; channels.ts wraps them into Tauri
-   *  Channels on desktop and drives a WebSocket on browser — so the browser
-   *  path never touches the Tauri Channel API (which needs IPC internals).
-   *
-   *  FULL-HISTORY REPLAY: the authoritative persistent scrollback (Rust
-   *  `terminal_get_scrollback`, the same data the remote gateway replays on
-   *  attach) is fetched FIRST and pushed into the serialized write queue
-   *  BEFORE the live channel opens. Without this, a freshly created renderer
-   *  starts EMPTY and only ever shows output written after attach — the
-   *  "last 5 pages of a 100-page session". The queue guarantees ordering
-   *  (replay lands first, every live chunk after); the one-IPC seam between
-   *  the snapshot and the channel opening mirrors the gateway's behavior. */
-  async attach(handle: RendererHandle): Promise<void> {
-    const sessionId = handle.sessionId;
-    const replay = await this.getScrollback(sessionId);
-    if (replay && replay.byteLength > 0) {
-      handle.queue.push(replay);
-      this.journalSetBase(sessionId, replay);
-    } else {
-      this.journalSetBase(sessionId, null);
-    }
-
-    const onOutput = (data: number[]) => {
-      const u8 = Uint8Array.from(data);
-      // Mirror every live chunk into the journal for the history reader.
-      this.journalAppend(sessionId, u8);
-      handle.queue.push(u8);
-    };
-    const onExit = () => {
-      handle.onExit?.();
-    };
-
-    await tauri.attach(sessionId, onOutput, onExit);
-    handle.attached = true;
-  }
-
-  /** Detach renderer from the Rust session. PTY keeps running (spec §28). */
-  async detach(sessionId: string): Promise<void> {
-    const handle = this.renderers.get(sessionId);
-    if (!handle) return;
-    handle.attached = false;
-    try {
-      await tauri.detach(sessionId);
-    } catch {
-      /* session may already be gone */
-    }
-  }
-
-  unregister(sessionId: string): void {
-    const handle = this.renderers.get(sessionId);
-    if (!handle) return;
-    handle.queue.reset();
-    this.renderers.delete(sessionId);
-    this.clearJournal(sessionId);
-  }
-
-  has(sessionId: string): boolean {
-    return this.renderers.has(sessionId);
-  }
-
-  get(sessionId: string): RendererHandle | undefined {
-    return this.renderers.get(sessionId);
-  }
-
-  all(): RendererHandle[] {
-    return Array.from(this.renderers.values());
-  }
-
-  /** Keyboard input → PTY (bypasses React). */
-  write(sessionId: string, data: string): void {
-    const enc = new TextEncoder();
-    tauri.write(sessionId, enc.encode(data)).catch(() => {});
-  }
+  unregister(id: string): void {
+    const h = TerminalManager.handles.get(id);
+    if (h) { h.host.remove(); h.term.dispose(); }
+    TerminalManager.handles.delete(id);
+    TerminalManager.registered = TerminalManager.registered.filter((r) => r !== id);
+  },
 
   /**
-   * Fetch the full persistent output history for a session (FIX: full-history
-   * replay). Called after (re)creating a renderer so the terminal shows the
-   * ENTIRE output instead of only the newest buffered chunks.
+   * Attach to the Rust PTY output stream. This is the critical connection:
+   * Rust PTY output → Tauri Channel → WriteQueue → xterm.write().
    */
-  async getScrollback(sessionId: string): Promise<Uint8Array | null> {
+  async attachToPty(id: string, onExit?: () => void): Promise<void> {
+    const h = TerminalManager.handles.get(id);
+    if (!h || h.attached) {
+      console.log(`[TerminalManager] attachToPty skip: id=${id} handle=${!!h} attached=${h?.attached}`);
+      return;
+    }
+    h.attached = true;
+    h.onExit = onExit;
+
+    console.log(`[TerminalManager] attachToPty start: id=${id}`);
+
+    await ensureTauri();
+    if (!_Channel) {
+      console.error('[TerminalManager] _Channel is null after ensureTauri');
+      h.attached = false;
+      return;
+    }
+
+    // Output channel: PTY bytes → WriteQueue → xterm
+    const outputChannel = new _Channel();
+    let chunkCount = 0;
+    outputChannel.onmessage = (data: number[]) => {
+      chunkCount++;
+      if (chunkCount <= 3) {
+        console.log(`[TerminalManager] Channel output chunk #${chunkCount} for ${id}: ${data.length} bytes`);
+      }
+      h.lastOutputAt = Date.now();
+      h.queue.push(new Uint8Array(data));
+    };
+
+    // Exit channel: PTY exited → cleanup
+    const exitChannel = new _Channel();
+    exitChannel.onmessage = () => {
+      console.log(`[TerminalManager] Channel exit for ${id}`);
+      h.attached = false;
+      h.onExit?.();
+    };
+
     try {
-      const raw = await tauri.getScrollback(sessionId);
-      return Uint8Array.from(raw);
+      await cachedInvoke('terminal_attach', {
+        id,
+        onOutput: outputChannel,
+        onExit: exitChannel,
+      });
+      console.log(`[TerminalManager] terminal_attach SUCCESS for ${id}`);
+    } catch (err) {
+      console.error(`[TerminalManager] terminal_attach FAILED for ${id}:`, err);
+      h.attached = false;
+      return;
+    }
+
+    // Replay scrollback so the terminal shows full history
+    try {
+      const scrollback = await cachedInvoke('terminal_get_scrollback', { id }) as unknown as number[];
+      console.log(`[TerminalManager] Scrollback for ${id}: ${Array.isArray(scrollback) ? scrollback.length : 'N/A'} bytes`);
+      if (Array.isArray(scrollback) && scrollback.length > 0) {
+        h.queue.push(new Uint8Array(scrollback));
+      }
+    } catch (err) {
+      console.warn(`[TerminalManager] Scrollback failed for ${id}:`, err);
+    }
+  },
+
+  /** Legacy attach (kept for API compat) */
+  attach(id: string, _onOutput: (chunk: number[]) => void, onExit: () => void): void {
+    const h = TerminalManager.handles.get(id);
+    if (!h || h.attached) return;
+    h.attached = true;
+    h.onExit = onExit;
+  },
+
+  get(id: string): Handle | undefined {
+    return TerminalManager.handles.get(id);
+  },
+
+  all(): Handle[] {
+    return Array.from(TerminalManager.handles.values());
+  },
+
+  async write(id: string, data: string): Promise<void> {
+    const h = TerminalManager.handles.get(id);
+    if (!h) return;
+    await ensureTauri();
+    const bytes = Array.from(new TextEncoder().encode(data));
+    try {
+      await cachedInvoke('terminal_write', { id, data: bytes });
+    } catch {}
+  },
+
+  async resize(id: string, cols: number, rows: number): Promise<void> {
+    await ensureTauri();
+    try {
+      await cachedInvoke('terminal_resize', { id, cols, rows });
+    } catch {}
+  },
+
+  async setVisible(id: string, visible: boolean): Promise<void> {
+    await ensureTauri();
+    try {
+      await cachedInvoke('terminal_set_visible', { id, visible });
+    } catch {}
+  },
+
+  async setFocus(id: string, focused: boolean): Promise<void> {
+    await ensureTauri();
+    try {
+      await cachedInvoke('terminal_set_focus', { id, focused });
+    } catch {}
+  },
+
+  /**
+   * Fit a terminal to the CURRENT size of its host element, but ONLY when the
+   * host is actually visible (not parked in the hidden pool). Sizes are
+   * re-measured, so it's safe to call on ResizeObserver events, window resizes,
+   * and TUI transitions. When the host is parked, this is a no-op — a stale
+   * anchor can never resize a terminal that a different anchor owns.
+   */
+  fitNow(id: string): boolean {
+    const h = TerminalManager.handles.get(id);
+    if (!h) return false;
+    // Ownership guard: only fit when the host div is a live child of its
+    // current container (i.e. visible). The hidden pool host is parked at
+    // left:-99999px and must NOT be measured/fitted.
+    if (!h.host.isConnected) return false;
+    const fitAddon = (h.host as any).__ttoFitAddon as
+      | { fit(): void }
+      | undefined;
+    if (!fitAddon) return false;
+    try {
+      fitAddon.fit();
+      return true;
     } catch {
-      return null;
+      // DOM not ready (host hidden/detached) — harmless, try again next event.
+      return false;
     }
-  }
+  },
 
-  sendCommand(sessionId: string, command: string): void {
-    // Guarantee Claude Code launches a fresh session (strips resume flags).
-    // This central dispatch covers every sendCommand caller (workspace launch,
-    // quick-launch, task center) with the native Rust PTY path that bypasses
-    // the backend normalizer. Harmless & idempotent for non-claude commands.
-    tauri.sendCommand(sessionId, normalizeClaudeFresh(command)).catch(() => {});
-  }
+  /** True when the terminal's host is currently a child of the given anchor. */
+  isOwnedBy(id: string, container: HTMLElement): boolean {
+    const h = TerminalManager.handles.get(id);
+    return !!h && h.host.parentElement === container;
+  },
 
-  resize(sessionId: string, cols: number, rows: number): void {
-    tauri.resize(sessionId, cols, rows).catch(() => {});
-  }
+  _listeners: new Set<(id: string) => void>(),
+  _notify(id: string): void { for (const l of TerminalManager._listeners) l(id); },
+  onRegister(fn: (id: string) => void): () => void {
+    TerminalManager._listeners.add(fn);
+    for (const id of TerminalManager.registered) fn(id);
+    return () => { TerminalManager._listeners.delete(fn); };
+  },
 
-  setTitle(sessionId: string, title: string): void {
-    tauri.setTitle(sessionId, title).catch(() => {});
-  }
+  // ── Status tracking (ported from src-legacy) ────────────────────────
 
-  setTui(sessionId: string, active: boolean): void {
-    // Notify the renderer owner (App layout) on TUI transitions — used for
-    // auto-expanding the pane so the CLI gets a full-workspace canvas.
-    const handle = this.renderers.get(sessionId);
-    if (handle) {
-      handle.tuiActive = active;
-      handle.onTuiChange?.(active);
+  /** Mark a session as TUI active/inactive. Fires onTuiChange callback. */
+  setTui(id: string, active: boolean): void {
+    const h = TerminalManager.handles.get(id);
+    if (h) {
+      h.tuiActive = active;
+      h.onTuiChange?.(active);
     }
-    tauri.setTui(sessionId, active).catch(() => {});
-  }
+    // Notify Rust so the scheduler knows the presentation context
+    ensureTauri().then(() => {
+      try { cachedInvoke('terminal_set_tui', { id, tui: active }); } catch {}
+    }).catch(() => {});
+  },
 
-  /** Whether a session is currently in an alternate-screen TUI (full-screen CLI
-   *  like opencode / vim / htop) — a key signal for "asking a question". */
-  isTui(sessionId: string): boolean {
-    return this.renderers.get(sessionId)?.tuiActive ?? false;
-  }
+  /** Whether a session is in an alternate-screen TUI (opencode/vim/htop). */
+  isTui(id: string): boolean {
+    return TerminalManager.handles.get(id)?.tuiActive ?? false;
+  },
 
   /** Unix ms of the last terminal output delivered to xterm (0 = unknown). */
-  outputAt(sessionId: string): number {
-    return this.renderers.get(sessionId)?.lastOutputAt ?? 0;
-  }
+  outputAt(id: string): number {
+    return TerminalManager.handles.get(id)?.lastOutputAt ?? 0;
+  },
 
-  /** True if the session produced terminal output within the given window. */
-  recentlyActive(sessionId: string, windowMs = 4000): boolean {
-    const handle = this.renderers.get(sessionId);
-    if (!handle) return false;
-    return Date.now() - handle.lastOutputAt < windowMs;
-  }
+  /** True if the session produced output within the given window. */
+  recentlyActive(id: string, windowMs = 4000): boolean {
+    const h = TerminalManager.handles.get(id);
+    if (!h) return false;
+    return Date.now() - h.lastOutputAt < windowMs;
+  },
 
-  /** Last N rendered lines of a session's active xterm buffer (for showing the
-   *  question text while a CLI awaits input). Empty when unavailable. */
-  lastLines(sessionId: string, n = 3): string[] {
-    const handle = this.renderers.get(sessionId);
-    if (!handle) return [];
+  /** Last N rendered lines of a session's active xterm buffer. */
+  lastLines(id: string, n = 3): string[] {
+    const h = TerminalManager.handles.get(id);
+    if (!h) return [];
     try {
-      const buf = handle.term.buffer.active;
+      const buf = h.term.buffer.active;
       const out: string[] = [];
       for (let i = buf.length - 1; i >= Math.max(0, buf.length - n); i--) {
         out.unshift(buf.getLine(i)?.translateToString(true) ?? '');
@@ -293,44 +295,5 @@ class TerminalManagerImpl {
     } catch {
       return [];
     }
-  }
-
-  setFocus(sessionId: string, focused: boolean): void {
-    const handle = this.renderers.get(sessionId);
-    if (handle) handle.focused = focused;
-    tauri.setFocus(sessionId, focused).catch(() => {});
-  }
-
-  setVisible(sessionId: string, visible: boolean): void {
-    const handle = this.renderers.get(sessionId);
-    if (handle) handle.visible = visible;
-    tauri.setVisible(sessionId, visible).catch(() => {});
-  }
-
-  /** Watchdog recovery: recreate the renderer (spec §9/§28). */
-  recover(sessionId: string): void {
-    const handle = this.renderers.get(sessionId);
-    if (!handle) return;
-    // Detach from Rust (session keeps running), reset queue state.
-    this.detach(sessionId).catch(() => {});
-    handle.queue.reset();
-    // The owning React component re-registers via register() when it detects
-    // the recovery flag; meanwhile the Rust side re-buffers output.
-    handle.attached = false;
-  }
-
-  async diagnostics(): Promise<unknown[]> {
-    try {
-      const diags = await tauri.diagnostics();
-      return diags.map((d) => ({
-        ...d,
-        frontend_dropped: this.renderers.get(d.id)?.queue.dropped ?? 0,
-        frontend_flushed: this.renderers.get(d.id)?.queue.flushed ?? 0,
-      }));
-    } catch {
-      return [];
-    }
-  }
-}
-
-export const TerminalManager = new TerminalManagerImpl();
+  },
+};
