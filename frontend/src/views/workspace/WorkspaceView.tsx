@@ -11,7 +11,6 @@ import { deriveTaskStatus, statusLabel, minTerminal } from '@/lib/status';
 import { TerminalSquare, Columns, X } from 'lucide-react';
 import { TaskInput } from '@/components/ui/TaskInput';
 import { TokenUsageView } from '@/components/ui/TokenUsage';
-import { TerminalInput } from '@/components/terminal/TerminalInput';
 
 interface Props {
   activeWorkspace?: Workspace;
@@ -142,8 +141,6 @@ export function WorkspaceView({
             }}>
               <TerminalAnchor sessionId={focusedTerminal} />
             </div>
-            {/* Command input bar */}
-            {viewMode === 'focus' && <TerminalInput sessionId={focusedTerminal} />}
           </>
         ) : (
           <div style={{
