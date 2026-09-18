@@ -260,7 +260,7 @@ export const TerminalManager = {
     }
     // Notify Rust so the scheduler knows the presentation context
     ensureTauri().then(() => {
-      try { cachedInvoke('terminal_set_tui', { id, tui: active }); } catch {}
+      try { cachedInvoke('terminal_set_tui', { id, active }); } catch {}
     }).catch(() => {});
   },
 

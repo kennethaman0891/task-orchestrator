@@ -65,7 +65,7 @@ export const tauri = {
 
   setTitle: (id: string, title: string) => invoke('terminal_set_title', { id, title }),
 
-  setTui: (id: string, tui: boolean) => invoke('terminal_set_tui', { id, tui }),
+  setTui: (id: string, tui: boolean) => invoke('terminal_set_tui', { id, active: tui }),
 
   setFocus: (id: string, focused: boolean) => invoke('terminal_set_focus', { id, focused }),
 
