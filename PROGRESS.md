@@ -43,11 +43,12 @@ backend/
 - [x] **C6 - Path Traversal Vulnerability**: Fixed `_remote_list_files()` to use `relative_to()` instead of `startswith()`
 - [x] **C1 - Hardcoded paths**: Verified no hardcoded `/Users/kennethaman` paths in frontend
 - [x] **C2 - FileBrowser rename**: Verified no `prompt()` usage found
-- [ ] H4 - WebSocket poll redundancy (documented)
-- [ ] H5 - Keyboard shortcuts in inputs (documented)
-- [ ] H6 - Fire-and-forget tasks (task_manager.py created, needs integration)
-- [ ] H7 - Cache eviction (documented)
-- [ ] H9 - Synchronous subprocess calls (documented)
+- [x] **H4 - WebSocket poll redundancy**: Already fixed - polling only when WS not connected
+- [ ] **H5 - Keyboard shortcuts in inputs**: Need to verify current state
+- [ ] **H6 - Fire-and-forget tasks**: task_manager.py created, partial integration needed
+- [x] **H7 - Cache eviction**: Already implemented for orchestrations and completion_watch
+- [x] **H9 - Synchronous subprocess calls**: Fixed by wrapping with asyncio.to_thread()
+- [x] **Terminal IPC parameter mismatches**: Fixed workspace_id, on_output, on_exit
 
 ---
 
