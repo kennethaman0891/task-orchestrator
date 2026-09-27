@@ -16,7 +16,6 @@ import {
   newWorkspace, type Workspace, type View, type Pane, type TemplateKey,
 } from '@/lib/workspace';
 import { TerminalPool } from '@/components/terminal/TerminalPool';
-import { TopBar } from '@/components/shell/TopBar';
 import { Sidebar } from '@/components/shell/Sidebar';
 import { WorkspaceView } from '@/views/workspace/WorkspaceView';
 import { GridView } from '@/views/grid/GridView';
@@ -28,7 +27,7 @@ import { AgentView } from '@/views/agent/AgentView';
 import { DevicesView } from '@/views/devices/DevicesView';
 import { DjangoView } from '@/views/django/DjangoView';
 import { useTerminals } from '@/hooks/useTerminals';
-import { useTerminalState } from '@/hooks/useTerminalState';
+import { putFile } from '@/lib/api';
 import type { NativeSessionEntry, UnifiedTerminal } from '@/types';
 
 export default function App() {
@@ -36,7 +35,6 @@ export default function App() {
 
   // ── Sidecar data (tasks, tokens, opencode status) ──
   const { terminals: sidecarTerminals, tokenUsage: sidecarTokenUsage } = useTerminals();
-  const terminalState = useTerminalState();
 
   const [workspaces, setWorkspaces] = useState<Workspace[]>(() => loadWorkspaces());
   const [activeWsId, setActiveWsId] = useState<string>(() => loadActiveWsId());
@@ -45,6 +43,10 @@ export default function App() {
   const [focusedTerminal, setFocusedTerminal] = useState<string | null>(null);
   const [nativeSessions, setNativeSessions] = useState<NativeSessionEntry[]>([]);
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
+  // True ONLY once terminal_list returned a valid array. `[]` is a legitimate
+  // answer ("no sessions exist"); a rejected invoke is not — we must never
+  // treat a failed fetch as evidence that every session is dead.
+  const [sessionsFetched, setSessionsFetched] = useState(false);
   const [toast, setToast] = useState<{ msg: string; error: boolean } | null>(null);
 
   // ── Workspace-level UI state ──
@@ -87,7 +89,7 @@ export default function App() {
         bootCreated.current.add(pane.id);
         try {
           console.log(`[App] Creating PTY for pane ${pane.id} in workspace ${ws.id}...`);
-          const created = await tauri.create(ws.projectPath || undefined, ws.id);
+          const created = await tauri.create(ws.projectPath || undefined, ws.id, undefined, undefined, ws.command || undefined);
           const result = created as { id?: string; tty?: string };
           const sid = result?.id || result?.tty;
           console.log(`[App] PTY created: id=${result?.id} tty=${result?.tty} → sid=${sid}`);
@@ -130,6 +132,7 @@ export default function App() {
         console.log(`[App] Initial session list: ${Array.isArray(sessions) ? sessions.length : 'N/A'} sessions`);
         if (Array.isArray(sessions)) {
           setNativeSessions(sessions as unknown as NativeSessionEntry[]);
+          setSessionsFetched(true);
         }
       } catch (err) {
         console.error('[App] Initial session list FAILED:', err);
@@ -214,20 +217,61 @@ export default function App() {
 
   // ── All session IDs for terminal pool (canonical key = Rust session ID) ──
   const allSessionIds = useMemo(() => {
+    // Gated on sessionsLoaded and filtered to ids Rust still knows about.
+    // pane.tty is persisted in localStorage across launches while Rust mints a
+    // fresh id on every boot, so a pre-restart id ("t-47") is a corpse — feeding
+    // it to the pool creates an xterm that can only ever report
+    // "no session t-47".
+    if (!sessionsLoaded) return [];
+    const live = new Set(nativeSessions.map((s) => s.id).filter(Boolean));
+    if (live.size === 0) return Array.from(live);
     const ids = new Set<string>();
     // Workspace panes hold the Rust session ID as pane.tty (set by boot effect)
     for (const ws of workspaces) {
       for (const p of ws.panes) {
-        if (p.tty) ids.add(p.tty);
+        if (p.tty && live.has(p.tty)) ids.add(p.tty);
       }
     }
     // Native sessions: prefer the Rust session id (s.id), NOT the OS tty (s.tty)
     for (const s of nativeSessions) {
       if (s.id) ids.add(s.id);
     }
-    if (focusedTerminal) ids.add(focusedTerminal);
+    if (focusedTerminal && live.has(focusedTerminal)) ids.add(focusedTerminal);
     return Array.from(ids);
-  }, [workspaces, focusedTerminal, nativeSessions]);
+  }, [workspaces, focusedTerminal, nativeSessions, sessionsLoaded]);
+
+  // ── One-time purge of dead pane.tty values ──
+  //
+  // Without this a pane whose persisted tty is from a previous run keeps
+  // pointing at a session Rust has already discarded. The boot effect only
+  // spawns a PTY when tty is null, so that pane stayed BLANK forever and
+  // re-failed its attach on every cycle.
+  const stalePurged = useRef(false);
+  useEffect(() => {
+    if (!isTauri() || !sessionsLoaded || stalePurged.current) return;
+    // Wait for a *confirmed* list. A rejected terminal_list leaves
+    // nativeSessions empty but proves nothing about which ids are dead, and
+    // purging then would tear down and respawn every healthy terminal.
+    if (!sessionsFetched) return;
+    const live = new Set(nativeSessions.map((s) => s.id).filter(Boolean));
+    let staleFound = false;
+    for (const ws of workspaces) {
+      for (const p of ws.panes) {
+        if (p.tty && !live.has(p.tty)) { staleFound = true; break; }
+      }
+      if (staleFound) break;
+    }
+    if (!staleFound) { stalePurged.current = true; return; }
+    stalePurged.current = true;
+    console.log('[App] Purging stale pane.tty values (session ids from a previous run)');
+    setWorkspaces((prev) =>
+      prev.map((w) => ({
+        ...w,
+        panes: w.panes.map((p) => (p.tty && !live.has(p.tty) ? { ...p, tty: null } : p)),
+      })),
+    );
+    if (focusedTerminal && !live.has(focusedTerminal)) setFocusedTerminal(null);
+  }, [sessionsLoaded, sessionsFetched, nativeSessions, workspaces, focusedTerminal]);
 
   // ── Workspace handlers ──
   const handleNewWorkspace = useCallback(() => {
@@ -235,8 +279,7 @@ export default function App() {
   }, []);
 
   const handleCreateWorkspace = useCallback((config: { projectPath?: string; template: TemplateKey; command?: string }) => {
-    const ws = newWorkspace(undefined, config.template);
-    if (config.projectPath) ws.projectPath = config.projectPath;
+    const ws = newWorkspace(undefined, config.template, config.projectPath);
     if (config.command) ws.command = config.command;
     setWorkspaces((prev) => [...prev, ws]);
     setActiveWsId(ws.id);
@@ -256,7 +299,13 @@ export default function App() {
   }, []);
 
   const handleSetProjectPath = useCallback((id: string, path: string) => {
-    setWorkspaces((prev) => prev.map((w) => w.id === id ? { ...w, projectPath: path } : w));
+    setWorkspaces((prev) => prev.map((w) => {
+      if (w.id !== id) return w;
+      // Auto-rename workspace to match the project directory basename so the
+      // sidebar label stays in sync with what the user actually opened.
+      const basename = path.split('/').filter(Boolean).pop() || path;
+      return { ...w, projectPath: path, name: basename };
+    }));
   }, []);
 
   const handleOpenFile = useCallback((_path: string, _name: string) => {
@@ -268,24 +317,17 @@ export default function App() {
     if (activeFile === path) setActiveFile(null);
   }, [activeFile]);
 
+  const handleSaveFile = useCallback(async (path: string, content: string) => {
+    await putFile(path, content);
+    setOpenFiles((prev) => prev.map((f) => f.path === path ? { ...f, dirty: false } : f));
+  }, []);
+
   return (
     <div style={{
       height: '100vh', display: 'flex', flexDirection: 'column',
       background: t.colors.bg.primary, color: t.colors.text.primary,
       fontFamily: t.fontFamily.sans,
     }}>
-      <TopBar
-        workspaces={workspaces}
-        activeId={activeWsId}
-        view={view}
-        sidebarOpen={sidebarOpen}
-        connected={connected}
-        onToggleSidebar={() => setSidebarOpen((o) => !o)}
-        onSelectWorkspace={setActiveWsId}
-        onNewWorkspace={handleNewWorkspace}
-        onCloseWorkspace={handleCloseWorkspace}
-        onView={setView}
-      />
       <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
         {sidebarOpen && (
           <Sidebar
@@ -298,13 +340,20 @@ export default function App() {
             onCloseWorkspace={handleCloseWorkspace}
             onNewWorkspace={handleNewWorkspace}
             onOpenFile={handleOpenFile}
+            view={view}
+            onView={setView}
+            connected={connected}
+            sidebarOpen={sidebarOpen}
+            onToggleSidebar={() => setSidebarOpen((o) => !o)}
+            gridMode="auto"
+            onSetGridMode={() => {}}
           />
         )}
         <main style={{
           flex: 1, display: 'flex', flexDirection: 'column',
           overflow: 'hidden', minWidth: 0,
         }}>
-          <TerminalPool sessionIds={allSessionIds} view={view} />
+          <TerminalPool sessionIds={allSessionIds} />
           {view === 'workspace' && (
             <WorkspaceView
               activeWorkspace={activeWorkspace}
@@ -323,6 +372,9 @@ export default function App() {
               onSetGotoNonce={setGotoNonce}
               onToast={(m, e) => setToast({ msg: m, error: !!e })}
               onSetProjectPath={handleSetProjectPath}
+              onAddPane={() => {}}
+              onRemovePane={() => {}}
+              onSaveFile={handleSaveFile}
             />
           )}
           {view === 'grid' && (
@@ -336,6 +388,8 @@ export default function App() {
               onSelectPane={setSelectedPane}
               onToast={(m, e) => setToast({ msg: m, error: !!e })}
               onOpenFile={handleOpenFile}
+              onAddPane={() => {}}
+              onRemovePane={() => {}}
             />
           )}
           {view === 'wizard' && (

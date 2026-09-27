@@ -22,6 +22,7 @@ export interface Workspace {
   gridFocusMode?: boolean;
   trackCols?: number[];
   trackRows?: number[];
+  skipWelcomeBanner?: boolean;
 }
 
 export type View = 'workspace' | 'grid' | 'kanban' | 'cards' | 'planner' | 'ide' | 'agent' | 'devices' | 'django-reviewer' | 'wizard';
@@ -79,14 +80,27 @@ export function gridMins(mode: GridMode): { minW: number; minH: number } {
   }
 }
 
-export function newWorkspace(name?: string, template: TemplateKey = 4): Workspace {
+// Counter for generating sequential workspace names when no project path is given
+let _workspaceCounter = 1;
+
+export function newWorkspace(name?: string, template: TemplateKey = 4, projectPath?: string): Workspace {
   const cols = templateCols(template);
   const rows = Math.max(1, Math.ceil(template / cols));
   const id = `ws-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const colors = ['#4a9eff', '#22c55e', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#f97316'];
+
+  // Derive a meaningful name: project path basename > explicit name > sequential counter
+  let wsName = name;
+  if (!wsName && projectPath) {
+    wsName = projectPath.split('/').filter(Boolean).pop() || projectPath;
+  }
+  if (!wsName) {
+    wsName = `Workspace ${_workspaceCounter++}`;
+  }
+
   return {
     id,
-    name: name || `Workspace ${id.slice(-4)}`,
+    name: wsName,
     color: colors[Math.floor(Math.random() * colors.length)],
     template,
     panes: Array.from({ length: template }, (_, i) => ({
@@ -95,6 +109,7 @@ export function newWorkspace(name?: string, template: TemplateKey = 4): Workspac
     })),
     autoExpandTui: true,
     layoutMode: 'auto',
+    skipWelcomeBanner: true,
     trackCols: Array.from({ length: cols }, () => 1),
     trackRows: Array.from({ length: rows }, () => 1),
   };
