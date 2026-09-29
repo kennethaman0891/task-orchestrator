@@ -1,3 +1,4 @@
+// tto — IDE view (stub implementation)
 'use client';
 
 import { useTheme } from '@/contexts/ThemeContext';
@@ -6,7 +7,6 @@ import type { Workspace } from '@/lib/workspace';
 
 interface Props {
   activeWorkspace?: Workspace;
-  workspaces: Workspace[];
   terminals: Record<string, UnifiedTerminal>;
   openFiles: { path: string; name: string; dirty?: boolean }[];
   activeFile: string | null;
@@ -18,10 +18,15 @@ interface Props {
   onToast: (msg: string, error?: boolean) => void;
 }
 
-export function IDEView({ activeWorkspace, terminals, openFiles, activeFile, onToast }: Props) {
+export function IDEView(_p: Props) {
   const { theme: t } = useTheme();
+  void _p;
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: t.spacing.md, color: t.colors.text.muted }}>
+    <div style={{
+      flex: 1, display: 'flex', flexDirection: 'column',
+      alignItems: 'center', justifyContent: 'center',
+      gap: t.spacing.md, color: t.colors.text.muted,
+    }}>
       <div style={{ fontSize: '48px' }}>💻</div>
       <h2 style={{ margin: 0, fontSize: t.fontSize.xxl, color: t.colors.text.primary }}>IDE View</h2>
       <p style={{ margin: 0, fontSize: t.fontSize.sm }}>Code editor with file tree — coming soon</p>

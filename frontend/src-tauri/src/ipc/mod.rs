@@ -20,8 +20,9 @@ pub async fn terminal_create(
     workspace_id: Option<String>,
     cols: Option<u16>,
     rows: Option<u16>,
+    command: Option<String>,
 ) -> Result<SessionMeta, String> {
-    eprintln!("[IPC] terminal_create cwd={:?} ws_id={:?} cols={} rows={}", cwd, workspace_id, cols.unwrap_or(120), rows.unwrap_or(30));
+    eprintln!("[IPC] terminal_create cwd={:?} ws_id={:?} cols={} rows={} cmd={:?}", cwd, workspace_id, cols.unwrap_or(120), rows.unwrap_or(30), command);
     // Async command: runs on the Tauri worker runtime, NOT the main (UI) thread.
     // This keeps PTY process spawn + the `ps` tty lookup (pty::tty_for_pid)
     // from blocking the webview and causing "Not Responding" freezes on create.
@@ -30,6 +31,7 @@ pub async fn terminal_create(
         workspace_id.unwrap_or_default(),
         cols.unwrap_or(120),
         rows.unwrap_or(30),
+        command,
     );
     eprintln!("[IPC] terminal_create result: {:?}", result.as_ref().map(|m| &m.id).unwrap_or(&"ERROR".to_string()));
     result
@@ -433,6 +435,11 @@ pub async fn django_fix(project_path: String) -> Result<crate::django::FixReport
 #[tauri::command]
 pub async fn django_run_checks(project_path: String) -> Result<crate::django::CheckResults, String> {
     crate::django::executor::run_checks(&project_path)
+}
+
+#[tauri::command]
+pub fn django_check_python() -> bool {
+    crate::django::executor::check_django_available()
 }
 
 #[tauri::command]

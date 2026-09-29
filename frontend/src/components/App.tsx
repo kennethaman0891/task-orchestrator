@@ -329,8 +329,7 @@ export default function App() {
       fontFamily: t.fontFamily.sans,
     }}>
       <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
-        {sidebarOpen && (
-          <Sidebar
+        <Sidebar
             workspaces={workspaces}
             activeId={activeWsId}
             activeWorkspace={activeWorkspace}
@@ -348,7 +347,7 @@ export default function App() {
             gridMode="auto"
             onSetGridMode={() => {}}
           />
-        )}
+        
         <main style={{
           flex: 1, display: 'flex', flexDirection: 'column',
           overflow: 'hidden', minWidth: 0,

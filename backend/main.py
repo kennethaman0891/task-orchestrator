@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tto-web backend - FastAPI + WebSocket server for Terminal Task Orchestrator."""
+"""DPO backend - FastAPI + WebSocket server for Terminal Task Orchestrator."""
 import asyncio
 import base64
 import io
@@ -36,6 +36,32 @@ else:
     fcntl = None  # type: ignore[misc]
     pty = None  # type: ignore[misc]
     termios = None  # type: ignore[misc]
+
+
+def _ensure_path_environment() -> None:
+    """Ensure PATH includes standard tool directories on macOS and Linux,
+    even when launched from a GUI app environment (like /Applications/tto.app)
+    which defaults to a restricted system-only PATH."""
+    extra_dirs = [
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+        os.path.expanduser("~/.local/bin"),
+        os.path.expanduser("~/.cargo/bin"),
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    ]
+    cur_dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    for d in extra_dirs:
+        if os.path.isdir(d) and d not in cur_dirs:
+            cur_dirs.insert(0, d)
+    os.environ["PATH"] = os.pathsep.join(cur_dirs)
+
+
+_ensure_path_environment()
 
 
 def _load_dotenv_file() -> None:
@@ -92,7 +118,7 @@ from file_watcher import watch_directory, stop_watching, get_workspace_root
 # Import blocked-path fragments for file endpoint protection
 from remote.config import BLOCKED_PATH_FRAGMENTS
 
-STATE_DIR = Path.home() / ".tto-web"
+STATE_DIR = Path.home() / ".DPO"
 STATE_FILE = STATE_DIR / "state.json"
 
 CLOSED_GRACE_SECONDS = 30  # how long a missing terminal stays listed before being pruned
@@ -122,7 +148,7 @@ def _run_with_restart(name: str, coro, delay: float = 5):
     return task
 
 
-app = FastAPI(title="tto-web", version="0.1.0")
+app = FastAPI(title="DPO", version="0.1.0")
 
 # CORS + Origin policy.
 #
@@ -137,6 +163,7 @@ _DEFAULT_CORS_ORIGINS = [
     "https://tauri.localhost",  # Tauri production webview (Windows/Linux)
     "http://localhost:1420", "http://127.0.0.1:1420",  # Vite dev (Tauri default)
     "http://localhost:1421", "http://127.0.0.1:1421",  # Vite dev (this project)
+    "http://localhost:5173", "http://127.0.0.1:5173",  # Vite standard dev
     "http://localhost:8765", "http://127.0.0.1:8765",  # dashboard served here
 ]
 _cors_origins = [o.strip() for o in os.getenv("TTO_CORS_ORIGINS", ",".join(_DEFAULT_CORS_ORIGINS)).split(",") if o.strip()]
@@ -1431,44 +1458,59 @@ def terminal_payload(tty: str, t: TerminalState) -> dict:
 def load_state():
     global terminals, token_config, session_links, stored_workspaces
     if STATE_FILE.exists():
-        data = json.loads(STATE_FILE.read_text())
-        for tty, tdata in data.get("terminals", {}).items():
-            terminals[tty] = TerminalState(**tdata)
-            # A fresh app run must NOT resurrect task state — tasks were
-            # delivered to sessions that died with the previous run, so old
-            # tasks/queues/history would reappear as idle work after a
-            # close/reopen. Only the user's per-terminal MODEL preference
-            # survives; everything task-related starts clean.
-            t = terminals[tty]
-            t.current_task = None
-            t.next_task = None
-            t.queue = []
-            # t.history is PERSISTED and restored — it is a log of COMPLETED
-            # work that must survive restarts (the user expects to see every
-            # completed task, even from days ago). Only live session state
-            # (current_task/next_task/queue) starts clean because those tasks
-            # were bound to sessions that died with the previous run.
-            t.session_context = ""
-            t.session_summary = ""
-            t.suggested_task = ""
-            t.applied_model = ""
-            t.live_output = ""
-        if isinstance(data.get("token_config"), dict):
-            # Deep-merge so new default limits/labels survive saved overrides
-            for key, val in data["token_config"].items():
-                if isinstance(val, dict) and isinstance(token_config.get(key), dict):
-                    token_config[key].update(val)
-                else:
-                    token_config[key] = val
-        if isinstance(data.get("session_links"), dict):
-            session_links.update(data["session_links"])
-        if isinstance(data.get("workspaces"), list):
-            stored_workspaces[:] = data["workspaces"]
+        # A SIGKILL mid-write can leave ~/.DPO/state.json truncated, which used
+        # to raise JSONDecodeError straight through startup and take the whole
+        # sidecar down.  Losing persisted state is recoverable; failing to boot
+        # is not — so warn and continue with empty state.
+        try:
+            data = json.loads(STATE_FILE.read_text())
+            for tty, tdata in data.get("terminals", {}).items():
+                terminals[tty] = TerminalState(**tdata)
+                # A fresh app run must NOT resurrect task state — tasks were
+                # delivered to sessions that died with the previous run, so old
+                # tasks/queues/history would reappear as idle work after a
+                # close/reopen. Only the user's per-terminal MODEL preference
+                # survives; everything task-related starts clean.
+                t = terminals[tty]
+                t.current_task = None
+                t.next_task = None
+                t.queue = []
+                # t.history is PERSISTED and restored — it is a log of COMPLETED
+                # work that must survive restarts (the user expects to see every
+                # completed task, even from days ago). Only live session state
+                # (current_task/next_task/queue) starts clean because those tasks
+                # were bound to sessions that died with the previous run.
+                t.session_context = ""
+                t.session_summary = ""
+                t.suggested_task = ""
+                t.applied_model = ""
+                t.live_output = ""
+            if isinstance(data.get("token_config"), dict):
+                # Deep-merge so new default limits/labels survive saved overrides
+                for key, val in data["token_config"].items():
+                    if isinstance(val, dict) and isinstance(token_config.get(key), dict):
+                        token_config[key].update(val)
+                    else:
+                        token_config[key] = val
+            if isinstance(data.get("session_links"), dict):
+                session_links.update(data["session_links"])
+            if isinstance(data.get("workspaces"), list):
+                stored_workspaces[:] = data["workspaces"]
+            # Restore global current workspace
+            if isinstance(data.get("agent_current_ws"), str):
+                global _AGENT_CURRENT_WS
+                _AGENT_CURRENT_WS = data["agent_current_ws"]
+        except (json.JSONDecodeError, KeyError, ValueError) as e:
+            print(f"[WARN] Corrupt state file {STATE_FILE}, starting fresh: {e}",
+                  file=sys.stderr, flush=True)
 
 def save_state():
     STATE_DIR.mkdir(exist_ok=True)
     data = {"terminals": {}, "token_config": token_config,
             "session_links": session_links, "workspaces": stored_workspaces}
+    # Persist global current workspace
+    if _AGENT_CURRENT_WS:
+        data["agent_current_ws"] = _AGENT_CURRENT_WS
     for tty, t in terminals.items():
         td = t.model_dump()
         td.pop("live_output", None)
@@ -2580,7 +2622,7 @@ _TASK_MAX_RUNTIME_S = float(os.environ.get("TTO_TASK_MAX_RUNTIME_S", "3600"))  #
 # xterm pane (incl. the time/date header bar) and POSTs the PNG here; the
 # remote notification loop attaches tty_{task_id}.png to the completion msg.
 SCREENSHOTS_DIR = Path(os.environ.get(
-    "TTO_SCREENSHOTS_DIR", str(Path.home() / "Library" / "Application Support" / "tto" / "screenshots")
+    "DPO_SCREENSHOTS_DIR", str(Path.home() / "Library" / "Application Support" / "tto" / "screenshots")
 ))
 
 
@@ -4769,11 +4811,44 @@ def ensure_embed_session(pane_id: str, cwd: Optional[str] = None) -> str:
         cmd = ["tmux", "new-session", "-d", "-s", session, "-x", "120", "-y", "30"]
         if cwd:
             cmd += ["-c", cwd]
-        subprocess.run(cmd, capture_output=True, timeout=3)
-        # Let the attaching client (browser PTY) control the window size so
-        # TUIs like opencode/claude fit the pane exactly.
-        subprocess.run(["tmux", "set-option", "-t", session, "-g", "window-size", "latest"],
-                       capture_output=True, timeout=2)
+        cmd += [
+            "/usr/bin/env",
+            "COLORTERM=truecolor",
+            "TERM=xterm-256color",
+            "FORCE_COLOR=3",
+            "CLICOLOR=1",
+            "CLICOLOR_FORCE=1",
+            "SHELL=/bin/zsh",
+            "LANG=en_US.UTF-8",
+            "/bin/zsh",
+            "-l",
+        ]
+        tmux_env = dict(os.environ)
+        tmux_env["TERM"] = "xterm-256color"
+        tmux_env["COLORTERM"] = "truecolor"
+        tmux_env["FORCE_COLOR"] = "3"
+        tmux_env["CLICOLOR"] = "1"
+        tmux_env["CLICOLOR_FORCE"] = "1"
+        tmux_env["SHELL"] = "/bin/zsh"
+        subprocess.run(cmd, capture_output=True, timeout=3, env=tmux_env)
+
+        # Configure tmux session options for truecolor (RGB / 24-bit) and dynamic sizing
+        subprocess.run(["tmux", "set-option", "-t", session, "default-terminal", "xterm-256color"], capture_output=True, timeout=2)
+        subprocess.run(["tmux", "set-option", "-ga", "-t", session, "terminal-overrides", ",xterm-256color:Tc,screen-256color:Tc"], capture_output=True, timeout=2)
+        subprocess.run(["tmux", "set-option", "-ga", "-t", session, "terminal-features", ",xterm-256color:RGB,screen-256color:RGB"], capture_output=True, timeout=2)
+        subprocess.run(["tmux", "set-option", "-t", session, "-g", "window-size", "latest"], capture_output=True, timeout=2)
+
+        # Persist truecolor environment variables for any processes spawned inside this tmux session
+        for k, v in [
+            ("COLORTERM", "truecolor"),
+            ("TERM", "xterm-256color"),
+            ("FORCE_COLOR", "3"),
+            ("CLICOLOR", "1"),
+            ("CLICOLOR_FORCE", "1"),
+            ("SHELL", "/bin/zsh"),
+        ]:
+            subprocess.run(["tmux", "set-environment", "-t", session, k, v], capture_output=True, timeout=2)
+
     return session
 
 def _open_real_window(session_name: str) -> Optional[str]:
@@ -4812,11 +4887,20 @@ async def _spawn_pty(session_name: str, cols: int, rows: int) -> tuple[int, asyn
 
     # Keep master blocking — run_in_executor handles the blocking read
     # Spawn tmux attach as a real process attached to the slave PTY
+    env = dict(os.environ)
+    env["TERM"] = "xterm-256color"
+    env["COLORTERM"] = "truecolor"
+    env["FORCE_COLOR"] = "3"
+    env["CLICOLOR"] = "1"
+    env["CLICOLOR_FORCE"] = "1"
+    env["SHELL"] = "/bin/zsh"
+    tmux_bin = shutil.which("tmux") or "/opt/homebrew/bin/tmux" or "tmux"
     proc = await asyncio.create_subprocess_exec(
-        "tmux", "attach", "-t", session_name,
+        tmux_bin, "attach", "-t", session_name,
         stdin=slave_fd,
         stdout=slave_fd,
         stderr=slave_fd,
+        env=env,
         preexec_fn=_setup_ctty,
     )
     os.close(slave_fd)
@@ -5770,6 +5854,9 @@ async def term_websocket(websocket: WebSocket, pane_id: str):
             await websocket.close(code=1008, reason="No tmux session")
             return
         session_name = pane.split(":")[0] if ":" in pane else pane
+    elif pane_id in tmux_pane_targets:
+        pane = tmux_pane_targets[pane_id]
+        session_name = pane.split(":")[0] if ":" in pane else pane
     else:
         session_name = ensure_embed_session(pane_id)
     # Get initial size from first message
@@ -5814,9 +5901,12 @@ async def term_websocket(websocket: WebSocket, pane_id: str):
         last_active: Optional[bool] = None
         while True:
             try:
-                res = subprocess.run(
-                    ["tmux", "list-panes", "-t", session_name, "-F", "#{pane_current_command}"],
-                    capture_output=True, text=True, timeout=2,
+                res = await asyncio.get_event_loop().run_in_executor(
+                    None,
+                    lambda: subprocess.run(
+                        ["tmux", "list-panes", "-t", session_name, "-F", "#{pane_current_command}"],
+                        capture_output=True, text=True, timeout=2,
+                    ),
                 )
                 cmd = (res.stdout or "").strip()
                 base = cmd.split("/")[-1].lower() if cmd else ""
@@ -6172,6 +6262,41 @@ _SESSION_FILE = STATE_DIR / "agent_sessions.json"
 # (Discord user id string), value is the workspace name.
 _AGENT_WS_BY_CHAT: Dict[str, str] = {}
 
+# Global current workspace (fallback when no per-chat dock exists).
+_AGENT_CURRENT_WS: Optional[str] = None
+
+
+def _get_current_ws() -> Optional[str]:
+    """Return the globally current workspace name (global fallback)."""
+    return _AGENT_CURRENT_WS
+
+
+def _set_current_ws(ws_name: str) -> None:
+    """Set the globally current workspace name."""
+    global _AGENT_CURRENT_WS
+    _AGENT_CURRENT_WS = ws_name.strip() if ws_name else None
+    _session_persist()
+
+
+def _resolve_default_workspace() -> Optional[dict]:
+    """Return the default workspace dict for voice/session creation.
+
+    Priority: global current > most-recently-created > first available.
+    """
+    # 1. Global current workspace
+    if _AGENT_CURRENT_WS:
+        ref = _resolve_agent_workspace(_AGENT_CURRENT_WS)
+        if ref:
+            return ref
+    # 2. Most recent from agent_workspaces (disk + stored merge)
+    wss = _agent_workspaces()
+    if wss:
+        return wss[-1]
+    # 3. Fallback to stored_workspaces directly
+    if stored_workspaces:
+        return stored_workspaces[-1]
+    return None
+
 
 def _session_persist() -> None:
     try:
@@ -6456,7 +6581,7 @@ async def _create_agent_session(ws_ref: str, agent: str) -> dict:
     short = _session_assign(real_id)
     # Label the opencode session with the SAME short number used in Discord
     # (/new → #N, /go #N …) so it is instantly identifiable in the Agent
-    # Workspace sidebar while working (e.g. "#1 · build · tto-web").
+    # Workspace sidebar while working (e.g. "#1 · build · DPO").
     ws_name = (ws or {}).get("name") or ws_ref
     if real_id and short is not None:
         try:
@@ -6818,6 +6943,10 @@ def _remote_bridge() -> dict:
         "agent_get_chat_ws": _get_chat_ws,                  # get docked ws for a chat
         "agent_set_chat_ws": _set_chat_ws,                  # set docked ws for a chat
         "agent_resolve_workspace": _resolve_agent_workspace, # ref -> workspace dict
+        # ── Global current workspace (fallback when no per-chat dock) ─────
+        "agent_current_ws": _get_current_ws,                # get global current ws name
+        "agent_set_current_ws": _set_current_ws,            # set global current ws name
+        "resolve_default_workspace": _resolve_default_workspace,  # default ws dict
     }
 
 def _remote_list_files(path: str) -> Optional[dict]:
@@ -6850,6 +6979,17 @@ def _remote_list_files(path: str) -> Optional[dict]:
 async def remote_status_loop():
     """Refresh OpenWA + WhatsApp session status when remote is enabled."""
     while True:
+        # Fast TCP reachability probe BEFORE any OpenWA call.  When nothing is
+        # listening on 2785 the client falls back to blocking urllib retries
+        # with time.sleep, which freezes the entire event loop for seconds on
+        # every tick.  A refused connect returns instantly, so we can cheaply
+        # back off instead of discovering the outage through a 6s stall.
+        try:
+            _sock = socket.create_connection(("127.0.0.1", 2785), timeout=0.5)
+            _sock.close()
+        except (ConnectionRefusedError, OSError, socket.timeout):
+            await asyncio.sleep(30)  # nothing listening — check again in 30s
+            continue
         try:
             if _remote is not None and _remote_cfg is not None and _remote_cfg.enabled:
                 _remote.openwa_client.client.is_available()
@@ -7219,7 +7359,7 @@ def _discover_opencode_pw() -> str:
     if _opencode_pw and now - _opencode_pw_cache_time < 30:
         return _opencode_pw
 
-    # 1. Persisted in ~/.tto-web/opencode-password (written by a launcher).
+    # 1. Persisted in ~/.DPO/opencode-password (written by a launcher).
     try:
         pw_file = STATE_DIR / "opencode-password"
         if pw_file.is_file():
@@ -7656,21 +7796,21 @@ async def opencode_events():
 async def root(path: str):
     # Skip API routes — let them be handled by their specific handlers
     if path.startswith("api/"):
-        return {"message": "tto-web backend running", "docs": "/docs"}
+        return {"message": "DPO backend running", "docs": "/docs"}
     candidate = (frontend_dir / path).resolve()
     if path and candidate.is_file() and candidate.is_relative_to(frontend_dir):
         return FileResponse(candidate)
     index = frontend_dir / "index.html"
     if index.exists():
         return FileResponse(index)
-    return {"message": "tto-web backend running", "docs": "/docs"}
+    return {"message": "DPO backend running", "docs": "/docs"}
 
 
 
 def _kill_zombie_backends(target_port: int) -> None:
     """SIGKILL any orphaned main.py processes still holding `target_port`.
 
-    tto.app respawns the sidecar when it detects a crash or freeze.  If the
+    DPO.app respawns the sidecar when it detects a crash or freeze.  If the
     old process is stuck in STAT U (uninterruptible kernel wait — caused by a
     hung subprocess such as `ps -axo`), it holds the port in ESTABLISHED state
     and the new sidecar is forced onto target_port+1.  The frontend then

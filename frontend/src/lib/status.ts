@@ -59,18 +59,20 @@ export function deriveTaskStatus(
   const now = Date.now();
   // Output flowing within 6s = actively working
   const recentOutput = hasRenderer && now - lastOut < 6000;
-  // Quiet gap 3-20s after output = CLI paused to ask/await input
-  const quietShort = hasRenderer && now - lastOut > 3000 && now - lastOut < 20000;
-  // Question-shaped content on screen
-  const recentLines = hasRenderer ? TerminalManager.lastLines(tty, 3).join(' ') : '';
+  // Quiet gap 1-300s after output = CLI paused to ask/await input.
+  // Lowered start from 2s→1s so ASKING appears sooner; extended end from 60s→300s.
+  const quietWindow = hasRenderer && now - lastOut > 1000 && now - lastOut < 300000;
+  // Question-shaped content on screen (permission/confirm prompts).
+  // Check last 50 lines so prompts that scrolled up are still caught.
+  const recentLines = hasRenderer ? TerminalManager.lastLines(tty, 50).join(' ') : '';
   const bufferAsks =
     /[?]\s*$/.test(recentLines) ||
     /\b(allow|access|permission|permit|proceed|continue|confirm|yes\/no|reject|deny|approve|authori[sz]e)\b/i.test(recentLines);
   const taskInFlight = st.length > 0;
   // Quiet full-screen TUI + active context + visible question = asking
-  const askedQuietly = tui && quietShort && bufferAsks && taskInFlight;
-  // Broader: CLI paused with a question visible
-  const pausedAsking = quietShort && bufferAsks && (taskInFlight || ocState === 'working' || ocState === 'waiting' || claude);
+  const askedQuietly = tui && quietWindow && bufferAsks && taskInFlight;
+  // Broader: CLI paused with a question visible — covers non-TUI prompts too
+  const pausedAsking = quietWindow && bufferAsks && (taskInFlight || ocState === 'working' || ocState === 'waiting' || claude);
 
   // Task reached terminal state
   if (['done', 'completed', 'success', 'succeeded', 'finished'].includes(st)) {
@@ -97,7 +99,7 @@ export function deriveTaskStatus(
   // Claude Code
   if (claude) {
     if (recentOutput) return 'running';
-    if (askedQuietly || pausedAsking) return 'asking';
+    if (askedQuietly || pausedAsking || bufferAsks) return 'asking';
     return 'stopped';
   }
 
@@ -106,7 +108,9 @@ export function deriveTaskStatus(
 
   // Renderer + TUI rear guard
   if (recentOutput) return 'running';
-  if (tui) return now - lastOut > 8000 ? 'stopped' : 'running';
+  if (tui) return now - lastOut > 60000 ? 'stopped' : 'running';
+  // Non-TUI with question in buffer still counts as asking even after quiet window
+  if (bufferAsks && hasRenderer) return 'asking';
 
   return 'stopped';
 }
@@ -115,8 +119,8 @@ export function deriveTaskStatus(
 export function statusLabel(s: TermStatus): { text: string; color: string } {
   switch (s) {
     case 'running':  return { text: 'RUNNING', color: '#22c55e' };
-    case 'asking':   return { text: 'ASKING',  color: '#f59e0b' };
-    case 'stopped':  return { text: 'STOPPED', color: '#6b7280' };
+    case 'asking':   return { text: 'ASKING',  color: '#a855f7' };
+    case 'stopped':  return { text: 'STOPPED', color: '#ef4444' };
     case 'over':     return { text: 'OVER',    color: '#3b82f6' };
     case 'closed':   return { text: 'EXITED',  color: '#ef4444' };
     default:         return { text: 'EMPTY',   color: '#374151' };

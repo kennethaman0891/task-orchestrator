@@ -53,6 +53,60 @@ fn detect_agent(command: &str) -> String {
     String::new()
 }
 
+/// True when `command` actually *invokes* the `claude` binary as the program
+/// being run, rather than merely mentioning it in a string.
+///
+/// `detect_agent` matches on substrings, so commands like
+/// `grep -r claude ~/src` or `cd ~/claude-app && npm test` report agent
+/// "claude" even though nothing launches Claude Code. Appending `--no-banner`
+/// to those corrupts them. This inspects the FIRST token of the LAST
+/// shell-separated segment, so:
+///   `claude --resume`            -> true
+///   `cd ~/proj && claude`        -> true
+///   `sudo claude`                -> true
+///   `grep -r claude .`           -> false
+///   `cd ~/claude-app && npm dev` -> false
+fn invokes_claude(command: &str) -> bool {
+    // Split on shell command separators (covers `&&`, `||`, `|`, `;`) and keep
+    // the last segment — that is the program actually being executed.
+    let last = command
+        .split(|c| c == '|' || c == ';' || c == '&' || c == '\n')
+        .filter(|s| !s.trim().is_empty())
+        .last()
+        .unwrap_or("")
+        .trim();
+
+    let mut tokens = last.split_whitespace();
+    let mut prog = match tokens.next() {
+        Some(t) => t,
+        None => return false,
+    };
+
+    // Step over leading `VAR=value` assignments and common wrappers
+    // (sudo, env, time, nice, nohup) to reach the real program token.
+    loop {
+        let is_env_assign = prog.contains('=') && !prog.starts_with('-');
+        let is_wrapper = matches!(
+            prog.rsplit('/').next(),
+            Some("sudo") | Some("env") | Some("time") | Some("nice") | Some("nohup")
+        );
+        if !is_env_assign && !is_wrapper {
+            break;
+        }
+        prog = match tokens.next() {
+            Some(t) => t,
+            None => return false,
+        };
+    }
+
+    // The basename must be exactly `claude` (or a `claude-*` variant) —
+    // never a substring of a longer word.
+    match prog.rsplit('/').next() {
+        Some(p) => p == "claude" || p.starts_with("claude-"),
+        None => false,
+    }
+}
+
 /// Broader CLI detection — returns a recognizable cli id for ANY terminal
 /// tool the user launches (matches the frontend CliLogo map keys).
 fn detect_cli(command: &str) -> String {
@@ -110,6 +164,7 @@ impl TerminalManager {
         workspace_id: String,
         cols: u16,
         rows: u16,
+        initial_command: Option<String>,
     ) -> Result<SessionMeta, String> {
         let id = self.next_id();
         eprintln!("[MANAGER] create() id={}, cwd={:?}, ws={}", id, cwd, workspace_id);
@@ -167,6 +222,23 @@ impl TerminalManager {
         eprintln!("[MANAGER] insert session={} tty={}", id, meta.tty);
         self.sessions.lock().insert(id.clone(), session);
         let _ = self.app.emit("terminal-updated", ());
+
+        // Inject the initial command (e.g. "claude", "opencode") into the fresh
+        // shell so the user lands directly in their chosen tool instead of a
+        // bare prompt. Only sends when non-empty to preserve the default
+        // behaviour of a plain login shell.
+        if let Some(ref cmd) = initial_command {
+            if !cmd.trim().is_empty() {
+                if let Some(session) = self.sessions.lock().get(&id) {
+                    if let Err(e) = session.send_command(cmd) {
+                        eprintln!("[MANAGER] create() failed to inject initial command for {}: {}", id, e);
+                    } else {
+                        eprintln!("[MANAGER] create() injected initial command '{}' into {}", cmd, id);
+                    }
+                }
+            }
+        }
+
         Ok(meta)
     }
 
@@ -237,14 +309,27 @@ impl TerminalManager {
         }).ok_or_else(|| format!("no session {id}"))?;
         eprintln!("[MANAGER] send_command id={} cmd={:?}", id, command);
         let agent = detect_agent(command);
+        // Auto-append --no-banner only when the command *invokes* claude
+        // (not when it merely mentions it, e.g. `grep -r claude .`).
+        let cmd_to_send = if invokes_claude(command) && !command.contains("--no-banner") {
+            let mut c = command.to_string();
+            if !c.ends_with(' ') {
+                c.push(' ');
+            }
+            c.push_str("--no-banner");
+            eprintln!("[MANAGER] Appended --no-banner to claude command");
+            c
+        } else {
+            command.to_string()
+        };
         if !agent.is_empty() {
             session.meta.lock().agent = agent;
         }
-        let cli = detect_cli(command);
+        let cli = detect_cli(&cmd_to_send);
         if !cli.is_empty() {
             session.meta.lock().cli = cli;
         }
-        let r = session.send_command(command);
+        let r = session.send_command(&cmd_to_send);
         eprintln!("[MANAGER] send_command id={} -> {:?}", id, r.as_ref().err());
         r
     }
@@ -260,14 +345,27 @@ impl TerminalManager {
         for session in sessions.values() {
             if session.meta.lock().tty == tty {
                 let agent = detect_agent(command);
+                // Auto-append --no-banner only when the command *invokes* claude
+                // (not when it merely mentions it, e.g. `grep -r claude .`).
+                let cmd_to_send = if invokes_claude(command) && !command.contains("--no-banner") {
+                    let mut c = command.to_string();
+                    if !c.ends_with(' ') {
+                        c.push(' ');
+                    }
+                    c.push_str("--no-banner");
+                    eprintln!("[MANAGER] Appended --no-banner to claude command");
+                    c
+                } else {
+                    command.to_string()
+                };
                 if !agent.is_empty() {
                     session.meta.lock().agent = agent;
                 }
-                let cli = detect_cli(command);
+                let cli = detect_cli(&cmd_to_send);
                 if !cli.is_empty() {
                     session.meta.lock().cli = cli;
                 }
-                return session.send_command(command);
+                return session.send_command(&cmd_to_send);
             }
         }
         Err(format!("no session with tty {tty}"))

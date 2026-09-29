@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "tto \u2014 Terminal Task Orchestrator",
+        "title": "tto — Terminal Task Orchestrator",
         "width": 1440,
         "height": 900,
         "minWidth": 900,
@@ -21,7 +21,7 @@
         "center": true,
         "backgroundColor": "#000000",
         "dragDropEnabled": true,
-        "devtools": true
+        "devtools": false
       }
     ],
     "security": {
@@ -29,7 +29,12 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "**"
+          "**/Users/*/Documents",
+          "**/Users/*/Desktop",
+          "**/Users/*/Downloads",
+          "**/Users/*/Projects",
+          "**/Users/*/Source",
+          "**/Users/*/workspace"
         ]
       }
     }
@@ -38,8 +43,7 @@
     "active": true,
     "targets": [
       "app",
-      "dmg",
-      "msi"
+      "dmg"
     ],
     "category": "DeveloperTool",
     "icon": [
@@ -52,10 +56,6 @@
     "macOS": {
       "minimumSystemVersion": "10.15",
       "infoPlist": "Info.plist.extra"
-    },
-    "windows": {
-      "wix": null,
-      "nsis": null
     }
   }
 }

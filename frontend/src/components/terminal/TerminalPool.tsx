@@ -6,7 +6,7 @@ import { isTauri as checkTauri } from '@/lib/tauri';
 import { TerminalManager } from '@/terminal/TerminalManager';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import type { View } from '@/lib/workspace';
+
 
 /** Style used when a host div is parked in the hidden pool (never measured). */
 const POOL_HOST_STYLE =
@@ -17,7 +17,6 @@ const ANCHOR_HOST_STYLE = 'position:absolute;left:0;top:0;width:100%;height:100%
 
 interface PoolProps {
   sessionIds: string[];
-  view: View;
 }
 
 /**
@@ -62,6 +61,10 @@ export function TerminalPool({ sessionIds }: PoolProps) {
       return;
     }
     mountedRef.current = true;
+    // Publish the pool root so TerminalAnchor's park() can re-parent hosts
+    // back here (previous park() only restyled the host but left it orphaned
+    // in a removed DOM subtree → disconnected → fitNow bails → blank).
+    TerminalManager.setPoolRoot(containerRef.current);
 
     const currentIds = new Set(sessionIds);
     console.log('[TerminalPool] Effect running, sessionIds:', Array.from(currentIds));
@@ -70,7 +73,12 @@ export function TerminalPool({ sessionIds }: PoolProps) {
     (async () => {
       try {
         const { Terminal } = await import('@xterm/xterm');
-        const { CanvasAddon } = await import('@xterm/addon-canvas');
+        // NOTE: @xterm/addon-canvas is deliberately NOT loaded. xterm 5.5
+        // defaults to the DOM renderer, which is what the stylesheet in
+        // styles.css ("DOM renderer (WebGL disabled)") is authored for. Loading
+        // CanvasAddon opts us back into a canvas rasterizer that garbles
+        // box-drawing / block characters (╔═╗▀█) at small font sizes, which
+        // renders as a stray "box" above the shell prompt.
 
         for (const sessionId of currentIds) {
           if (TerminalManager.has(sessionId)) {
@@ -111,7 +119,7 @@ export function TerminalPool({ sessionIds }: PoolProps) {
           const fitAddon = new FitAddon();
           term.loadAddon(fitAddon);
           term.loadAddon(new WebLinksAddon());
-          try { term.loadAddon(new CanvasAddon()); } catch (e) { console.log(`[TerminalPool] CanvasAddon failed (OK, using DOM renderer):`, e); }
+          // DOM renderer (xterm default) — see the note above. No canvas.
 
           // Create host div, parked off-screen until an anchor claims it
           const host = document.createElement('div');
@@ -130,7 +138,10 @@ export function TerminalPool({ sessionIds }: PoolProps) {
           console.log(`[TerminalPool] Registered ${sessionId} with TerminalManager`);
 
           // Attach to PTY output stream
-          TerminalManager.attachToPty(sessionId).then(() => {
+          TerminalManager.attachToPty(sessionId, () => {
+            // Shell exited — show exit indicator in xterm
+            term.write('\r\n\x1b[90m[Process exited]\x1b[0m\r\n');
+          }).then(() => {
             console.log(`[TerminalPool] attachToPty resolved for ${sessionId}`);
           }).catch((err) => {
             console.error(`[TerminalPool] attachToPty FAILED for ${sessionId}:`, err);
@@ -239,11 +250,7 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
     /** Park the host back in the hidden pool — only if WE still own it. */
     const park = () => {
       if (!TerminalManager.isOwnedBy(sessionId, container)) return;
-      const handle = TerminalManager.get(sessionId);
-      if (!handle) return;
-      handle.host.style.cssText = POOL_HOST_STYLE;
-      TerminalManager.setVisible(sessionId, false);
-      TerminalManager.setFocus(sessionId, false);
+      TerminalManager.park(sessionId);
     };
 
     /** rAF-debounced fit request (ResizeObserver can fire in bursts). */
@@ -322,7 +329,6 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
         flex: 1,
         overflow: 'hidden',
         background: '#0a0a0a',
-        minHeight: '100px',
       }}
     />
   );

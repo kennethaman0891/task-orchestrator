@@ -314,7 +314,7 @@ async fn handle_message(
                 let ws = env.payload.get("workspaceId").and_then(|v| v.as_str()).unwrap_or("remote").to_string();
                 let cwd_owned: Option<String> =
                     if cwd.is_empty() { None } else { Some(cwd.to_string()) };
-                match manager.create(cwd_owned, ws, cols, rows) {
+                match manager.create(cwd_owned, ws, cols, rows, None) {
                     Ok(meta) => Some(meta.id.clone()),
                     Err(e) => {
                         let resp = json!({ "v": 1, "id": env.id, "type": "error",

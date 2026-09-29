@@ -3,7 +3,7 @@
 // Wraps all @tauri-apps/api invoke calls behind a stable facade.
 // ═══════════════════════════════════════════════════════════════════════════
 
-import type { SessionMeta } from '@/types';
+import type { NativeSessionEntry } from '@/types';
 
 function isTauri(): boolean {
   if (typeof window === 'undefined') return false;
@@ -25,12 +25,15 @@ async function listenEvent(event: string, handler: (payload: any) => void): Prom
 
 export const tauri = {
   // Create a new terminal PTY session
-  create: (cwd?: string, workspaceId?: string, cols?: number, rows?: number) =>
-    invoke<SessionMeta>('terminal_create', {
+  create: (cwd?: string, workspaceId?: string, cols?: number, rows?: number, command?: string) =>
+    invoke<NativeSessionEntry>('terminal_create', {
       cwd: cwd || null,
-      workspace_id: workspaceId || null,
+      // Tauri v2 expects camelCase JS keys for snake_case Rust params.
+      // `workspace_id` is silently dropped, so the PTY loses its workspace.
+      workspaceId: workspaceId || null,
       cols: cols || 120,
       rows: rows || 40,
+      command: command || null,
     }),
 
   // Attach to a session's output stream via Tauri Channels
@@ -42,8 +45,8 @@ export const tauri = {
     exitChannel.onmessage = onExit;
     return invoke('terminal_attach', {
       id,
-      on_output: outputChannel,
-      on_exit: exitChannel,
+      onOutput: outputChannel,
+      onExit: exitChannel,
     });
   },
 
@@ -61,7 +64,7 @@ export const tauri = {
 
   restart: (id: string) => invoke('terminal_restart', { id }),
 
-  list: () => invoke<SessionMeta[]>('terminal_list'),
+  list: () => invoke<NativeSessionEntry[]>('terminal_list'),
 
   setTitle: (id: string, title: string) => invoke('terminal_set_title', { id, title }),
 
@@ -109,7 +112,7 @@ export const tauri = {
 
   djangoExtractZip: (path: string) => invoke<{ path: string; name: string }>('django_extract_zip', { path }),
   djangoAnalyze: (path: string) => invoke<any>('django_analyze', { path }),
-  djangoFix: (path: string, issues: any[]) => invoke<any>('django_fix', { path, issues }),
+  djangoFix: (path: string) => invoke<any>('django_fix', { path }),
   djangoRunChecks: (path: string) => invoke<any>('django_run_checks', { path }),
   djangoPackage: (path: string) => invoke<any>('django_package', { path }),
 

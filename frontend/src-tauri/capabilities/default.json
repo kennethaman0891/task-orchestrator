@@ -25,9 +25,6 @@
     "core:webview:allow-internal-toggle-devtools",
     "core:webview:allow-webview-hide",
     "core:webview:allow-webview-show",
-    "shell:allow-open",
-    "shell:allow-spawn",
-    "dialog:default",
     "clipboard-manager:allow-read-text",
     "clipboard-manager:allow-write-text"
   ]

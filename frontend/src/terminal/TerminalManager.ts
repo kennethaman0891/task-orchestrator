@@ -27,6 +27,10 @@ interface Handle {
 let _invoke: ((cmd: string, args?: Record<string, unknown>) => Promise<any>) | null = null;
 let _Channel: (new (...args: any[]) => any) | null = null;
 
+/** Park style — the host is hidden off-screen until an anchor claims it. */
+const POOL_HOST_STYLE =
+  'position:absolute;left:-99999px;top:0;width:800px;height:600px;';
+
 async function ensureTauri() {
   if (_invoke) return;
   const mod = await import('@tauri-apps/api/core');
@@ -43,6 +47,11 @@ function cachedInvoke(cmd: string, args?: Record<string, unknown>): Promise<any>
 export const TerminalManager = {
   handles: new Map<string, Handle>(),
   registered: [] as string[],
+  // Pool container: TerminalPool publishes its hidden div here so park() can
+  // re-parent hosts back into it (the previous park() only restyled the host
+  // but left it orphaned in a removed DOM subtree → isConnected=false → blank).
+  _poolRoot: null as HTMLElement | null,
+  setPoolRoot(el: HTMLElement): void { TerminalManager._poolRoot = el; },
 
   has(id: string): boolean { return TerminalManager.handles.has(id); },
 
@@ -92,6 +101,11 @@ export const TerminalManager = {
     if (h) { h.host.remove(); h.term.dispose(); }
     TerminalManager.handles.delete(id);
     TerminalManager.registered = TerminalManager.registered.filter((r) => r !== id);
+    // Detach from Rust PTY so the output channel is released and output
+    // stops accumulating in the bounded queue.
+    ensureTauri()
+      .then(() => cachedInvoke('terminal_detach', { id }))
+      .catch(() => {});
   },
 
   /**
@@ -139,8 +153,11 @@ export const TerminalManager = {
     try {
       await cachedInvoke('terminal_attach', {
         id,
-        on_output: outputChannel,
-        on_exit: exitChannel,
+        // Tauri v2 maps Rust `on_output` / `on_exit` to camelCase JS keys.
+        // Sending snake_case here silently drops the channels and every
+        // attach fails with "missing required key onOutput" => blank terminal.
+        onOutput: outputChannel,
+        onExit: exitChannel,
       });
       console.log(`[TerminalManager] terminal_attach SUCCESS for ${id}`);
     } catch (err) {
@@ -239,6 +256,23 @@ export const TerminalManager = {
   isOwnedBy(id: string, container: HTMLElement): boolean {
     const h = TerminalManager.handles.get(id);
     return !!h && h.host.parentElement === container;
+  },
+
+  /** Park a host back into the pool container (orphan-safe).
+   *  Previous park() only restyled the host, leaving it orphaned in a
+   *  removed DOM subtree → isConnected=false → fitNow bails → blank. */
+  park(id: string): void {
+    const h = TerminalManager.handles.get(id);
+    if (!h) return;
+    // Already in the pool — nothing to do.
+    if (TerminalManager._poolRoot && h.host.parentElement === TerminalManager._poolRoot) return;
+    const root = TerminalManager._poolRoot;
+    if (root) {
+      root.appendChild(h.host);
+    }
+    h.host.style.cssText = POOL_HOST_STYLE;
+    TerminalManager.setVisible(id, false).catch(() => {});
+    TerminalManager.setFocus(id, false).catch(() => {});
   },
 
   _listeners: new Set<(id: string) => void>(),

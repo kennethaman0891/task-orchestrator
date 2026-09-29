@@ -18,7 +18,7 @@ export interface Tokens {
   tokens_output: number;
   cost: number;
   model: string;
-  session_title: string;
+  session_title?: string;
 }
 
 export interface TerminalEntry {
@@ -82,10 +82,34 @@ export interface TokenTotals {
 }
 
 export interface TokenUsage {
-  models: TokenModel[];
-  totals: TokenTotals;
-  threshold: number;
-  updated_at: number;
+  /** Per-model usage data (keyed by model name/key) */
+  by_model?: Record<string, {
+    tokens_input: number;
+    tokens_output: number;
+    cost: number;
+    sessions: number;
+  }>;
+  /** Per-session usage data (keyed by session ID) */
+  by_session?: Record<string, {
+    tokens_input: number;
+    tokens_output: number;
+    cost: number;
+    model: string;
+    session_title?: string;
+  }>;
+  /** Total tokens used */
+  totals?: {
+    tokens_input: number;
+    tokens_output: number;
+  };
+  /** Total cost in USD */
+  total_cost?: number;
+  /** List of token models (legacy) */
+  models?: TokenModel[];
+  /** Legacy totals (for backwards compatibility) */
+  totals_legacy?: TokenTotals;
+  threshold?: number;
+  updated_at?: number;
 }
 
 export interface OrchestratorSplit {
@@ -186,4 +210,15 @@ export interface Annotation {
   element: InspectedElement;
   userComment: string;
   createdAt: number;
+}
+
+// ── Native Rust Terminal Sessions ─────────────────────────────────────────────
+export interface NativeSessionEntry {
+  id: string;
+  tty: string;
+  agent: string;
+  cli: string;
+  cwd: string;
+  status: string; // running | exited | killed | restarting
+  title: string;
 }

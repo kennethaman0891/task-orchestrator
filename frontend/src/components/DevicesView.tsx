@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { isTauri, tauri, type GatewayIdentity } from '../terminal/channels';
+import { isTauri, tauri } from '../lib/tauri';
+type GatewayIdentity = any;
 
 /**
  * Devices — remote access control plane.
@@ -78,11 +79,11 @@ export function DevicesView({ onToast }: { onToast: (msg: string, error?: boolea
     if (!pairing || !isTauri()) return;
     pollRef.current = setInterval(async () => {
       try {
-        const st = await tauri.gatewayPairStatus(gatewayUrl);
+        const st = await tauri.gatewayPairStatus();
         if (st.status === 'approved') {
           if (pollRef.current) clearInterval(pollRef.current);
           setBusy('claim');
-          const claim = await tauri.gatewayPairClaim(gatewayUrl);
+          const claim = await tauri.gatewayPair(st.code);
           setBusy('');
           if (claim.ok) {
             setPairing(null);

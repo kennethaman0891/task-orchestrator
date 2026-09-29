@@ -11,7 +11,7 @@
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The port the sidecar is actually serving on. Normally 8765; when something
@@ -26,13 +26,38 @@ pub static SIDECAR_PORT: AtomicU16 = AtomicU16::new(8765);
 /// after each respawn (macOS TCC settles in ~15-20 s).
 pub static SIDECAR_LAST_SPAWNED: AtomicU64 = AtomicU64::new(0);
 
+/// Millisecond-precision companion to `SIDECAR_LAST_SPAWNED`. The second
+/// precision value is only used for the coarse respawn cooldown; the TCC
+/// settle window below needs millisecond resolution because it is compared
+/// against a 20 s budget.
+pub static SIDECAR_LAST_SPAWNED_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Millisecond timestamp of the first time we health-verified the CURRENT
+/// sidecar. Used to keep a respawn cooldown for ADOPTED sidecars (started
+/// outside this app, e.g. `./start_server.sh`): those never populate
+/// `SIDECAR_LAST_SPAWNED`, which would otherwise leave the cooldown
+/// permanently disarmed and let every supervisor tick reclaim a healthy
+/// external sidecar. Reset to 0 whenever the sidecar is killed.
+pub static SIDECAR_FIRST_SEEN: AtomicU64 = AtomicU64::new(0);
+
+/// Consecutive supervisor ticks on which the REAL sidecar failed the
+/// TCC-protected-workspace probe. A single "Permission denied" is noise under
+/// macOS TCC; only two back-to-back hard failures justify a kill.
+pub static TCC_CONSECUTIVE_FAILURES: AtomicU32 = AtomicU32::new(0);
+
+/// Milliseconds since the Unix epoch. Centralised so every timestamp in this
+/// module is derived the same way (0 if the system clock predates the epoch).
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// Record that a sidecar was successfully spawned right now.
 fn record_spawn_time() {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    SIDECAR_LAST_SPAWNED.store(now, Ordering::Relaxed);
+    SIDECAR_LAST_SPAWNED.store(now_millis() / 1000, Ordering::Relaxed);
+    SIDECAR_LAST_SPAWNED_MS.store(now_millis(), Ordering::Relaxed);
 }
 
 /// Returns true if at least `SECONDS` seconds have elapsed since the last
@@ -41,16 +66,34 @@ fn record_spawn_time() {
 /// fresh spawn, we wait before killing and respawning again.
 const SIDECAR_RESPAWN_MIN_INTERVAL_SECS: u64 = 30;
 
+/// Grace period after a spawn during which the workspace probe is skipped
+/// entirely. macOS TCC needs 15-20 s to attribute ~/Documents / ~/Desktop /
+/// ~/Downloads to the new process; probing before then only manufactures
+/// false "Permission denied" verdicts.
+const TCC_SETTLE_MS: u64 = 20_000;
+
+/// Minimum spacing between reclaims of an ADOPTED sidecar (one we did not
+/// spawn). With no `SIDECAR_LAST_SPAWNED` to work from, the first-seen clock
+/// keeps a healthy external sidecar alive across 20 s supervisor ticks.
+const SIDECAR_ADOPTED_MIN_INTERVAL_MS: u64 = 15_000;
+
 pub fn can_respawn_now() -> bool {
+    // Own-spawned sidecars use the strict cooldown.
     let last = SIDECAR_LAST_SPAWNED.load(Ordering::Relaxed);
-    if last == 0 {
-        return true; // first-ever spawn — always allow
+    if last != 0 {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        return now.saturating_sub(last) >= SIDECAR_RESPAWN_MIN_INTERVAL_SECS;
     }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    now.saturating_sub(last) >= SIDECAR_RESPAWN_MIN_INTERVAL_SECS
+    // Adopted sidecars: enforce a 15-second minimum between reclaims so we
+    // don't kill a healthy external sidecar on every 20-second tick.
+    let first = SIDECAR_FIRST_SEEN.load(Ordering::Relaxed);
+    if first == 0 {
+        return true; // haven't seen any sidecar yet — allow
+    }
+    now_millis().saturating_sub(first) >= SIDECAR_ADOPTED_MIN_INTERVAL_MS
 }
 
 /// Current sidecar address as `host:port` (re-read each call).
@@ -70,7 +113,7 @@ pub fn is_real_sidecar(addr: &str) -> bool {
         return false;
     };
     use std::io::{Read, Write};
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(2000)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(3000)));
     if stream.write_all(b"GET /api/health HTTP/1.0\r\nHost: localhost\r\n\r\n").is_err() {
         return false;
     }
@@ -169,6 +212,15 @@ fn escape_query(path: &str) -> String {
 /// Only two consecutive hard failures within one call would trigger a kill.
 pub fn workspaces_listable() -> bool {
     let port = SIDECAR_PORT.load(Ordering::Relaxed);
+    // Settling grace period: skip the probe entirely while a freshly-spawned
+    // sidecar is still acquiring its macOS TCC attribution. Every "Permission
+    // denied" observed in this window is an artifact of the OS, not evidence
+    // of a broken sidecar.
+    let last_spawn_ms = SIDECAR_LAST_SPAWNED_MS.load(Ordering::Relaxed);
+    if last_spawn_ms > 0 && now_millis().saturating_sub(last_spawn_ms) < TCC_SETTLE_MS {
+        log("supervisor: inside TCC settle window after spawn — skipping workspace probe");
+        return true;
+    }
     let Some(body) = http_get(port, "/api/workspaces") else {
         // A timeout on the fetch itself does NOT mean TCC is broken — the
         // sidecar may simply be busy (aggregating 250+ terminals, tmux scans,
@@ -205,9 +257,35 @@ pub fn workspaces_listable() -> bool {
         }
         rest = &after[val_start + close..];
     }
-    // Kill only when a clear majority of TCC paths are actually blocked.
-    // A single intermittent denial is noise, not a real TCC problem.
-    blocked_count < total_tcc_paths / 2 + 1
+    // Kill only when a clear majority of TCC paths are actually blocked, and
+    // only on two CONSECUTIVE ticks. The old `blocked < total/2 + 1` test
+    // evaluated to false (kill) for total=1, blocked=1 — a single transient
+    // "Permission denied" was enough to reap the sidecar, which is exactly the
+    // kill loop this module is supposed to avoid.
+    if total_tcc_paths < 2 {
+        // A lone probe is not a majority: no signal to act on.
+        TCC_CONSECUTIVE_FAILURES.store(0, Ordering::Relaxed);
+        return true;
+    }
+    if blocked_count < total_tcc_paths / 2 + 1 {
+        TCC_CONSECUTIVE_FAILURES.store(0, Ordering::Relaxed);
+        // Healthy sidecar: start the clock that `can_respawn_now()` uses to
+        // throttle reclaims of an adopted (externally started) sidecar.
+        if SIDECAR_FIRST_SEEN.load(Ordering::Relaxed) == 0 {
+            SIDECAR_FIRST_SEEN.store(now_millis(), Ordering::Relaxed);
+        }
+        return true;
+    }
+    // Genuinely blocked. One failing tick is not enough — a healthy-but-slow
+    // macOS permission check can look identical for a single tick.
+    let failures = TCC_CONSECUTIVE_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+    if failures >= 2 {
+        log("supervisor: TCC workspace paths blocked on a second consecutive tick — sidecar is TCC-broken");
+        false
+    } else {
+        log("supervisor: TCC workspace paths blocked once — waiting for a second consecutive failure before reclaiming");
+        true
+    }
 }
 
 /// Periodic supervisor tick: verify the sidecar answers health AND can still
@@ -233,6 +311,8 @@ pub fn supervisor_tick() -> Option<Child> {
     } else {
         log("supervisor: sidecar not healthy — reclaiming");
     }
+    // reset: next healthy sidecar gets a fresh clock
+    SIDECAR_FIRST_SEEN.store(0, Ordering::Relaxed);
     kill_stale_sidecars();
     let child = spawn_if_needed();
     if child.is_some() {
@@ -478,8 +558,21 @@ fn kill_stale_sidecars() {
         log(&format!("killing stale sidecar pid {pid}"));
         let _ = Command::new("kill").arg("-TERM").arg(pid).status();
     }
-    // Brief pause to let SIGTERM propagate
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    // Wait up to 3s for the port to actually free, polling every 100ms. A
+    // fixed sleep was a guess: SIGTERM delivery plus socket teardown can
+    // easily outlast 500ms, and spawning into a still-occupied port made the
+    // fresh child fail its health check and die, feeding the kill loop.
+    for _ in 0..30 {
+        let occupied = std::net::TcpStream::connect(format!(
+            "127.0.0.1:{}",
+            SIDECAR_PORT.load(Ordering::Relaxed)
+        ))
+        .is_ok();
+        if !occupied {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 fn log(msg: &str) {

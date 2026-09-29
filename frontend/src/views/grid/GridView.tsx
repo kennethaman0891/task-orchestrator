@@ -1,15 +1,15 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useEffect } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
-import { scrollbarStyle, buttonBase, buttonSize, buttonVariant, badgeBase } from '@/lib/theme';
+import { scrollbarStyle, buttonBase, buttonSize, buttonVariant } from '@/lib/theme';
 import type { UnifiedTerminal } from '@/types';
 import type { Workspace } from '@/lib/workspace';
 import { templateCols, GRID_GAP } from '@/lib/workspace';
 import { TerminalAnchor } from '@/components/terminal/TerminalPool';
-import { isClosed, termName, cleanModel, formatTokens } from '@/lib/format';
+import { isClosed } from '@/lib/format';
 import { deriveTaskStatus, statusLabel, minTerminal } from '@/lib/status';
-import { Maximize2, Minimize2 } from 'lucide-react';
+import { Maximize2, Minimize2, Plus, X } from 'lucide-react';
 
 interface Props {
   activeWorkspace?: Workspace;
@@ -21,18 +21,22 @@ interface Props {
   onSelectPane: (id: string | null) => void;
   onToast: (msg: string, error?: boolean) => void;
   onOpenFile: (path: string, name: string) => void;
+  onAddPane: () => void;
+  onRemovePane: (paneId: string) => void;
 }
 
 export function GridView({
   activeWorkspace, terminals, expandedPane, selectedPane,
-  onExpandPane, onSelectPane,
+  onExpandPane, onSelectPane, onAddPane, onRemovePane,
 }: Props) {
   const { theme: t } = useTheme();
-  // Live status refresh
-  useState(() => {
-    const id = window.setInterval(() => {}, 500);
+  // Live status refresh — re-derives pane status every 500ms so the status
+  // dots track the sidecar without waiting on a push event.
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((v) => v + 1), 500);
     return () => window.clearInterval(id);
-  });
+  }, []);
 
   const gridStyle = useMemo(() => {
     if (!activeWorkspace) return {};
@@ -48,6 +52,22 @@ export function GridView({
     };
   }, [activeWorkspace, t]);
 
+  const panes = activeWorkspace?.panes ?? [];
+
+  // Per-pane derived state. `tick` is a real dependency here — bumping it is
+  // what re-runs `deriveTaskStatus` against the latest terminal data.
+  const paneRows = useMemo(
+    () =>
+      panes.map((pane) => {
+        const entry = pane.tty ? terminals[pane.tty] : undefined;
+        const closed = pane.tty ? isClosed(entry || minTerminal(pane.tty)) : true;
+        const status = pane.tty ? deriveTaskStatus(pane.tty, entry, closed) : 'empty';
+        return { pane, entry, label: statusLabel(status) };
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [panes, terminals, tick]
+  );
+
   if (!activeWorkspace) {
     return (
       <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: t.colors.text.muted }}>
@@ -56,17 +76,21 @@ export function GridView({
     );
   }
 
-  const cols = templateCols(activeWorkspace.template);
-  const panes = activeWorkspace.panes;
-
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       {/* Pane toolbar */}
       <div style={{ display: 'flex', alignItems: 'center', gap: t.spacing.sm, padding: `${t.spacing.xs} ${t.spacing.md}`, borderBottom: `1px solid ${t.colors.border.subtle}`, background: t.colors.bg.secondary, height: '30px', flexShrink: 0 }}>
         <span style={{ fontSize: t.fontSize.xxs, color: t.colors.text.muted }}>
-          {panes.filter((p) => p.tty && terminals[p.tty!] && !isClosed(terminals[p.tty!])).length} live · {panes.length} panes
+          {paneRows.filter((r) => !r.label.text.includes('empty')).length} live · {panes.length} panes
         </span>
         <div style={{ flex: 1 }} />
+        <button
+          onClick={onAddPane}
+          title="Add terminal"
+          style={{ ...buttonBase(t), ...buttonSize(t, 'sm'), ...buttonVariant(t, 'ghost'), fontSize: t.fontSize.xxs }}
+        >
+          <Plus size={10} /> Add
+        </button>
         {expandedPane && (
           <button
             style={{ ...buttonBase(t), ...buttonSize(t, 'sm'), ...buttonVariant(t, 'ghost'), fontSize: t.fontSize.xxs }}
@@ -79,11 +103,9 @@ export function GridView({
       </div>
 
       <div style={gridStyle}>
-        {panes.map((pane) => {
-          const entry = pane.tty ? terminals[pane.tty] : undefined;
-          const closed = pane.tty ? isClosed(entry || minTerminal(pane.tty)) : true;
-          const status = pane.tty ? deriveTaskStatus(pane.tty, entry, closed) : 'empty';
-          const label = statusLabel(status);
+        {paneRows.map(({ pane, label }) => {
+          // Skip empty panes — no point rendering a useless box.
+          if (!pane.tty) return null;
           const isExpanded = expandedPane === pane.id;
           const isSelected = selectedPane === pane.id;
 
@@ -92,6 +114,7 @@ export function GridView({
               key={pane.id}
               style={{
                 display: 'flex', flexDirection: 'column',
+                position: 'relative',
                 border: `1px solid ${isSelected ? t.colors.accent.primary : t.colors.border.subtle}`,
                 borderRadius: '4px',
                 overflow: 'hidden',
@@ -105,44 +128,52 @@ export function GridView({
               onClick={() => onSelectPane(pane.id)}
               title={`${pane.id} — ${label.text}`}
             >
-              {/* Pane header */}
+              {/* Floating controls (top-right). These were a 22px header bar
+                  above the terminal, which read as a stray box over the shell
+                  prompt. Absolutely positioned so they overlay the corner and
+                  take zero vertical space above the prompt. */}
               <div style={{
+                position: 'absolute', top: '4px', right: '4px', zIndex: 10,
                 display: 'flex', alignItems: 'center', gap: '4px',
-                padding: `2px ${t.spacing.sm}`,
-                background: t.colors.bg.tertiary,
-                height: '22px', flexShrink: 0,
-                fontSize: t.fontSize.xxs,
-                color: t.colors.text.secondary,
-                cursor: 'pointer',
-              }}>
-                <span style={{ width: 6, height: 6, borderRadius: '50%', background: label.color, flexShrink: 0 }} title={label.text} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {entry ? termName(entry) : 'empty'}
-                </span>
-                {pane.tty && entry?.agent && (
-                  <span style={{
-                    ...badgeBase(t),
-                    flexShrink: 0,
-                    fontSize: '9px', padding: '0 4px', height: '14px', lineHeight: '14px',
-                  }}>
-                    {cleanModel(entry.agent) || entry.agent}
-                  </span>
-                )}
-                {pane.tty && entry?.tokens?.tokens_input != null && entry.tokens.tokens_input > 0 && (
-                  <span style={{ fontSize: '9px', color: t.colors.text.muted, flexShrink: 0 }}>
-                    {formatTokens(entry.tokens.tokens_input + (entry.tokens.tokens_output || 0))}
-                  </span>
-                )}
-                <div style={{ flex: 1 }} />
-                {/* Quick actions */}
+                opacity: 0.55, transition: 'opacity 0.12s',
+              }}
+                onMouseEnter={(e) => { e.currentTarget.style.opacity = '1'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.opacity = '0.55'; }}
+              >
+                <span
+                  title={label.text}
+                  style={{
+                    width: 6, height: 6, borderRadius: '50%',
+                    background: label.color, flexShrink: 0,
+                    boxShadow: '0 0 3px rgba(0,0,0,0.9)',
+                  }}
+                />
                 {pane.tty && (
                   <span
                     role="button"
                     onClick={(e) => { e.stopPropagation(); onExpandPane(isExpanded ? null : pane.id); }}
-                    style={{ cursor: 'pointer', color: t.colors.text.muted, display: 'flex' }}
+                    style={{
+                      cursor: 'pointer', display: 'flex', alignItems: 'center',
+                      background: 'rgba(10,10,10,0.75)', borderRadius: '3px', padding: '2px',
+                      color: t.colors.text.muted,
+                    }}
                     title={isExpanded ? 'Collapse' : 'Maximize'}
                   >
                     {isExpanded ? <Minimize2 size={10} /> : <Maximize2 size={10} />}
+                  </span>
+                )}
+                {panes.length > 1 && (
+                  <span
+                    role="button"
+                    onClick={(e) => { e.stopPropagation(); onRemovePane(pane.id); }}
+                    style={{
+                      cursor: 'pointer', display: 'flex', alignItems: 'center',
+                      background: 'rgba(10,10,10,0.75)', borderRadius: '3px', padding: '2px',
+                      color: t.colors.text.muted,
+                    }}
+                    title="Close pane"
+                  >
+                    <X size={10} />
                   </span>
                 )}
               </div>
@@ -156,14 +187,7 @@ export function GridView({
                 }}>
                   <TerminalAnchor sessionId={pane.tty} />
                 </div>
-              ) : (
-                <div style={{
-                  flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  color: t.colors.text.muted, fontSize: t.fontSize.xs,
-                }}>
-                  Click to assign terminal
-                </div>
-              )}
+              ) : null}
             </div>
           );
         })}

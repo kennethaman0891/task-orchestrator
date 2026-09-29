@@ -1007,38 +1007,12 @@ h1 {
   min-height: 0;
 }
 
-/* Compact command line + voice button under every grid-view terminal. */
-.ws-pane-input-bar {
-  flex: none;
-  background: #0c0d0c;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
-}
 .ws-pane-input-bar .ws-input {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 3px 8px;
   min-height: 26px;
-}
-.ws-input-voice {
-  flex: none;
-  background: transparent;
-  border: 1px solid #2c302c;
-  border-radius: 5px;
-  color: var(--muted);
-  font-size: 11px;
-  width: 24px;
-  height: 20px;
-  padding: 0;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 0.15s, border-color 0.15s;
-}
-.ws-input-voice:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text);
 }
 .ws-input-voice.listening {
   background: rgba(244, 63, 94, 0.22);
@@ -1093,34 +1067,6 @@ h1 {
    Mirrored, frequency-driven bars (TerminalInput rAF loop) inside a glassy
    pill. The .fallback variant uses a CSS-only bounce when Web Audio is
    unavailable. */
-.ws-eq {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  height: 18px;
-  padding: 2px 6px;
-  flex: none;
-  background: linear-gradient(180deg, rgba(244, 63, 94, 0.1), rgba(244, 63, 94, 0.04));
-  border: 1px solid rgba(244, 63, 94, 0.32);
-  border-radius: 999px;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 0 10px rgba(244, 63, 94, 0.18);
-}
-.ws-eq i {
-  display: block;
-  width: 3px;
-  height: 4px;
-  min-height: 3px;
-  border-radius: 2px;
-  background: linear-gradient(180deg, #fecdd3 0%, #fb7185 45%, #f43f5e 100%);
-  box-shadow: 0 0 5px rgba(244, 63, 94, 0.65);
-}
-/* Center bars read brightest — the energy of the wave. */
-.ws-eq i:nth-last-child(n + 6):nth-child(n + 7) {
-  box-shadow: 0 0 8px rgba(244, 63, 94, 0.85);
-}
 .ws-eq.fallback i {
   height: 4px;
   animation: ws-eq-bounce 0.85s ease-in-out infinite;
@@ -1130,15 +1076,6 @@ h1 {
 }
 .ws-eq.fallback i:nth-child(3n) {
   animation-delay: -0.2s;
-}
-@keyframes ws-eq-bounce {
-  0%,
-  100% {
-    height: 4px;
-  }
-  50% {
-    height: 15px;
-  }
 }
 .ws-pane-term .term-pane {
   border-radius: 0;
@@ -1274,6 +1211,12 @@ h1 {
   padding: 3px 8px;
   font-size: 11px;
 }
+/* Mode-specific minimum pane widths as safety net — ensures panes never
+   shrink below usable size when JS layout is mid-reflow or stale. */
+.ws-grid[data-grid-mode='compact'] .ws-pane { min-width: 260px; }
+.ws-grid[data-grid-mode='auto']    .ws-pane { min-width: 320px; }
+.ws-grid[data-grid-mode='large']   .ws-pane { min-width: 480px; }
+.ws-grid[data-grid-mode='grid']    .ws-pane { min-width: 180px; }
 .ws-pane-expanded {
   grid-column: 1 / -1;
   grid-row: 1 / -1;
@@ -4578,17 +4521,6 @@ h1 {
   flex-wrap: wrap;
 }
 
-/* Toast */
-.toast {
-  position: fixed;
-  bottom: 20px;
-  right: 20px;
-  padding: 10px 16px;
-  border-radius: 8px;
-  font-size: 12px;
-  z-index: 1000;
-  animation: toast-in 0.3s ease;
-}
 .toast.success {
   background: var(--green);
   color: #000;
@@ -4597,17 +4529,6 @@ h1 {
   background: var(--red);
   color: #fff;
 }
-@keyframes toast-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 /* Muted line */
 .muted-line {
   font-size: 10px;
@@ -8084,7 +8005,7 @@ h1 {
 }
 
 .wcp-terminal-dot.stopped {
-  background: #facc15;
+  background: #ef4444;
 }
 
 .wcp-terminal-dot.over {
@@ -8197,8 +8118,8 @@ h1 {
 }
 
 .wcp-terminal-status.stopped {
-  color: #fcd34d;
-  background: rgba(234, 179, 8, 0.12);
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.12);
 }
 
 .wcp-terminal-status.over {
@@ -8297,7 +8218,7 @@ h1 {
 }
 
 .wcp-detail-value.stopped {
-  color: #fcd34d;
+  color: #ef4444;
 }
 
 .wcp-detail-value.over {
@@ -10321,25 +10242,6 @@ h1 {
   padding: 40px;
   text-align: center;
 }
-.ide-welcome-logo {
-  width: 80px;
-  height: 80px;
-  margin-bottom: 8px;
-  border-radius: 18px;
-  box-shadow:
-    0 8px 32px rgba(74, 158, 255, 0.15),
-    0 2px 8px rgba(0, 0, 0, 0.3);
-  animation: ide-welcome-float 3s ease-in-out infinite;
-}
-@keyframes ide-welcome-float {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(-6px);
-  }
-}
 .ide-welcome h1 {
   font-size: 32px;
   font-weight: 300;
@@ -11107,43 +11009,6 @@ h1 {
   pointer-events: none;
   animation: drop-hint-fade 0.2s ease-out;
 }
-@keyframes drop-hint-fade {
-  from {
-    opacity: 0;
-    transform: translateX(-50%) translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(-50%) translateY(0);
-  }
-}
-
-/* ── Pointer-based drag & drop (WKWebView-proof) ───────────────────────── */
-/* Drag ghost that follows the cursor. */
-.tto-drag-ghost {
-  position: fixed;
-  left: 0;
-  top: 0;
-  pointer-events: none;
-  z-index: 99999;
-  padding: 6px 12px;
-  background: rgba(20, 24, 20, 0.92);
-  border: 1px solid var(--accent, #4a9eff);
-  border-radius: 8px;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5);
-  color: var(--accent, #4a9eff);
-  font:
-    12px ui-monospace,
-    SFMono-Regular,
-    Menlo,
-    monospace;
-  white-space: nowrap;
-  opacity: 0.95;
-}
-.tto-drag-ghost::before {
-  content: '⬇';
-  margin-right: 6px;
-}
 /* Terminal pane under the cursor while dragging. */
 .term-pane.tto-drag-target {
   outline: 2px solid var(--accent, #4a9eff) !important;
@@ -11185,25 +11050,6 @@ h1 {
   z-index: 100;
   pointer-events: none;
   animation: drop-hint-fade 0.15s ease-out;
-}
-
-/* ── Attached-file chips (ChatGPT-style) above terminal input ─────────── */
-/* Horizontal strip of chip pills. The strip itself must NOT block clicks to
-   the terminal underneath — it only paints; only the chips are interactive. */
-.tto-chip-strip {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 10px;
-  background: rgba(20, 24, 20, 0.92);
-  border-bottom: 1px solid rgba(74, 158, 255, 0.25);
-  overflow-x: auto;
-  overflow-y: hidden;
-  max-height: 44px;
-  pointer-events: none; /* let clicks pass through to the terminal */
-  z-index: 100; /* above xterm canvas */
-  position: relative;
 }
 
 /* Sub-label — subtle "attached" helper text. */
@@ -11871,30 +11717,6 @@ h1 {
   justify-content: center;
   flex-direction: column;
 }
-.welcome-video {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.welcome-skip-btn {
-  position: absolute;
-  bottom: 30px;
-  right: 30px;
-  background: rgba(255, 255, 255, 0.15);
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  color: #fff;
-  padding: 10px 20px;
-  border-radius: 6px;
-  font-size: 14px;
-  cursor: pointer;
-  backdrop-filter: blur(10px);
-  transition: all 0.2s;
-}
-.welcome-skip-btn:hover {
-  background: rgba(255, 255, 255, 0.25);
-  border-color: rgba(255, 255, 255, 0.5);
-}
-
 /* ── Welcome-to-tto popup (2s after splash video) ── */
 .welcome-popup-overlay {
   position: fixed;
@@ -12654,45 +12476,6 @@ h1 {
   overflow: hidden;
   font-family: var(--mono);
 }
-.term-preview-titlebar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  background: rgba(0, 0, 0, 0.35);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-}
-.term-preview-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  flex: none;
-}
-.term-preview-dot--red {
-  background: #ff5f56;
-}
-.term-preview-dot--yellow {
-  background: #ffbd2e;
-}
-.term-preview-dot--green {
-  background: #27c93f;
-}
-.term-preview-title {
-  font-size: 11px;
-  color: rgba(255, 255, 255, 0.5);
-  margin-left: 6px;
-  font-family: var(--mono);
-}
-.term-preview-content {
-  margin: 0;
-  padding: 10px 12px;
-  font-size: 12px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-all;
-  min-height: 80px;
-}
-
 /* ── Account / Profile card ── */
 .account-profile-card {
   display: flex;
@@ -13089,22 +12872,6 @@ h1 {
   height: 100%;
   overflow: hidden;
   background: var(--bg);
-}
-/* Drop zone */
-.dr-dropzone {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 40px 20px;
-  margin: 12px;
-  border: 2px dashed var(--border);
-  border-radius: 12px;
-  cursor: pointer;
-  transition:
-    border-color 0.2s,
-    background 0.2s;
 }
 .dr-dropzone:hover,
 .dr-dropzone.drag-over {
@@ -15157,4 +14924,91 @@ h1 {
   color: #6e6e73;
   background: #111;
   border-top: 1px solid #1d1d1f;
+}
+
+/* ── Workspace Close Confirmation Dialog ── */
+.ws-close-confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  background: rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: ws-close-fade 0.15s ease-out;
+}
+@keyframes ws-close-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.ws-close-confirm {
+  width: min(400px, calc(100vw - 32px));
+  background: var(--panel, #1a1a1a);
+  border: 1px solid var(--border, #333);
+  border-radius: 14px;
+  padding: 28px 32px 24px;
+  animation: ws-close-pop 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+@keyframes ws-close-pop {
+  from { opacity: 0; transform: translateY(12px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+
+.ws-close-confirm-icon {
+  font-size: 28px;
+  text-align: center;
+  line-height: 1;
+}
+
+.ws-close-confirm-title {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text, #e8e8e8);
+  margin: 0;
+  text-align: center;
+}
+
+.ws-close-confirm-text {
+  font-size: 14px;
+  color: var(--muted, #a0a0a0);
+  margin: 0;
+  text-align: center;
+  line-height: 1.5;
+}
+
+.ws-close-confirm-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.ws-close-confirm-btn {
+  flex: 1;
+  padding: 9px 0;
+  border-radius: 8px;
+  border: 1px solid var(--border, #333);
+  background: var(--bg-hover, #2a2a2a);
+  color: var(--text-secondary, #c0c0c0);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.ws-close-confirm-btn-cancel:hover {
+  background: #333;
+  border-color: #555;
+}
+.ws-close-confirm-btn-delete {
+  background: rgba(248, 113, 113, 0.12);
+  border-color: rgba(248, 113, 113, 0.35);
+  color: #f87171;
+}
+.ws-close-confirm-btn-delete:hover {
+  background: rgba(248, 113, 113, 0.22);
+  border-color: rgba(248, 113, 113, 0.55);
 }

@@ -1,12 +1,12 @@
 'use client';
 
-import { useState, useRef, useCallback } from 'react';
+import { useState } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
-import { inputBase, selectBase, buttonBase, buttonSize, buttonVariant, cardBase, scrollbarStyle, dividerHorizontal } from '@/lib/theme';
+import { inputBase, buttonBase, buttonSize, buttonVariant } from '@/lib/theme';
 import type { TemplateKey } from '@/lib/workspace';
 import { TEMPLATES } from '@/lib/workspace';
 import { isTauri } from '@/lib/tauri';
-import { FolderOpen, Terminal, Rocket } from 'lucide-react';
+import { FolderOpen, Rocket } from 'lucide-react';
 
 interface Props {
   onCreate: (config: { projectPath?: string; template: TemplateKey; command?: string }) => void;
