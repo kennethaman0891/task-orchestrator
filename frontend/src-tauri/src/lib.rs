@@ -14,6 +14,16 @@ mod django;
 
 pub use gateway::ipc as gateway_ipc;
 
+/// Safe stderr writer that silently swallows broken-pipe errors instead of
+/// panicking. The `.app` bundle runs without an attached terminal, so stderr
+/// is closed and the default `eprintln!` triggers a main-thread abort.
+macro_rules! safe_eprintln {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -127,25 +137,25 @@ pub fn run() {
         // which already listens for the `tauri://drag-drop` event and routes
         // them into the focused terminal / command line.
         .on_window_event(|window, event| {
-            eprintln!("[TTO DRAG] WindowEvent: {:?}", event);
+            safe_eprintln!("[TTO DRAG] WindowEvent: {:?}", event);
             if let WindowEvent::DragDrop(dnd) = event {
-                eprintln!("[TTO DRAG] DragDropEvent received: {:?}", dnd);
+                safe_eprintln!("[TTO DRAG] DragDropEvent received: {:?}", dnd);
                 use tauri::DragDropEvent;
                 match dnd {
                     DragDropEvent::Drop { paths, position: _ } => {
-                        eprintln!("[TTO DRAG] Drop paths: {:?}", paths);
+                        safe_eprintln!("[TTO DRAG] Drop paths: {:?}", paths);
                         let payload = serde_json::json!({ "paths": paths });
-                        eprintln!("[TTO DRAG] Emitting payload: {}", payload);
+                        safe_eprintln!("[TTO DRAG] Emitting payload: {}", payload);
                         let _ = window.emit("tto://drag-drop", payload);
                     }
                     DragDropEvent::Enter { paths, position: _ } => {
-                        eprintln!("[TTO DRAG] Enter paths: {:?}", paths);
+                        safe_eprintln!("[TTO DRAG] Enter paths: {:?}", paths);
                     }
                     DragDropEvent::Over { position: _ } => {
-                        eprintln!("[TTO DRAG] Over");
+                        safe_eprintln!("[TTO DRAG] Over");
                     }
                     DragDropEvent::Leave => {
-                        eprintln!("[TTO DRAG] Leave");
+                        safe_eprintln!("[TTO DRAG] Leave");
                     }
                     _ => {}
                 }
@@ -183,7 +193,7 @@ pub fn run() {
                 }
                 // Debug: listen for webview-level DragDrop events (separate from window events)
                 let _ = window.on_webview_event(|event| {
-                    eprintln!("[TTO DRAG] WebviewEvent: {:?}", event);
+                    safe_eprintln!("[TTO DRAG] WebviewEvent: {:?}", event);
                 });
                 // ---- Webview page-load diagnostic (white-screen tracing) ----
                 // 2s after launch, evaluate JS inside the webview and write the
@@ -215,7 +225,7 @@ pub fn run() {
                         if let Some(f) = f.as_mut() {
                             let _ = writeln!(f, "{} | WEBVIEW-STATE {}", ts(), result);
                         } else {
-                            eprintln!("[tto] WEBVIEW-STATE {}", result);
+                            safe_eprintln!("[tto] WEBVIEW-STATE {}", result);
                         }
                         let _ = w;
                     });

@@ -100,7 +100,7 @@ export const darkTheme: Theme = {
   },
   transition: { fast: '0.1s ease', normal: '0.2s ease', slow: '0.3s ease' },
   zIndex: { base: '1', sidebar: '100', dropdown: '200', modal: '500', toast: '600', overlay: '400', inspector: '700' },
-  layout: { sidebarWidth: '240px', topbarHeight: '44px', statusbarHeight: '28px', splitMinLeft: '320px', splitMinRight: '280px' },
+  layout: { sidebarWidth: '300px', topbarHeight: '44px', statusbarHeight: '28px', splitMinLeft: '320px', splitMinRight: '280px' },
 };
 
 // ── Additional themes ─────────────────────────────────────────────────

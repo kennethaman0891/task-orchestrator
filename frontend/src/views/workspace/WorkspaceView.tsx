@@ -9,12 +9,8 @@ import { TerminalAnchor } from '@/components/terminal/TerminalPool';
 import { isClosed, termName } from '@/lib/format';
 import { getFile } from '@/lib/api';
 import { deriveTaskStatus, statusLabel, minTerminal } from '@/lib/status';
-import { TerminalSquare, Columns, Plus, X } from 'lucide-react';
-import { TaskInput } from '@/components/ui/TaskInput';
-import { TokenUsageView } from '@/components/ui/TokenUsage';
+import { TerminalSquare, Columns, Plus, X, FileCode, Code2 } from 'lucide-react';
 import { CodeEditor } from '@/components/editor/CodeEditor';
-
-type SidePanelTab = 'details' | 'editor';
 
 interface Props {
   activeWorkspace?: Workspace;
@@ -36,19 +32,20 @@ interface Props {
   onAddPane: () => void;
   onRemovePane: (paneId: string) => void;
   onSaveFile?: (path: string, content: string) => Promise<void>;
+  onMarkDirty?: (path: string, dirty: boolean) => void;
 }
 
 export function WorkspaceView({
-  activeWorkspace, terminals, tokenUsage, focusedTerminal, viewMode,
+  activeWorkspace, terminals, focusedTerminal, viewMode,
   openFiles, activeFile,
   onSelectTerminal, onSetViewMode, onOpenFile, onCloseFile,
   onAddPane, onRemovePane,
   onToast,
   onSaveFile,
+  onMarkDirty,
 }: Props) {
   const { theme: t } = useTheme();
   const [tick, setTick] = useState(0);
-  const [activeTab, setActiveTab] = useState<SidePanelTab>('details');
   
   // Editor state for the active file
   const [editorContent, setEditorContent] = useState<string | null>(null);
@@ -106,26 +103,6 @@ export function WorkspaceView({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeWorkspace, terminals, tick]);
 
-  const focusedEntry = focusedTerminal ? terminals[focusedTerminal] : null;
-  const focusedStatus = focusedTerminal
-    ? deriveTaskStatus(focusedTerminal, focusedEntry ?? undefined, isClosed(focusedEntry ?? minTerminal(focusedTerminal)))
-    : null;
-
-  // Task stats across all terminals
-  const taskStats = useMemo(() => {
-    let inProgress = 0, completed = 0, failed = 0;
-    for (const entry of Object.values(terminals)) {
-      if (entry.current_task) {
-        const st = entry.current_task.status;
-        if (st === 'running' || st === 'pending') inProgress++;
-        else if (st === 'done') completed++;
-        else if (st === 'blocked') failed++;
-      }
-      completed += entry.history?.filter((h) => h.status === 'done').length || 0;
-    }
-    return { inProgress, completed, failed };
-  }, [terminals]);
-
   const handleSaveFile = async (content: string) => {
     if (!activeFile || !onSaveFile) return;
     try {
@@ -134,10 +111,6 @@ export function WorkspaceView({
     } catch (error) {
       onToast(`Save failed: ${error instanceof Error ? error.message : String(error)}`, true);
     }
-  };
-
-  const handleEditorChange = (content: string) => {
-    setEditorContent(content);
   };
 
   return (
@@ -149,21 +122,15 @@ export function WorkspaceView({
         borderRight: viewMode === 'split' ? `1px solid ${t.colors.border.primary}` : 'none',
         minWidth: 0,
       }}>
-        {/* Terminal area — no toolbar above the terminal. A 36px "Terminal"
-            toolbar used to sit here and read as a stray box directly above the
-            shell prompt. The focus/split toggle now lives in the tab strip
-            below the terminal, and pane selection is done by clicking a tab,
-            so nothing was lost by removing it. */}
+        {/* Terminal area */}
         {focusedTerminal ? (
-          <>
-            <div style={{
-              flex: 1, position: 'relative', background: t.colors.bg.primary,
-              minHeight: 0, minWidth: 0,
-              display: 'flex', flexDirection: 'column',
-            }}>
-              <TerminalAnchor sessionId={focusedTerminal} />
-            </div>
-          </>
+          <div style={{
+            flex: 1, position: 'relative', background: t.colors.bg.primary,
+            minHeight: 0, minWidth: 0,
+            display: 'flex', flexDirection: 'column',
+          }}>
+            <TerminalAnchor sessionId={focusedTerminal} />
+          </div>
         ) : (
           <div style={{
             flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
@@ -237,9 +204,7 @@ export function WorkspaceView({
             <Plus size={10} />
           </button>
 
-          {/* Focus/split toggle — relocated here from the toolbar that used to
-              sit above the terminal. Lives below the prompt so it can't be
-              mistaken for terminal chrome. */}
+          {/* Focus/split toggle */}
           <div style={{ display: 'flex', gap: '1px', marginLeft: 'auto', flexShrink: 0 }}>
             {(['focus', 'split'] as const).map((mode) => (
               <button
@@ -250,7 +215,7 @@ export function WorkspaceView({
                   borderRadius: 0,
                 }}
                 onClick={() => onSetViewMode(mode)}
-                title={mode === 'focus' ? 'Focus: single terminal' : 'Split: terminals side-by-side'}
+                title={mode === 'focus' ? 'Focus: terminal only' : 'Split: terminal + editor side-by-side'}
               >
                 {mode === 'focus' ? <TerminalSquare size={10} /> : <Columns size={10} />}
               </button>
@@ -259,228 +224,155 @@ export function WorkspaceView({
         </div>
       </div>
 
-      {/* ── Right: Control panel (split mode) ── */}
+      {/* ── Right: Editor panel (split mode) ── */}
       {viewMode === 'split' && (
         <div style={{
           flex: '1 1 50%', display: 'flex', flexDirection: 'column',
           overflow: 'hidden', minWidth: 0,
+          background: t.colors.bg.primary,
         }}>
-          {/* Tabs: Details + Editor */}
+          {/* File Tabs Strip */}
           <div style={{
-            display: 'flex', gap: '1px',
+            display: 'flex', alignItems: 'center',
             borderBottom: `1px solid ${t.colors.border.subtle}`,
             background: t.colors.bg.secondary,
-            height: '36px', flexShrink: 0,
+            height: '34px', flexShrink: 0,
+            overflowX: 'auto', ...scrollbarStyle(t, false),
           }}>
-            {(['details', 'editor'] as const).map((tab) => (
-              <button
-                key={tab}
-                onClick={() => setActiveTab(tab)}
-                style={{
-                  padding: `0 ${t.spacing.md}`,
-                  display: 'flex', alignItems: 'center',
-                  fontSize: t.fontSize.xs,
-                  color: activeTab === tab ? t.colors.text.primary : t.colors.text.muted,
-                  borderBottom: activeTab === tab ? `2px solid ${t.colors.accent.primary}` : '2px solid transparent',
-                  background: 'transparent',
-                  border: 'none',
-                  cursor: 'pointer',
-                  textTransform: 'capitalize',
-                }}
-              >
-                {tab}
-              </button>
-            ))}
-          </div>
-
-          {/* Right panel content */}
-          <div style={{ flex: 1, overflow: 'auto', ...scrollbarStyle(t), padding: t.spacing.md }}>
-            {activeTab === 'details' && focusedEntry && focusedStatus && (
-              <>
-                {/* Terminal details */}
-                <div style={{ marginBottom: t.spacing.lg }}>
-                  <div style={{ fontSize: t.fontSize.xs, fontWeight: t.fontWeight.semibold, color: t.colors.text.muted, textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: t.spacing.sm }}>
-                    Terminal Details
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: t.spacing.xs }}>
-                    <DetailRow label="Status" value={statusLabel(focusedStatus).text} color={statusLabel(focusedStatus).color} />
-                    {focusedEntry.agent && <DetailRow label="Agent" value={focusedEntry.agent} />}
-                    {focusedEntry.cli && <DetailRow label="CLI" value={focusedEntry.cli} />}
-                    {focusedEntry.cwd && <DetailRow label="Directory" value={focusedEntry.cwd} mono />}
-                    {focusedEntry.current_task && (
-                      <DetailRow label="Current Task" value={focusedEntry.current_task.description} />
+            {openFiles.length > 0 ? (
+              openFiles.map((f) => {
+                const isActive = f.path === activeFile;
+                return (
+                  <div
+                    key={f.path}
+                    onClick={() => onOpenFile(f.path, f.name)}
+                    style={{
+                      display: 'flex', alignItems: 'center', gap: '6px',
+                      padding: `0 ${t.spacing.sm} 0 ${t.spacing.md}`,
+                      height: '100%',
+                      fontSize: t.fontSize.xs,
+                      cursor: 'pointer',
+                      userSelect: 'none',
+                      borderRight: `1px solid ${t.colors.border.subtle}`,
+                      borderBottom: isActive ? `2px solid ${t.colors.accent.primary}` : '2px solid transparent',
+                      background: isActive ? t.colors.bg.primary : 'transparent',
+                      color: isActive ? t.colors.text.primary : t.colors.text.muted,
+                      transition: 'all 0.12s ease',
+                      maxWidth: '180px',
+                      minWidth: '80px',
+                    }}
+                    title={f.path}
+                  >
+                    {f.dirty ? (
+                      <span style={{ color: t.colors.warning.primary, fontSize: '10px' }}>●</span>
+                    ) : (
+                      <FileCode size={13} style={{ flexShrink: 0, color: isActive ? t.colors.accent.primary : t.colors.text.muted }} />
                     )}
-                    {focusedEntry.suggested_task && (
-                      <DetailRow label="Suggested" value={focusedEntry.suggested_task} color={t.colors.accent.primary} />
-                    )}
+                    <span style={{
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      fontWeight: isActive ? 500 : 400,
+                    }}>
+                      {f.name}
+                    </span>
+                    <span
+                      role="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCloseFile(f.path);
+                      }}
+                      style={{
+                        marginLeft: 'auto',
+                        padding: '2px',
+                        borderRadius: '3px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        color: t.colors.text.muted,
+                        cursor: 'pointer',
+                      }}
+                      title="Close tab"
+                    >
+                      <X size={12} />
+                    </span>
                   </div>
-                </div>
-
-                {/* Task summary */}
-                <div style={{ marginBottom: t.spacing.lg }}>
-                  <div style={{ fontSize: t.fontSize.xs, fontWeight: t.fontWeight.semibold, color: t.colors.text.muted, textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: t.spacing.sm }}>
-                    Task Summary
-                  </div>
-                  <div style={{ display: 'flex', gap: t.spacing.md }}>
-                    <StatChip num={taskStats.inProgress} label="Active" color={t.colors.warning.primary} />
-                    <StatChip num={taskStats.completed} label="Done" color={t.colors.success.primary} />
-                    {taskStats.failed > 0 && <StatChip num={taskStats.failed} label="Failed" color={t.colors.danger.primary} />}
-                  </div>
-                </div>
-
-                {/* Tasks */}
-                <div style={{ marginBottom: t.spacing.lg }}>
-                  <div style={{ fontSize: t.fontSize.xs, fontWeight: t.fontWeight.semibold, color: t.colors.text.muted, textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: t.spacing.sm }}>
-                    Tasks
-                  </div>
-                  <TaskInput
-                    tty={focusedTerminal}
-                    currentTask={focusedEntry?.current_task}
-                    suggestedTask={focusedEntry?.suggested_task}
-                    queue={focusedEntry?.queue}
-                    history={focusedEntry?.history}
-                    onToast={onToast}
-                  />
-                </div>
-
-                {/* Token usage */}
-                <div style={{ marginBottom: t.spacing.lg }}>
-                  <div style={{ fontSize: t.fontSize.xs, fontWeight: t.fontWeight.semibold, color: t.colors.text.muted, textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: t.spacing.sm }}>
-                    Token Usage
-                  </div>
-                  <TokenUsageView usage={tokenUsage ?? null} />
-                </div>
-
-                {/* File tabs */}
-                {openFiles.length > 0 && (
-                  <div>
-                    <div style={{ fontSize: t.fontSize.xs, fontWeight: t.fontWeight.semibold, color: t.colors.text.muted, textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: t.spacing.sm }}>
-                      Open Files
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
-                      {openFiles.map((f) => (
-                        <button
-                          key={f.path}
-                          style={{
-                            ...buttonBase(t),
-                            display: 'flex', alignItems: 'center', gap: t.spacing.xs,
-                            background: f.path === activeFile ? t.colors.bg.hover : 'transparent',
-                            color: f.path === activeFile ? t.colors.text.primary : t.colors.text.muted,
-                            border: 'none',
-                            padding: `${t.spacing.xs} ${t.spacing.sm}`,
-                            fontSize: t.fontSize.xxs,
-                            textAlign: 'left',
-                          }}
-                          onClick={() => onOpenFile(f.path, f.name)}
-                        >
-                          {f.dirty && <span style={{ color: t.colors.warning.primary }}>●</span>}
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name}</span>
-                          <span
-                            role="button"
-                            onClick={(e) => { e.stopPropagation(); onCloseFile(f.path); }}
-                            style={{ marginLeft: 'auto', color: t.colors.text.muted, cursor: 'pointer' }}
-                          >
-                            ×
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                    <FilePreview path={activeFile} />
-                  </div>
-                )}
-              </>
+                );
+              })
+            ) : (
+              <div style={{
+                padding: `0 ${t.spacing.md}`,
+                fontSize: t.fontSize.xs,
+                fontWeight: t.fontWeight.medium,
+                color: t.colors.text.muted,
+                display: 'flex', alignItems: 'center', gap: '6px',
+              }}>
+                <FileCode size={13} />
+                <span>Editor</span>
+              </div>
             )}
 
-            {activeTab === 'editor' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: t.spacing.sm, minHeight: 0, flex: 1 }}>
-                {activeFile ? (
-                  <CodeEditor
-                    path={activeFile}
-                    initialContent={editorContent ?? ''}
-                    onSave={handleSaveFile}
-                    onChange={handleEditorChange}
-                    loading={editorLoading}
-                    error={editorError}
-                  />
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: t.spacing.sm, flex: 1, color: t.colors.text.muted }}>
-                    <span style={{ fontSize: t.fontSize.xs }}>No file open</span>
-                    <span style={{ fontSize: t.fontSize.xxs }}>Open a file from the project browser or click a file in the Details tab</span>
+            {/* Split collapse button */}
+            <div style={{ marginLeft: 'auto', paddingRight: '8px', display: 'flex', alignItems: 'center' }}>
+              <button
+                onClick={() => onSetViewMode('focus')}
+                style={{
+                  ...buttonBase(t), ...buttonSize(t, 'sm'), ...buttonVariant(t, 'ghost'),
+                  height: '24px', width: '24px', padding: 0,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  color: t.colors.text.muted,
+                }}
+                title="Hide editor (Focus mode)"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+
+          {/* Editor Body */}
+          <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            {activeFile ? (
+              <CodeEditor
+                key={activeFile}
+                path={activeFile}
+                initialContent={editorContent ?? ''}
+                onSave={handleSaveFile}
+                onDirtyChange={(dirty) => onMarkDirty?.(activeFile, dirty)}
+                loading={editorLoading}
+                error={editorError}
+              />
+            ) : (
+              <div style={{
+                display: 'flex', flexDirection: 'column',
+                alignItems: 'center', justifyContent: 'center',
+                flex: 1, height: '100%',
+                color: t.colors.text.muted,
+                gap: t.spacing.md,
+                padding: t.spacing.xl,
+                textAlign: 'center',
+              }}>
+                <div style={{
+                  width: '54px', height: '54px',
+                  borderRadius: '12px',
+                  background: t.colors.bg.secondary,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  color: t.colors.accent.primary,
+                  border: `1px solid ${t.colors.border.subtle}`,
+                }}>
+                  <Code2 size={28} />
+                </div>
+                <div>
+                  <div style={{ fontSize: t.fontSize.sm, fontWeight: t.fontWeight.medium, color: t.colors.text.primary, marginBottom: '4px' }}>
+                    No File Open
                   </div>
-                )}
+                  <div style={{ fontSize: t.fontSize.xs, color: t.colors.text.muted, maxWidth: '280px', lineHeight: 1.5 }}>
+                    Click any file under <strong style={{ color: t.colors.text.secondary }}>Project Files</strong> in the sidebar to open it in this editor.
+                  </div>
+                </div>
               </div>
             )}
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-// ── Helper components ──
-
-/** Read-only preview of the active file. Keeps the "Open Files" list
- *  actionable — clicking a file actually shows what is in it. */
-function FilePreview({ path }: { path: string | null }) {
-  const { theme: t } = useTheme();
-  const [content, setContent] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    if (!path) { setContent(null); setError(null); return; }
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    getFile(path)
-      .then((r) => { if (!cancelled) setContent(r.content ?? ''); })
-      .catch((e) => { if (!cancelled) setError(String(e?.message || e)); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [path]);
-
-  if (!path) return null;
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: t.spacing.xs, minHeight: 0, flex: 1 }}>
-      <div style={{ fontSize: t.fontSize.xs, fontWeight: t.fontWeight.semibold, color: t.colors.text.muted, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-        Preview
-      </div>
-      {loading && <div style={{ fontSize: t.fontSize.xs, color: t.colors.text.muted }}>Loading...</div>}
-      {error && <div style={{ fontSize: t.fontSize.xs, color: t.colors.danger.primary }}>{error}</div>}
-      {content !== null && !loading && (
-        <pre style={{
-          margin: 0, flex: 1, minHeight: '120px', overflow: 'auto',
-          fontFamily: t.fontFamily.mono, fontSize: t.fontSize.xxs,
-          color: t.colors.text.secondary, background: t.colors.bg.primary,
-          border: `1px solid ${t.colors.border.subtle}`, borderRadius: '4px',
-          padding: t.spacing.sm, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-        }}>
-          {content || '(empty file)'}
-        </pre>
-      )}
-    </div>
-  );
-}
-
-function DetailRow({ label, value, color, mono }: { label: string; value: string; color?: string; mono?: boolean }) {
-  const { theme: t } = useTheme();
-  return (
-    <div style={{ display: 'flex', gap: t.spacing.sm, fontSize: t.fontSize.xs }}>
-      <span style={{ color: t.colors.text.muted, minWidth: '80px', flexShrink: 0 }}>{label}</span>
-      <span style={{ color: color || t.colors.text.secondary, fontFamily: mono ? t.fontFamily.mono : undefined, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-        {value}
-      </span>
-    </div>
-  );
-}
-
-function StatChip({ num, label, color }: { num: number; label: string; color?: string }) {
-  const { theme: t } = useTheme();
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: t.spacing.xs }}>
-      <span style={{ fontSize: t.fontSize.sm, fontWeight: t.fontWeight.semibold, color: color || t.colors.text.primary }}>{num}</span>
-      <span style={{ fontSize: t.fontSize.xxs, color: t.colors.text.muted }}>{label}</span>
     </div>
   );
 }

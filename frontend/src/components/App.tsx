@@ -120,6 +120,23 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionsLoaded, isTauri(), workspaces, focusedTerminal]);
 
+  // ── Keep focusedTerminal in sync with the active workspace ──────────
+  // The Workspace view renders *only* `focusedTerminal`, which is global and
+  // is set by the boot effect to the FIRST terminal created across ALL
+  // workspaces. So after a reload — or after switching `activeWsId` — it can
+  // point at a terminal belonging to a *different* workspace. This effect
+  // re-syncs it: keep the current focus if it already belongs to the active
+  // workspace, otherwise focus that workspace's first live terminal (or null
+  // if it has none). One mechanism covers both the click-switch and reload.
+  useEffect(() => {
+    const ws = workspaces.find((w) => w.id === activeWsId);
+    if (!ws) return;
+    const ttySet = new Set(ws.panes.map((p) => p.tty).filter(Boolean));
+    if (focusedTerminal && ttySet.has(focusedTerminal)) return;
+    setFocusedTerminal(ws.panes.find((p) => p.tty)?.tty ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeWsId, sessionsLoaded, workspaces]);
+
   // ── Listen for session lifecycle events from Rust ──
   useEffect(() => {
     if (!isTauri()) {
@@ -308,14 +325,90 @@ export default function App() {
     }));
   }, []);
 
-  const handleOpenFile = useCallback((_path: string, _name: string) => {
-    // TODO: open in editor panel
+  // ── Close a terminal card (grid tile / pane tab) ───────────────────
+  const handleRemovePane = useCallback((paneId: string) => {
+    const pane = workspaces
+      .flatMap((w) => w.panes)
+      .find((p) => p.id === paneId);
+    if (!pane) return;
+    const tty = pane.tty;
+    // Drop the pane from every workspace's layout.
+    setWorkspaces((prev) =>
+      prev.map((w) =>
+        w.panes.some((p) => p.id === paneId)
+          ? { ...w, panes: w.panes.filter((p) => p.id !== paneId) }
+          : w));
+    if (tty && isTauri()) {
+      // terminal_close kills the PTY process and makes Rust drop the
+      // session. Without it the session stays in the Rust registry and
+      // the pool keeps the card alive.
+      tauri.close(tty).catch((err) =>
+        console.error(`[App] terminal_close FAILED for ${tty}:`, err));
+      // Rust never emits `terminal:session-changed`, so nativeSessions
+      // — the only source that feeds session ids into the pool — must be
+      // pruned locally. Otherwise the id stays in allSessionIds and the
+      // pool's cleanup loop never disposes the card.
+      setNativeSessions((prev) => prev.filter((s) => s.id !== tty));
+    }
+    if (tty && focusedTerminal === tty) setFocusedTerminal(null);
+  }, [workspaces, focusedTerminal]);
+
+  // ── Add a terminal card (grid tile / pane) ──────────────────────────
+  // Spawns a fresh Rust PTY for the active workspace and links it to a new
+  // pane. The pane is claimed in `bootCreated` up front so the boot effect
+  // does not ALSO spawn a second PTY for it (which would double-create).
+  const handleAddPane = useCallback(async () => {
+    const ws = activeWorkspace;
+    if (!ws || !isTauri()) return;
+    const paneId = `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    bootCreated.current.add(paneId);
+    // Insert the pane (tty:null) into the active workspace's layout.
+    setWorkspaces((prev) =>
+      prev.map((w) =>
+        w.id === ws.id ? { ...w, panes: [...w.panes, { id: paneId, tty: null }] } : w));
+    try {
+      const created = await tauri.create(
+        ws.projectPath || undefined, ws.id, undefined, undefined, ws.command || undefined);
+      const sid = (created as { id?: string; tty?: string })?.id ||
+                  (created as { tty?: string })?.tty;
+      if (!sid) return;
+      // Link the spawned session to the pane and focus it.
+      setWorkspaces((prev) =>
+        prev.map((w) =>
+          w.id === ws.id
+            ? { ...w, panes: w.panes.map((pp) => (pp.id === paneId ? { ...pp, tty: sid } : pp)) }
+            : w));
+      setFocusedTerminal(sid);
+      // Re-fetch so the new session shows up in the pool.
+      const refreshed = await tauri.list();
+      if (Array.isArray(refreshed)) setNativeSessions(refreshed as unknown as NativeSessionEntry[]);
+    } catch (err) {
+      console.error('[App] handleAddPane: PTY create failed:', err);
+    }
+  }, [activeWorkspace]);
+
+  const handleOpenFile = useCallback((path: string, name: string) => {
+    setOpenFiles((prev) => {
+      if (prev.some((f) => f.path === path)) return prev;
+      return [...prev, { path, name }];
+    });
+    setActiveFile(path);
+    setViewMode('split');
   }, []);
 
   const handleCloseFile = useCallback((path: string) => {
-    setOpenFiles((prev) => prev.filter((f) => f.path !== path));
-    if (activeFile === path) setActiveFile(null);
+    setOpenFiles((prev) => {
+      const next = prev.filter((f) => f.path !== path);
+      if (activeFile === path) {
+        setActiveFile(next.length > 0 ? next[next.length - 1].path : null);
+      }
+      return next;
+    });
   }, [activeFile]);
+
+  const handleMarkFileDirty = useCallback((path: string, dirty: boolean) => {
+    setOpenFiles((prev) => prev.map((f) => f.path === path ? { ...f, dirty } : f));
+  }, []);
 
   const handleSaveFile = useCallback(async (path: string, content: string) => {
     await putFile(path, content);
@@ -338,14 +431,13 @@ export default function App() {
             onSetProjectPath={handleSetProjectPath}
             onCloseWorkspace={handleCloseWorkspace}
             onNewWorkspace={handleNewWorkspace}
+            onAddTerminal={handleAddPane}
             onOpenFile={handleOpenFile}
             view={view}
             onView={setView}
             connected={connected}
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((o) => !o)}
-            gridMode="auto"
-            onSetGridMode={() => {}}
           />
         
         <main style={{
@@ -371,9 +463,10 @@ export default function App() {
               onSetGotoNonce={setGotoNonce}
               onToast={(m, e) => setToast({ msg: m, error: !!e })}
               onSetProjectPath={handleSetProjectPath}
-              onAddPane={() => {}}
-              onRemovePane={() => {}}
+              onAddPane={handleAddPane}
+              onRemovePane={handleRemovePane}
               onSaveFile={handleSaveFile}
+              onMarkDirty={handleMarkFileDirty}
             />
           )}
           {view === 'grid' && (
@@ -387,8 +480,7 @@ export default function App() {
               onSelectPane={setSelectedPane}
               onToast={(m, e) => setToast({ msg: m, error: !!e })}
               onOpenFile={handleOpenFile}
-              onAddPane={() => {}}
-              onRemovePane={() => {}}
+              onRemovePane={handleRemovePane}
             />
           )}
           {view === 'wizard' && (

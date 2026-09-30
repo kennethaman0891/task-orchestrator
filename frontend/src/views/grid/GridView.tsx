@@ -2,14 +2,14 @@
 
 import { useMemo, useState, useEffect } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
-import { scrollbarStyle, buttonBase, buttonSize, buttonVariant } from '@/lib/theme';
+import { scrollbarStyle } from '@/lib/theme';
 import type { UnifiedTerminal } from '@/types';
 import type { Workspace } from '@/lib/workspace';
 import { templateCols, GRID_GAP } from '@/lib/workspace';
 import { TerminalAnchor } from '@/components/terminal/TerminalPool';
 import { isClosed } from '@/lib/format';
 import { deriveTaskStatus, statusLabel, minTerminal } from '@/lib/status';
-import { Maximize2, Minimize2, Plus, X } from 'lucide-react';
+import { Maximize2, Minimize2, X } from 'lucide-react';
 
 interface Props {
   activeWorkspace?: Workspace;
@@ -21,13 +21,12 @@ interface Props {
   onSelectPane: (id: string | null) => void;
   onToast: (msg: string, error?: boolean) => void;
   onOpenFile: (path: string, name: string) => void;
-  onAddPane: () => void;
   onRemovePane: (paneId: string) => void;
 }
 
 export function GridView({
   activeWorkspace, terminals, expandedPane, selectedPane,
-  onExpandPane, onSelectPane, onAddPane, onRemovePane,
+  onExpandPane, onSelectPane, onRemovePane,
 }: Props) {
   const { theme: t } = useTheme();
   // Live status refresh — re-derives pane status every 500ms so the status
@@ -78,30 +77,10 @@ export function GridView({
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      {/* Pane toolbar */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: t.spacing.sm, padding: `${t.spacing.xs} ${t.spacing.md}`, borderBottom: `1px solid ${t.colors.border.subtle}`, background: t.colors.bg.secondary, height: '30px', flexShrink: 0 }}>
-        <span style={{ fontSize: t.fontSize.xxs, color: t.colors.text.muted }}>
-          {paneRows.filter((r) => !r.label.text.includes('empty')).length} live · {panes.length} panes
-        </span>
-        <div style={{ flex: 1 }} />
-        <button
-          onClick={onAddPane}
-          title="Add terminal"
-          style={{ ...buttonBase(t), ...buttonSize(t, 'sm'), ...buttonVariant(t, 'ghost'), fontSize: t.fontSize.xxs }}
-        >
-          <Plus size={10} /> Add
-        </button>
-        {expandedPane && (
-          <button
-            style={{ ...buttonBase(t), ...buttonSize(t, 'sm'), ...buttonVariant(t, 'ghost'), fontSize: t.fontSize.xxs }}
-            onClick={() => onExpandPane(null)}
-            title="Collapse all"
-          >
-            <Minimize2 size={10} /> Unmaximize
-          </button>
-        )}
-      </div>
-
+      {/* Terminals fill the FULL height — the old "pane toolbar" row (live
+          count / + Add / Unmaximize) was removed on purpose: adding terminals
+          now happens from the sidebar, and unmaximize is available on each
+          tile's floating controls, so nothing was lost by dropping the bar. */}
       <div style={gridStyle}>
         {paneRows.map(({ pane, label }) => {
           // Skip empty panes — no point rendering a useless box.

@@ -4,11 +4,13 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
 import { buttonBase, buttonSize, buttonVariant, inputBase, scrollbarStyle, dividerHorizontal } from '@/lib/theme';
 import type { Workspace } from '@/lib/workspace';
-import { templateLabel, TEMPLATES, GRID_MODES, THEMES, type TemplateKey, type GridMode, type View } from '@/lib/workspace';
+import { templateLabel, THEMES, type TemplateKey, type View } from '@/lib/workspace';
 import { baseName } from '@/lib/format';
-import { FolderOpen, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { FolderOpen, PanelLeftClose, PanelLeftOpen, Monitor, LayoutGrid } from 'lucide-react';
 import { listFiles, type FileEntry } from '@/lib/api';
 import { isTauri as checkTauri, tauri } from '@/lib/tauri';
+import { FolderIcon } from '@/lib/treeIcons';
+import { FileIcon as RfFileIcon, defaultStyles as RfDefaultStyles } from 'react-file-icon';
 
 interface Props {
   workspaces: Workspace[];
@@ -19,30 +21,42 @@ interface Props {
   onSetProjectPath: (id: string, path: string) => void;
   onCloseWorkspace: (id: string) => void;
   onNewWorkspace: () => void;
+  onAddTerminal: () => void;
   onOpenFile: (path: string, name: string) => void;
   view: View;
   onView: (v: View) => void;
   connected: boolean;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
-  gridMode: GridMode;
-  onSetGridMode: (mode: GridMode) => void;
 }
 
 // Only views with a real implementation are listed. The remaining views
 // (kanban, cards, planner, ide, agent, devices, django-reviewer) are still
 // stubs and are intentionally hidden until they are built out.
 const VIEW_TABS: { key: View; label: string; icon: React.ReactNode }[] = [
-  { key: 'workspace', label: 'Workspace', icon: <PanelLeftOpen size={12} /> },
-  { key: 'grid', label: 'Grid', icon: <PanelLeftClose size={12} /> },
+  { key: 'workspace', label: 'Workspace', icon: <Monitor size={12} /> },
+  { key: 'grid', label: 'Grid', icon: <LayoutGrid size={12} /> },
 ];
+
+/* VS Code (Seti-style) per-file-type icon from react-file-icon; unknown
+   extensions fall back to a generic document glyph. Fixed 16×13 footprint
+   so the file rows stay aligned. */
+function FileRowIcon({ name }: { name: string }) {
+  const dot = name.lastIndexOf('.');
+  const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
+  const style = (ext && RfDefaultStyles[ext]) || { type: 'document', color: '#8a8f98' };
+  return (
+    <span style={{ width: '16px', height: '13px', display: 'inline-flex', flexShrink: 0 }}>
+      <RfFileIcon extension={ext || undefined} {...style} />
+    </span>
+  );
+}
 
 export function Sidebar({
   workspaces, activeId, activeWorkspace,
   onSelectWorkspace, onRenameWorkspace, onSetProjectPath,
-  onCloseWorkspace, onNewWorkspace, onOpenFile,
+  onCloseWorkspace, onNewWorkspace, onAddTerminal, onOpenFile,
   view, onView, connected, sidebarOpen, onToggleSidebar,
-  gridMode, onSetGridMode,
 }: Props) {
   const { theme: t, setTheme } = useTheme();
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -151,8 +165,8 @@ export function Sidebar({
               alt=" TTO logo"
               style={{ width: '28px', height: '28px', borderRadius: '6px', flexShrink: 0, objectFit: 'cover' }}
             />
-            <span style={{ fontSize: '14px', fontWeight: '600', color: t.colors.text.primary, letterSpacing: '-0.2px' }}>
-              tto-web
+            <span style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: '13px', fontWeight: '600', color: t.colors.text.primary, letterSpacing: '-0.2px' }}>
+              Task Orchestrator
             </span>
             <span style={{ marginLeft: 'auto', fontSize: '10px', padding: '2px 7px', background: t.colors.bg.elevated, border: `1px solid ${t.colors.border.primary}`, borderRadius: '20px', color: t.colors.text.muted, fontWeight: '500' }}>
               v0.9
@@ -380,124 +394,33 @@ export function Sidebar({
                 <span style={{ fontSize: '13px' }}>+</span>
                 <span>Create new workspace</span>
               </button>
+
+              {/* Add terminal — spawns a new pane/PTY in the active workspace */}
+              <button
+                style={{
+                  display: 'flex', alignItems: 'center', gap: '7px',
+                  padding: '8px 10px',
+                  border: '1px dashed ' + t.colors.border.primary,
+                  borderRadius: '6px',
+                  color: t.colors.text.muted,
+                  fontSize: '11.5px',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                  width: '100%',
+                  background: 'transparent',
+                  marginTop: '4px',
+                }}
+                onClick={onAddTerminal}
+                title="Add a terminal to the active workspace"
+              >
+                <span style={{ fontSize: '13px' }}>+</span>
+                <span>Add terminal</span>
+              </button>
             </div>
 
             <div style={dividerHorizontal(t)} />
 
-            {/* Layout section */}
-            <div style={{ marginBottom: '14px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 8px 6px', marginBottom: '2px' }}>
-                <span style={{ fontSize: '10px', fontWeight: '600', color: t.colors.text.muted, textTransform: 'uppercase', letterSpacing: '0.6px' }}>
-                  Layout
-                </span>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 9px', borderRadius: '6px', transition: 'background 0.12s ease' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
-                    <div style={{ fontSize: '11.5px', color: t.colors.text.primary, fontWeight: '500' }}>Grid Mode</div>
-                    <div style={{ fontSize: '10px', color: t.colors.text.muted }}>Terminal sizing</div>
-                  </div>
-                  <select
-                    value={gridMode}
-                    onChange={(e) => onSetGridMode(e.target.value as GridMode)}
-                    style={{
-                      appearance: 'none' as const,
-                      background: t.colors.bg.elevated,
-                      border: `1px solid ${t.colors.border.primary}`,
-                      borderRadius: '4px',
-                      color: t.colors.text.primary,
-                      fontSize: '11px',
-                      padding: '4px 20px 4px 8px',
-                      cursor: 'pointer',
-                      backgroundImage: `url("data:image/svg+xml,%3Csvg width='8' height='5' viewBox='0 0 8 5' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l3 3 3-3' stroke='%2371717a' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")`,
-                      backgroundRepeat: 'no-repeat',
-                      backgroundPosition: 'right 5px center',
-                      minWidth: '82px',
-                    }}
-                  >
-                    {GRID_MODES.map((m) => (
-                      <option key={m.key} value={m.key}>{m.label}</option>
-                    ))}
-                  </select>
-                </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 9px', borderRadius: '6px', transition: 'background 0.12s ease' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
-                    <div style={{ fontSize: '11.5px', color: t.colors.text.primary, fontWeight: '500' }}>Template</div>
-                    <div style={{ fontSize: '10px', color: t.colors.text.muted }}>Pane count</div>
-                  </div>
-                  <select
-                    value={activeWorkspace?.template || 4}
-                    onChange={(e) => {
-                      const tpl = parseInt(e.target.value) as TemplateKey;
-                      // Trigger template change via a custom event or prop
-                      window.dispatchEvent(new CustomEvent('tto:set-template', { detail: tpl }));
-                    }}
-                    style={{
-                      appearance: 'none' as const,
-                      background: t.colors.bg.elevated,
-                      border: `1px solid ${t.colors.border.primary}`,
-                      borderRadius: '4px',
-                      color: t.colors.text.primary,
-                      fontSize: '11px',
-                      padding: '4px 20px 4px 8px',
-                      cursor: 'pointer',
-                      backgroundImage: `url("data:image/svg+xml,%3Csvg width='8' height='5' viewBox='0 0 8 5' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l3 3 3-3' stroke='%2371717a' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")`,
-                      backgroundRepeat: 'no-repeat',
-                      backgroundPosition: 'right 5px center',
-                      minWidth: '82px',
-                    }}
-                  >
-                    {Object.entries(TEMPLATES).map(([key, info]) => (
-                      <option key={key} value={key}>{info.label} ({key})</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            <div style={dividerHorizontal(t)} />
-
-            {/* Appearance section */}
-            <div style={{ marginBottom: '14px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 8px 6px', marginBottom: '2px' }}>
-                <span style={{ fontSize: '10px', fontWeight: '600', color: t.colors.text.muted, textTransform: 'uppercase', letterSpacing: '0.6px' }}>
-                  Appearance
-                </span>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 9px', borderRadius: '6px', transition: 'background 0.12s ease' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '1px' }}>
-                    <div style={{ fontSize: '11.5px', color: t.colors.text.primary, fontWeight: '500' }}>Theme</div>
-                    <div style={{ fontSize: '10px', color: t.colors.text.muted }}>Color scheme</div>
-                  </div>
-                  <select
-                    value={t.name}
-                    onChange={(e) => setTheme(e.target.value)}
-                    style={{
-                      appearance: 'none' as const,
-                      background: t.colors.bg.elevated,
-                      border: `1px solid ${t.colors.border.primary}`,
-                      borderRadius: '4px',
-                      color: t.colors.text.primary,
-                      fontSize: '11px',
-                      padding: '4px 20px 4px 8px',
-                      cursor: 'pointer',
-                      backgroundImage: `url("data:image/svg+xml,%3Csvg width='8' height='5' viewBox='0 0 8 5' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l3 3 3-3' stroke='%2371717a' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")`,
-                      backgroundRepeat: 'no-repeat',
-                      backgroundPosition: 'right 5px center',
-                      minWidth: '82px',
-                    }}
-                  >
-                    {THEMES.map((th) => (
-                      <option key={th.name} value={th.name}>{th.label}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            <div style={dividerHorizontal(t)} />
 
             {/* Files section */}
             <div>
@@ -569,7 +492,7 @@ export function Sidebar({
                           }
                         }}
                       >
-                        <span style={{ fontSize: '11px' }}>{entry.is_dir ? '📁' : '📄'}</span>
+                        {entry.is_dir ? <FolderIcon open={false} /> : <FileRowIcon name={entry.name} />}
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{entry.name}</span>
                       </div>
                     ))
@@ -663,67 +586,6 @@ export function Sidebar({
                     </select>
                   </div>
 
-                  {/* Layout */}
-                  <div>
-                    <div style={{ fontSize: '11px', fontWeight: '600', color: t.colors.text.muted, textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '10px' }}>
-                      Layout
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span style={{ fontSize: '13px', color: t.colors.text.primary }}>Grid Mode</span>
-                        <select
-                          value={gridMode}
-                          onChange={(e) => onSetGridMode(e.target.value as GridMode)}
-                          style={{
-                            appearance: 'none' as const,
-                            background: t.colors.bg.elevated,
-                            border: `1px solid ${t.colors.border.primary}`,
-                            borderRadius: '4px',
-                            color: t.colors.text.primary,
-                            fontSize: '12px',
-                            padding: '4px 28px 4px 8px',
-                            cursor: 'pointer',
-                            backgroundImage: `url("data:image/svg+xml,%3Csvg width='8' height='5' viewBox='0 0 8 5' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l3 3 3-3' stroke='%2371717a' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")`,
-                            backgroundRepeat: 'no-repeat',
-                            backgroundPosition: 'right 6px center',
-                            minWidth: '80px',
-                          }}
-                        >
-                          {GRID_MODES.map((m) => (
-                            <option key={m.key} value={m.key}>{m.label}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span style={{ fontSize: '13px', color: t.colors.text.primary }}>Template</span>
-                        <select
-                          value={activeWorkspace?.template || 4}
-                          onChange={(e) => {
-                            const tpl = parseInt(e.target.value) as TemplateKey;
-                            window.dispatchEvent(new CustomEvent('tto:set-template', { detail: tpl }));
-                          }}
-                          style={{
-                            appearance: 'none' as const,
-                            background: t.colors.bg.elevated,
-                            border: `1px solid ${t.colors.border.primary}`,
-                            borderRadius: '4px',
-                            color: t.colors.text.primary,
-                            fontSize: '12px',
-                            padding: '4px 28px 4px 8px',
-                            cursor: 'pointer',
-                            backgroundImage: `url("data:image/svg+xml,%3Csvg width='8' height='5' viewBox='0 0 8 5' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l3 3 3-3' stroke='%2371717a' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")`,
-                            backgroundRepeat: 'no-repeat',
-                            backgroundPosition: 'right 6px center',
-                            minWidth: '80px',
-                          }}
-                        >
-                          {Object.entries(TEMPLATES).map(([key, info]) => (
-                            <option key={key} value={key}>{info.label} ({key})</option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                  </div>
 
                   {/* Info */}
                   <div style={{

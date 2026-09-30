@@ -576,7 +576,7 @@ fn kill_stale_sidecars() {
 }
 
 fn log(msg: &str) {
-    eprintln!("[sidecar] {msg}");
+    let _ = writeln!(std::io::stderr(), "[sidecar] {msg}");
     use std::io::Write;
     use std::time::{SystemTime, UNIX_EPOCH};
     let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
