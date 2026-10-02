@@ -11,6 +11,7 @@ import { deriveTaskStatus, statusLabel, minTerminal } from '@/lib/status';
 import { TerminalSquare, Plus, X, Pencil } from 'lucide-react';
 import { DropChipStrip, type DropChip } from '@/components/DroppedFileChip';
 import { extractDropPaths } from '@/terminal/dropPaths';
+import { CliLogo } from '@/lib/cliLogos';
 
 interface Props {
   activeWorkspace?: Workspace;
@@ -160,6 +161,7 @@ export function WorkspaceView({
           const { color } = statusLabel(status);
           const label = displayLabel(entry, paneLabel);
           const isEditing = editingTty === tty;
+          const cliVal = (entry?.cli || '').toLowerCase().trim();
           return (
             <div
               key={tty}
@@ -191,6 +193,14 @@ export function WorkspaceView({
                 title={`${label} — ${statusLabel(status).text} (double-click to rename)`}
               >
                 <span style={{ width: 6, height: 6, borderRadius: '50%', background: color, flexShrink: 0 }} />
+                {cliVal && (
+                  <CliLogo cli={cliVal} size={10} />
+                )}
+                {cliVal && (
+                  <span style={{ fontSize: '8.5px', color: t.colors.text.muted, textTransform: 'uppercase', letterSpacing: '0.3px', flexShrink: 0, fontFamily: t.fontFamily.mono }}>
+                    {cliVal}
+                  </span>
+                )}
                 {isEditing ? (
                   <input
                     autoFocus

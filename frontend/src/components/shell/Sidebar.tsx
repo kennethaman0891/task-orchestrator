@@ -33,6 +33,7 @@ import type { UnifiedTerminal } from '@/types';
 import { termName, isImageFile } from '@/lib/format';
 import { CodeEditor } from '@/components/editor/CodeEditor';
 import { ImageViewer } from '@/components/editor/ImageViewer';
+import { CliLogo } from '@/lib/cliLogos';
 
 interface Props {
   workspaces: Workspace[];
@@ -251,15 +252,17 @@ export function Sidebar({
     if (!terminals || Object.keys(terminals).length === 0) return [];
     // Collect from all workspaces that have a tty
     const seen = new Set<string>();
-    const result: Array<{ tty: string; label: string; paneLabel?: string }> = [];
+    const result: Array<{ tty: string; label: string; cli?: string; paneLabel?: string }> = [];
     for (const ws of workspaces) {
       for (const p of ws.panes) {
         if (p.tty && !seen.has(p.tty)) {
           seen.add(p.tty);
           const entry = terminals[p.tty];
+          const cliVal = entry?.cli || '';
           result.push({
             tty: p.tty,
             label: p.label || termName(entry || { tty: p.tty, agent: '', cli: '', session_name: p.tty } as any),
+            cli: cliVal,
             paneLabel: p.label,
           });
         }
@@ -1047,9 +1050,10 @@ export function Sidebar({
                     </div>
                   </div>
                   <div style={{ maxHeight: '180px', overflowY: 'auto', padding: '2px 0', ...scrollbarStyle(t) }}>
-                    {terminalList.map(({ tty, label }) => {
+                    {terminalList.map(({ tty, label, cli }) => {
                       const isActive = tty === focusedTerminal;
                       const isEditing = editingTerminalId === tty;
+                      const cliDisplay = (cli || '').toLowerCase().trim();
                       return (
                         <div
                           key={tty}
@@ -1063,8 +1067,25 @@ export function Sidebar({
                             transition: 'all 0.12s ease',
                           }}
                           onClick={() => onSelectTerminal?.(tty)}
-                          title={`${label} (${tty})`}
+                          title={`${label} · ${cliDisplay || 'shell'} (${tty})`}
                         >
+                          <span style={{
+                            width: '6px', height: '6px', borderRadius: '50%',
+                            background: isActive ? '#22c55e' : t.colors.text.muted,
+                            flexShrink: 0,
+                          }} />
+                          {cliDisplay && (
+                            <CliLogo cli={cliDisplay} size={11} />
+                          )}
+                          {cliDisplay && (
+                            <span style={{
+                              fontSize: '9px', color: t.colors.text.muted,
+                              textTransform: 'uppercase', letterSpacing: '0.3px',
+                              flexShrink: 0, fontFamily: t.fontFamily.mono,
+                            }}>
+                              {cliDisplay}
+                            </span>
+                          )}
                           <span style={{
                             width: '6px', height: '6px', borderRadius: '50%',
                             background: isActive ? '#22c55e' : t.colors.text.muted,
