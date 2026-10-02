@@ -10,7 +10,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"          # frontend/
 TAURI="$ROOT/src-tauri"
-APP=/Applications/tto.app
+APP="/Applications/Task Orchestrator.app"
 
 # 1. Frontend bundle (white-screen-safe: no terser, minify off).
 echo "── vite build ──"
@@ -36,7 +36,7 @@ codesign --force --deep --sign - "$APP"
 #    wrong TCC attribution (reparented to launchd -> permission-denied on
 #    ~/Documents / ~/Desktop) can never survive a relaunch.
 echo "── restarting tto ──"
-pkill -f "tto.app/Contents/MacOS/tto" 2>/dev/null || true
+pkill -f "Task Orchestrator.app/Contents/MacOS/tto" 2>/dev/null || true
 pkill -f "backend/main.py" 2>/dev/null || true
 lsof -tiTCP:8765 -sTCP:LISTEN 2>/dev/null | xargs kill 2>/dev/null || true
 sleep 2

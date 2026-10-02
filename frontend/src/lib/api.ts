@@ -86,6 +86,15 @@ export function getFile(path: string): Promise<{ path: string; content: string }
   return fetchWithTimeout(api(`/api/file?path=${encodeURIComponent(sanitizePath(path))}`)).then((r) => handle(r));
 }
 
+/** Fetch a file as raw binary — for rendering images and other non-text files. */
+export function getFileBlob(path: string): Promise<Blob> {
+  return fetchWithTimeout(api(`/api/file/blob?path=${encodeURIComponent(sanitizePath(path))}`))
+    .then((r) => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.blob();
+    });
+}
+
 export function putFile(path: string, content: string): Promise<{ ok: boolean }> {
   return fetchWithTimeout(api('/api/file'), {
     method: 'PUT',

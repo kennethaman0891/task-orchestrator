@@ -73,12 +73,8 @@ export function TerminalPool({ sessionIds }: PoolProps) {
     (async () => {
       try {
         const { Terminal } = await import('@xterm/xterm');
-        // NOTE: @xterm/addon-canvas is deliberately NOT loaded. xterm 5.5
-        // defaults to the DOM renderer, which is what the stylesheet in
-        // styles.css ("DOM renderer (WebGL disabled)") is authored for. Loading
-        // CanvasAddon opts us back into a canvas rasterizer that garbles
-        // box-drawing / block characters (╔═╗▀█) at small font sizes, which
-        // renders as a stray "box" above the shell prompt.
+        const { CanvasAddon } = await import('@xterm/addon-canvas');
+        const { Unicode11Addon } = await import('@xterm/addon-unicode11');
 
         for (const sessionId of currentIds) {
           if (TerminalManager.has(sessionId)) {
@@ -101,7 +97,7 @@ export function TerminalPool({ sessionIds }: PoolProps) {
           const term = new Terminal({
             fontFamily: t.fontFamily.mono,
             fontSize: 13,
-            lineHeight: 1.3,
+            lineHeight: 1.0,
             cursorBlink: true,
             cursorStyle: 'bar',
             scrollback: 50000,
@@ -119,7 +115,6 @@ export function TerminalPool({ sessionIds }: PoolProps) {
           const fitAddon = new FitAddon();
           term.loadAddon(fitAddon);
           term.loadAddon(new WebLinksAddon());
-          // DOM renderer (xterm default) — see the note above. No canvas.
 
           // Create host div, parked off-screen until an anchor claims it
           const host = document.createElement('div');
@@ -127,6 +122,23 @@ export function TerminalPool({ sessionIds }: PoolProps) {
           containerRef.current.appendChild(host);
 
           term.open(host);
+
+          // Canvas renderer for pixel-perfect box-drawing & block characters (Claude logo, OpenCode, TUIs)
+          try {
+            const canvasAddon = new CanvasAddon();
+            term.loadAddon(canvasAddon);
+          } catch (e) {
+            console.warn(`[TerminalPool] CanvasAddon failed for ${sessionId}, using DOM renderer:`, e);
+          }
+
+          // Unicode 11 addon for accurate glyph widths
+          try {
+            const unicode11Addon = new Unicode11Addon();
+            term.loadAddon(unicode11Addon);
+            term.unicode.activeVersion = '11';
+          } catch (e) {
+            console.warn(`[TerminalPool] Unicode11Addon failed for ${sessionId}:`, e);
+          }
 
           // Wire keyboard input → PTY
           term.onData((data) => {

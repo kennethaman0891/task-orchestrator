@@ -10,6 +10,7 @@ import { TerminalAnchor } from '@/components/terminal/TerminalPool';
 import { isClosed } from '@/lib/format';
 import { deriveTaskStatus, statusLabel, minTerminal } from '@/lib/status';
 import { Maximize2, Minimize2, X } from 'lucide-react';
+import { extractDropPaths } from '@/terminal/dropPaths';
 
 interface Props {
   activeWorkspace?: Workspace;
@@ -22,11 +23,12 @@ interface Props {
   onToast: (msg: string, error?: boolean) => void;
   onOpenFile: (path: string, name: string) => void;
   onRemovePane: (paneId: string) => void;
+  onDropToTerminal?: (sessionId: string, paths: string[]) => void;
 }
 
 export function GridView({
   activeWorkspace, terminals, expandedPane, selectedPane,
-  onExpandPane, onSelectPane, onRemovePane,
+  onExpandPane, onSelectPane, onRemovePane, onDropToTerminal,
 }: Props) {
   const { theme: t } = useTheme();
   // Live status refresh — re-derives pane status every 500ms so the status
@@ -91,6 +93,9 @@ export function GridView({
           return (
             <div
               key={pane.id}
+              className="term-pane"
+              data-tto-session={pane.tty}
+              data-drop-target="terminal"
               style={{
                 display: 'flex', flexDirection: 'column',
                 position: 'relative',
@@ -105,6 +110,19 @@ export function GridView({
                   : {}),
               }}
               onClick={() => onSelectPane(pane.id)}
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const paths = extractDropPaths(e.dataTransfer);
+                if (paths.length > 0 && onDropToTerminal && pane.tty) {
+                  onDropToTerminal(pane.tty, paths);
+                }
+              }}
               title={`${pane.id} — ${label.text}`}
             >
               {/* Floating controls (top-right). These were a 22px header bar

@@ -86,3 +86,24 @@ export function getLanguage(filename: string): string {
   };
   return map[ext] || 'text';
 }
+
+/** Image file extensions the editor should render as a preview, not text. */
+const IMAGE_EXTENSIONS = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico', 'avif',
+]);
+
+/** True when `filename` has a known image extension. */
+export function isImageFile(filename: string): boolean {
+  return IMAGE_EXTENSIONS.has(getExtension(filename));
+}
+
+/** Binary extensions that should never be shown as editable text. */
+const BINARY_EXTENSIONS = new Set([
+  ...IMAGE_EXTENSIONS,
+  'zip', 'gz', 'tar', '7z', 'rar', 'exe', 'dmg', 'mp4', 'mp3', 'woff', 'woff2',
+]);
+
+/** True when `filename` is a binary file (image or other non-text). */
+export function isBinaryFile(filename: string): boolean {
+  return BINARY_EXTENSIONS.has(getExtension(filename));
+}
