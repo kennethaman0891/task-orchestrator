@@ -45,6 +45,9 @@ export interface TerminalEntry {
   /** Backend process-scan truth: is Claude Code running on this tty? */
   claude_running?: boolean;
   claude_pid?: number;
+  /** Epoch seconds when this terminal was first observed by the sidecar scan.
+   *  Used by the frontend to compute and display live uptime. */
+  registered_at?: number;
   /** Live opencode session state read from opencode's own DB by the sidecar:
    *  'working' = agent turn in flight (parts streaming),
    *  'waiting' = turn finished, CLI sits at the prompt,

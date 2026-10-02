@@ -107,3 +107,17 @@ const BINARY_EXTENSIONS = new Set([
 export function isBinaryFile(filename: string): boolean {
   return BINARY_EXTENSIONS.has(getExtension(filename));
 }
+
+/** Format seconds into a human-readable elapsed string (e.g. "2h 15m", "3m", "now"). */
+export function formatUptime(seconds: number): string {
+  if (!seconds || seconds < 0) return '';
+  if (seconds < 60) return 'now';
+  if (seconds < 3600) {
+    const m = Math.floor(seconds / 60);
+    return `${m}m`;
+  }
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  if (m === 0) return `${h}h`;
+  return `${h}h ${m}m`;
+}

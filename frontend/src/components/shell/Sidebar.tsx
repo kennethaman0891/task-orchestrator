@@ -5,7 +5,7 @@ import { useTheme } from '@/contexts/ThemeContext';
 import { buttonBase, buttonSize, buttonVariant, inputBase, scrollbarStyle } from '@/lib/theme';
 import type { Workspace } from '@/lib/workspace';
 import { templateLabel, THEMES, type TemplateKey, type View } from '@/lib/workspace';
-import { baseName } from '@/lib/format';
+import { baseName, formatUptime } from '@/lib/format';
 import {
   FolderOpen,
   PanelLeftClose,
@@ -22,6 +22,7 @@ import {
   Folder,
   FileCode,
   Code2,
+  AppWindow,
 } from 'lucide-react';
 import { listFiles, renameFile, type FileEntry } from '@/lib/api';
 import { isTauri as checkTauri, tauri } from '@/lib/tauri';
@@ -30,9 +31,7 @@ import { FileIcon as RfFileIcon, defaultStyles as RfDefaultStyles } from 'react-
 import { usePointerFileDrag } from '@/hooks/usePointerFileDrag';
 import { extractDropPaths } from '@/terminal/dropPaths';
 import type { UnifiedTerminal } from '@/types';
-import { termName, isImageFile } from '@/lib/format';
-import { CodeEditor } from '@/components/editor/CodeEditor';
-import { ImageViewer } from '@/components/editor/ImageViewer';
+import { termName } from '@/lib/format';
 import { CliLogo } from '@/lib/cliLogos';
 
 interface Props {
@@ -152,8 +151,6 @@ export function Sidebar({
   activeFile,
   onSelectTerminal,
   onCloseFile,
-  onSaveFile,
-  onMarkDirty,
   viewMode,
   onSetViewMode,
   onRenameTerminal,
@@ -172,9 +169,6 @@ export function Sidebar({
   const [dragOverTree, setDragOverTree] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(true);
-  const [editorContent, setEditorContent] = useState<string | null>(null);
-  const [editorLoading, setEditorLoading] = useState(false);
-  const [editorError, setEditorError] = useState<string | null>(null);
 
   // Hook for reliable drag-and-drop from the sidebar (WKWebView-safe + standard)
   const { beginDrag, consumeDrag } = usePointerFileDrag({
@@ -226,33 +220,12 @@ export function Sidebar({
       .catch(() => {});
   }, [activeWorkspace?.projectPath]);
 
-  // Fetch editor content when active file changes
-  useEffect(() => {
-    if (!activeFile) { setEditorContent(null); setEditorError(null); setEditorLoading(false); return; }
-    if (isImageFile(activeFile)) { setEditorContent(null); setEditorError(null); setEditorLoading(false); return; }
-    let cancelled = false;
-    setEditorLoading(true); setEditorError(null);
-    import('@/lib/api').then(({ getFile }) =>
-      getFile(activeFile)
-        .then((r) => { if (!cancelled) setEditorContent(r.content ?? ''); })
-        .catch((e) => { if (!cancelled) setEditorError(String(e?.message || e)); })
-        .finally(() => { if (!cancelled) setEditorLoading(false); })
-    );
-    return () => { cancelled = true; };
-  }, [activeFile]);
-
-  const handleSaveFile = useCallback(async (content: string) => {
-    if (!activeFile || !onSaveFile) return;
-    try { await onSaveFile(activeFile, content); onToast?.('File saved'); }
-    catch (err) { onToast?.(`Save failed: ${err instanceof Error ? err.message : String(err)}`, true); }
-  }, [activeFile, onSaveFile, onToast]);
-
   // ── Terminal helpers ──
   const terminalList = useMemo(() => {
     if (!terminals || Object.keys(terminals).length === 0) return [];
     // Collect from all workspaces that have a tty
     const seen = new Set<string>();
-    const result: Array<{ tty: string; label: string; cli?: string; paneLabel?: string }> = [];
+    const result: Array<{ tty: string; label: string; cli?: string; paneLabel?: string; registeredAt?: number }> = [];
     for (const ws of workspaces) {
       for (const p of ws.panes) {
         if (p.tty && !seen.has(p.tty)) {
@@ -264,6 +237,7 @@ export function Sidebar({
             label: p.label || termName(entry || { tty: p.tty, agent: '', cli: '', session_name: p.tty } as any),
             cli: cliVal,
             paneLabel: p.label,
+            registeredAt: entry?.registered_at,
           });
         }
       }
@@ -1050,10 +1024,11 @@ export function Sidebar({
                     </div>
                   </div>
                   <div style={{ maxHeight: '180px', overflowY: 'auto', padding: '2px 0', ...scrollbarStyle(t) }}>
-                    {terminalList.map(({ tty, label, cli }) => {
+                    {terminalList.map(({ tty, label, cli, registeredAt }) => {
                       const isActive = tty === focusedTerminal;
                       const isEditing = editingTerminalId === tty;
                       const cliDisplay = (cli || '').toLowerCase().trim();
+                      const uptime = formatUptime(registeredAt ? Math.max(0, Date.now() / 1000 - registeredAt) : 0);
                       return (
                         <div
                           key={tty}
@@ -1084,6 +1059,14 @@ export function Sidebar({
                               flexShrink: 0, fontFamily: t.fontFamily.mono,
                             }}>
                               {cliDisplay}
+                            </span>
+                          )}
+                          {uptime && (
+                            <span style={{
+                              fontSize: '8.5px', color: t.colors.text.secondary,
+                              flexShrink: 0, fontFamily: t.fontFamily.mono, opacity: 0.7,
+                            }}>
+                              {uptime}
                             </span>
                           )}
                           <span style={{
@@ -1442,27 +1425,31 @@ export function Sidebar({
                       })}
                     </div>
 
-                    {/* Editor body */}
-                    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+                    {/* Editor window trigger */}
+                    <div style={{ padding: '4px 2px 6px' }}>
                       {activeFile ? (
-                        isImageFile(activeFile) ? (
-                          <ImageViewer key={activeFile} path={activeFile} error={editorError} />
-                        ) : (
-                          <CodeEditor
-                            key={activeFile}
-                            path={activeFile}
-                            initialContent={editorContent ?? ''}
-                            onSave={handleSaveFile}
-                            onDirtyChange={(dirty) => onMarkDirty?.(activeFile, dirty)}
-                            loading={editorLoading}
-                            error={editorError}
-                          />
-                        )
+                        <button
+                          onClick={() =>
+                            onOpenFile(
+                              activeFile,
+                              openFiles.find((f) => f.path === activeFile)?.name || baseName(activeFile),
+                            )
+                          }
+                          title={`Open ${activeFile} in editor window`}
+                          style={{
+                            ...buttonBase(t), ...buttonSize(t, 'sm'), ...buttonVariant(t, 'secondary'),
+                            width: '100%', justifyContent: 'flex-start',
+                            fontSize: '10.5px',
+                          }}
+                        >
+                          <AppWindow size={11} style={{ color: t.colors.accent.primary }} />
+                          Open in editor window
+                        </button>
                       ) : (
                         <div style={{
                           display: 'flex', flexDirection: 'column',
                           alignItems: 'center', justifyContent: 'center',
-                          flex: 1, minHeight: '120px',
+                          minHeight: '96px',
                           color: t.colors.text.muted, gap: t.spacing.sm,
                           padding: t.spacing.md, textAlign: 'center',
                         }}>

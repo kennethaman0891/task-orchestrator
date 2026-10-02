@@ -6,7 +6,7 @@ import { scrollbarStyle, buttonBase, buttonSize, buttonVariant } from '@/lib/the
 import type { UnifiedTerminal, TokenUsage } from '@/types';
 import type { Workspace } from '@/lib/workspace';
 import { TerminalAnchor } from '@/components/terminal/TerminalPool';
-import { isClosed, termName } from '@/lib/format';
+import { isClosed, termName, formatUptime } from '@/lib/format';
 import { deriveTaskStatus, statusLabel, minTerminal } from '@/lib/status';
 import { TerminalSquare, Plus, X, Pencil } from 'lucide-react';
 import { DropChipStrip, type DropChip } from '@/components/DroppedFileChip';
@@ -66,7 +66,7 @@ export function WorkspaceView({
         const entry = terminals[p.tty!];
         const closed = isClosed(entry || minTerminal(p.tty!));
         const status = deriveTaskStatus(p.tty!, entry, closed);
-        return { paneId: p.id, tty: p.tty!, entry, status, paneLabel: p.label };
+        return { paneId: p.id, tty: p.tty!, entry, status, paneLabel: p.label, registeredAt: entry?.registered_at };
       });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeWorkspace, terminals, tick]);
@@ -157,11 +157,12 @@ export function WorkspaceView({
         overflow: 'auto', ...scrollbarStyle(t, false),
         height: '32px', flexShrink: 0,
       }}>
-        {terminalList.map(({ paneId, tty, entry, status, paneLabel }) => {
+        {terminalList.map(({ paneId, tty, entry, status, paneLabel, registeredAt }) => {
           const { color } = statusLabel(status);
           const label = displayLabel(entry, paneLabel);
           const isEditing = editingTty === tty;
           const cliVal = (entry?.cli || '').toLowerCase().trim();
+          const uptime = formatUptime(registeredAt ? Math.max(0, Date.now() / 1000 - registeredAt) : 0);
           return (
             <div
               key={tty}
@@ -199,6 +200,11 @@ export function WorkspaceView({
                 {cliVal && (
                   <span style={{ fontSize: '8.5px', color: t.colors.text.muted, textTransform: 'uppercase', letterSpacing: '0.3px', flexShrink: 0, fontFamily: t.fontFamily.mono }}>
                     {cliVal}
+                  </span>
+                )}
+                {uptime && (
+                  <span style={{ fontSize: '8px', color: t.colors.text.secondary, flexShrink: 0, fontFamily: t.fontFamily.mono, opacity: 0.7 }}>
+                    {uptime}
                   </span>
                 )}
                 {isEditing ? (

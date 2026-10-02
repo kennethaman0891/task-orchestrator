@@ -1453,6 +1453,7 @@ def terminal_payload(tty: str, t: TerminalState) -> dict:
         "queue": [tk.model_dump() for tk in t.queue],
         "history": [tk.model_dump() for tk in t.history],
         "paused": t.paused,
+        "registered_at": t.info.registered_at,
     }
 
 def load_state():
@@ -1622,7 +1623,7 @@ def detect_cli(cmd: str) -> str:
     # Map basename -> recognizable cli id (matches cliLogos.tsx keys).
     table = {
         "vim": "vim", "nvim": "nvim", "neovim": "nvim",
-        "htop": "htop", "top": "top", "btop": "btop",
+        "htop": "htop", "top": "top", "btop": "btop", "bottom": "btop", "btm": "btop",
         "tmux": "tmux",
         "python": "python", "python3": "python", "python3.12": "python",
         "python3.11": "python", "python3.13": "python",
@@ -1635,11 +1636,28 @@ def detect_cli(cmd: str) -> str:
         "go": "go", "gcc": "gcc", "clang": "clang",
         "ssh": "ssh", "curl": "curl", "wget": "curl",
         "grep": "grep", "rg": "rg", "sed": "sed", "awk": "awk",
-        "ls": "ls", "cat": "cat", "man": "man", "less": "less",
+        "ls": "ls", "cat": "cat", "man": "man", "less": "less", "more": "less",
         "kubectl": "kubectl", "minikube": "kubernetes",
         "code": "vscode", "cursor": "cursor",
+        # AI / coding agents
+        "freebuff": "freebuff", "atomic-agent": "atomic-agent",
+        "codeium": "codeium", "continue": "continue", "amp": "amp",
+        "zed": "zed",
+        # Shells & env
+        "starship": "starship", "oh-my-zsh": "zsh",
+        # Databases & infra
+        "sqlite3": "sqlite", "mysql": "mysql", "psql": "postgresql",
+        "redis-cli": "redis", "mongosh": "mongodb",
+        # Rust / infra tooling
+        "tarpaulin": "cargo-tarpaulin", "just": "just", "make": "make",
+        "watch": "watch", "tail": "tail", "head": "head",
     }
-    return table.get(base, "".lower())
+    result = table.get(base)
+    if result:
+        return result
+    # Catch-all: return the basename itself so the frontend always has
+    # *something* to label the terminal with (fallback badge shows it).
+    return base if base else ""
 
 # Runners that can launch a CLI binary, where the launched tool is determined
 # by the first non-runner argument (e.g. `npx claude`, `bunx claude`).
