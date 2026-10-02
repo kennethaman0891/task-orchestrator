@@ -7,6 +7,7 @@ export type TemplateKey = 1 | 2 | 3 | 4 | 6 | 8 | 9 | 12 | 16;
 export interface Pane {
   id: string;
   tty: string | null;
+  label?: string;
 }
 
 export interface Workspace {

@@ -29,6 +29,10 @@ import { DjangoView } from '@/views/django/DjangoView';
 import { useTerminals } from '@/hooks/useTerminals';
 import { putFile } from '@/lib/api';
 import type { NativeSessionEntry, UnifiedTerminal } from '@/types';
+import type { DropChip } from '@/components/DroppedFileChip';
+import { shellQuotePath } from '@/terminal/dropPaths';
+import { TerminalManager } from '@/terminal/TerminalManager';
+import { X } from 'lucide-react';
 
 export default function App() {
   const { theme: t } = useTheme();
@@ -48,6 +52,55 @@ export default function App() {
   // treat a failed fetch as evidence that every session is dead.
   const [sessionsFetched, setSessionsFetched] = useState(false);
   const [toast, setToast] = useState<{ msg: string; error: boolean } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Auto-dismissing toast handler with timer reset
+  const showToast = useCallback((msg: string, error = false) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast({ msg, error });
+    toastTimerRef.current = setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 4000);
+  }, []);
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const [dropChips, setDropChips] = useState<Record<string, DropChip[]>>({});
+
+  // ── Terminal rename state ──
+  const [editingTerminalId, setEditingTerminalId] = useState<string | null>(null);
+  const [terminalNameDraft, setTerminalNameDraft] = useState('');
+
+  const startRenameTerminal = useCallback((tty: string, currentLabel: string) => {
+    setEditingTerminalId(tty);
+    setTerminalNameDraft(currentLabel);
+  }, []);
+
+  const commitRenameTerminal = useCallback((tty: string) => {
+    const label = terminalNameDraft.trim();
+    if (label) {
+      setWorkspaces((prev) =>
+        prev.map((w) => ({
+          ...w,
+          panes: w.panes.map((p) => (p.tty === tty ? { ...p, label } : p)),
+        })));
+    }
+    setEditingTerminalId(null);
+    setTerminalNameDraft('');
+  }, [terminalNameDraft]);
 
   // ── Workspace-level UI state ──
   const [viewMode, setViewMode] = useState<'focus' | 'split' | 'grid'>('focus');
@@ -415,6 +468,95 @@ export default function App() {
     setOpenFiles((prev) => prev.map((f) => f.path === path ? { ...f, dirty: false } : f));
   }, []);
 
+  // ── Drag & Drop file handler for terminals ──
+  const handleDropToTerminal = useCallback(async (sessionId: string, paths: string[]) => {
+    if (!sessionId || paths.length === 0) return;
+    try {
+      if (isTauri()) {
+        await tauri.dropFiles(sessionId, paths);
+      } else {
+        const escaped = paths.map((p) => shellQuotePath(p)).join(' ');
+        TerminalManager.write(sessionId, escaped);
+      }
+
+      const count = paths.length;
+      const firstName = paths[0].split('/').filter(Boolean).pop() || paths[0];
+      const msg = count === 1 ? `Dropped "${firstName}" into terminal` : `Dropped ${count} files into terminal`;
+      showToast(msg, false);
+
+      // Add attached file chips
+      const chipId = Date.now();
+      const newChips: DropChip[] = paths.map((p, idx) => ({
+        id: chipId + idx,
+        kind: 'file',
+        name: p.split('/').filter(Boolean).pop() || p,
+        fullPath: p,
+        terminalId: sessionId,
+        terminalLabel: sessionId,
+      }));
+
+      setDropChips((prev) => {
+        const existing = prev[sessionId] || [];
+        return {
+          ...prev,
+          [sessionId]: [...existing, ...newChips].slice(-8),
+        };
+      });
+
+      // Auto dismiss after 90 seconds
+      setTimeout(() => {
+        setDropChips((prev) => {
+          const cur = prev[sessionId];
+          if (!cur) return prev;
+          const ids = new Set(newChips.map((c) => c.id));
+          return { ...prev, [sessionId]: cur.filter((c) => !ids.has(c.id)) };
+        });
+      }, 90000);
+    } catch (err: any) {
+      console.error('[App] handleDropToTerminal failed:', err);
+      showToast(`Failed to drop file: ${err?.message || err}`, true);
+    }
+  }, []);
+
+  const handleDismissChip = useCallback((id: number) => {
+    setDropChips((prev) => {
+      const next: Record<string, DropChip[]> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        next[k] = v.filter((c) => c.id !== id);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleClearChips = useCallback((sessionId: string) => {
+    setDropChips((prev) => ({ ...prev, [sessionId]: [] }));
+  }, []);
+
+  // Listen for native OS file drag & drop events from Tauri (Finder drops)
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | null = null;
+    (async () => {
+      try {
+        unlisten = await listenEvent('tto://drag-drop', (payload: any) => {
+          const paths = payload?.paths || [];
+          if (!paths.length) return;
+          const targetSession = focusedTerminal ||
+            activeWorkspace?.panes?.find((p) => p.tty)?.tty ||
+            workspaces.flatMap((w) => w.panes).find((p) => p.tty)?.tty;
+          if (targetSession) {
+            handleDropToTerminal(targetSession, paths);
+          }
+        });
+      } catch (err) {
+        console.warn('[App] Failed to listen to tto://drag-drop:', err);
+      }
+    })();
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [focusedTerminal, activeWorkspace, workspaces, handleDropToTerminal]);
+
   return (
     <div style={{
       height: '100vh', display: 'flex', flexDirection: 'column',
@@ -438,6 +580,23 @@ export default function App() {
             connected={connected}
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((o) => !o)}
+            onDropToTerminal={handleDropToTerminal}
+            onToast={showToast}
+            focusedTerminal={focusedTerminal}
+            terminals={unifiedTerminals}
+            openFiles={openFiles}
+            activeFile={activeFile}
+            onSelectTerminal={setFocusedTerminal}
+            onCloseFile={handleCloseFile}
+            onSaveFile={handleSaveFile}
+            onMarkDirty={handleMarkFileDirty}
+            viewMode={viewMode}
+            onSetViewMode={setViewMode}
+            onRenameTerminal={startRenameTerminal}
+            editingTerminalId={editingTerminalId}
+            terminalNameDraft={terminalNameDraft}
+            setTerminalNameDraft={setTerminalNameDraft}
+            commitRenameTerminal={commitRenameTerminal}
           />
         
         <main style={{
@@ -453,20 +612,19 @@ export default function App() {
               tokenUsage={sidecarTokenUsage}
               focusedTerminal={focusedTerminal}
               viewMode={viewMode}
-              openFiles={openFiles}
-              activeFile={activeFile}
               gotoNonce={gotoNonce}
               onSelectTerminal={setFocusedTerminal}
               onSetViewMode={setViewMode}
-              onOpenFile={handleOpenFile}
-              onCloseFile={handleCloseFile}
               onSetGotoNonce={setGotoNonce}
-              onToast={(m, e) => setToast({ msg: m, error: !!e })}
+              onToast={showToast}
               onSetProjectPath={handleSetProjectPath}
               onAddPane={handleAddPane}
               onRemovePane={handleRemovePane}
-              onSaveFile={handleSaveFile}
-              onMarkDirty={handleMarkFileDirty}
+              onDropToTerminal={handleDropToTerminal}
+              dropChips={dropChips}
+              onDismissChip={handleDismissChip}
+              onClearChips={handleClearChips}
+              onRenameTerminal={startRenameTerminal}
             />
           )}
           {view === 'grid' && (
@@ -478,9 +636,10 @@ export default function App() {
               selectedPane={selectedPane}
               onExpandPane={setExpandedPane}
               onSelectPane={setSelectedPane}
-              onToast={(m, e) => setToast({ msg: m, error: !!e })}
+              onToast={showToast}
               onOpenFile={handleOpenFile}
               onRemovePane={handleRemovePane}
+              onDropToTerminal={handleDropToTerminal}
             />
           )}
           {view === 'wizard' && (
@@ -492,7 +651,7 @@ export default function App() {
           {view === 'kanban' && (
             <KanbanView
               terminals={unifiedTerminals}
-              onToast={(m, e) => setToast({ msg: m, error: !!e })}
+              onToast={showToast}
             />
           )}
           {view === 'cards' && (
@@ -500,7 +659,7 @@ export default function App() {
               workspaces={workspaces}
               terminals={unifiedTerminals}
               activeId={activeWsId}
-              onToast={(m, e) => setToast({ msg: m, error: !!e })}
+              onToast={showToast}
             />
           )}
           {view === 'planner' && (
@@ -508,18 +667,18 @@ export default function App() {
               workspaces={workspaces}
               terminals={unifiedTerminals}
               activeId={activeWsId}
-              onToast={(m, e) => setToast({ msg: m, error: !!e })}
+              onToast={showToast}
             />
           )}
           {view === 'agent' && (
             <AgentView
               projectPath={activeWorkspace?.projectPath}
               workspaces={workspaces}
-              onToast={(m, e) => setToast({ msg: m, error: !!e })}
+              onToast={showToast}
             />
           )}
           {view === 'devices' && (
-            <DevicesView onToast={(m, e) => setToast({ msg: m, error: !!e })} />
+            <DevicesView onToast={showToast} />
           )}
           {view === 'django-reviewer' && (
             <DjangoView />
@@ -527,13 +686,55 @@ export default function App() {
         </main>
       </div>
       {toast && (
-        <div style={{
-          position: 'fixed', bottom: 16, left: '50%',
-          transform: 'translateX(-50%)', padding: '8px 14px',
-          borderRadius: 6, background: toast.error ? '#e5484d' : t.colors.accent.primary,
-          color: '#fff', fontSize: 13,
-        }}>
-          {toast.msg}
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: 'fixed',
+            bottom: 20,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            padding: '8px 10px 8px 14px',
+            borderRadius: 8,
+            background: toast.error ? (t.colors.danger?.primary || '#e5484d') : t.colors.accent.primary,
+            color: '#fff',
+            fontSize: 13,
+            fontWeight: 500,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            boxShadow: '0 6px 20px rgba(0, 0, 0, 0.35)',
+            zIndex: 9999,
+            maxWidth: '90vw',
+          }}
+        >
+          <span style={{ userSelect: 'none', lineHeight: 1.4 }}>{toast.msg}</span>
+          <button
+            onClick={dismissToast}
+            aria-label="Close notification"
+            title="Dismiss notification"
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: 'rgba(255, 255, 255, 0.8)',
+              cursor: 'pointer',
+              padding: 4,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: 4,
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.color = '#fff';
+              e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.2)';
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.color = 'rgba(255, 255, 255, 0.8)';
+              e.currentTarget.style.backgroundColor = 'transparent';
+            }}
+          >
+            <X size={14} />
+          </button>
         </div>
       )}
     </div>

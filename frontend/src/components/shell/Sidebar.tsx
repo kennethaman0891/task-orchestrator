@@ -1,16 +1,38 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
-import { buttonBase, buttonSize, buttonVariant, inputBase, scrollbarStyle, dividerHorizontal } from '@/lib/theme';
+import { buttonBase, buttonSize, buttonVariant, inputBase, scrollbarStyle } from '@/lib/theme';
 import type { Workspace } from '@/lib/workspace';
 import { templateLabel, THEMES, type TemplateKey, type View } from '@/lib/workspace';
 import { baseName } from '@/lib/format';
-import { FolderOpen, PanelLeftClose, PanelLeftOpen, Monitor, LayoutGrid } from 'lucide-react';
-import { listFiles, type FileEntry } from '@/lib/api';
+import {
+  FolderOpen,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Monitor,
+  LayoutGrid,
+  Plus,
+  Terminal,
+  Pencil,
+  X,
+  Settings,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FileCode,
+  Code2,
+} from 'lucide-react';
+import { listFiles, renameFile, type FileEntry } from '@/lib/api';
 import { isTauri as checkTauri, tauri } from '@/lib/tauri';
 import { FolderIcon } from '@/lib/treeIcons';
 import { FileIcon as RfFileIcon, defaultStyles as RfDefaultStyles } from 'react-file-icon';
+import { usePointerFileDrag } from '@/hooks/usePointerFileDrag';
+import { extractDropPaths } from '@/terminal/dropPaths';
+import type { UnifiedTerminal } from '@/types';
+import { termName, isImageFile } from '@/lib/format';
+import { CodeEditor } from '@/components/editor/CodeEditor';
+import { ImageViewer } from '@/components/editor/ImageViewer';
 
 interface Props {
   workspaces: Workspace[];
@@ -28,19 +50,72 @@ interface Props {
   connected: boolean;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
+  onDropToTerminal?: (sessionId: string, paths: string[]) => void;
+  onToast?: (msg: string, error?: boolean) => void;
+  focusedTerminal?: string | null;
+  terminals?: Record<string, UnifiedTerminal>;
+  openFiles?: { path: string; name: string; dirty?: boolean }[];
+  activeFile?: string | null;
+  onSelectTerminal?: (id: string | null) => void;
+  onCloseFile?: (path: string) => void;
+  onSaveFile?: (path: string, content: string) => Promise<void>;
+  onMarkDirty?: (path: string, dirty: boolean) => void;
+  viewMode?: 'focus' | 'split' | 'grid';
+  onSetViewMode?: (mode: 'focus' | 'split' | 'grid') => void;
+  onRenameTerminal?: (tty: string, currentLabel: string) => void;
+  editingTerminalId?: string | null;
+  terminalNameDraft?: string;
+  setTerminalNameDraft?: (s: string) => void;
+  commitRenameTerminal?: (tty: string) => void;
 }
 
-// Only views with a real implementation are listed. The remaining views
-// (kanban, cards, planner, ide, agent, devices, django-reviewer) are still
-// stubs and are intentionally hidden until they are built out.
+// Only views with a real implementation are listed.
 const VIEW_TABS: { key: View; label: string; icon: React.ReactNode }[] = [
   { key: 'workspace', label: 'Workspace', icon: <Monitor size={12} /> },
   { key: 'grid', label: 'Grid', icon: <LayoutGrid size={12} /> },
 ];
 
-/* VS Code (Seti-style) per-file-type icon from react-file-icon; unknown
-   extensions fall back to a generic document glyph. Fixed 16×13 footprint
-   so the file rows stay aligned. */
+/* Curated jewel-tone avatar palettes for distinct, professional workspace identities */
+const WORKSPACE_PALETTES = [
+  { bg: 'rgba(99, 102, 241, 0.14)', text: '#818cf8', border: 'rgba(99, 102, 241, 0.3)' }, // Indigo
+  { bg: 'rgba(16, 185, 129, 0.14)', text: '#34d399', border: 'rgba(16, 185, 129, 0.3)' }, // Emerald
+  { bg: 'rgba(56, 189, 248, 0.14)', text: '#38bdf8', border: 'rgba(56, 189, 248, 0.3)' }, // Sky
+  { bg: 'rgba(245, 158, 11, 0.14)', text: '#fbbf24', border: 'rgba(245, 158, 11, 0.3)' }, // Amber
+  { bg: 'rgba(168, 85, 247, 0.14)', text: '#c084fc', border: 'rgba(168, 85, 247, 0.3)' }, // Purple
+  { bg: 'rgba(244, 63, 94, 0.14)', text: '#fb7185', border: 'rgba(244, 63, 94, 0.3)' },   // Rose
+  { bg: 'rgba(20, 184, 166, 0.14)', text: '#2dd4bf', border: 'rgba(20, 184, 166, 0.3)' }, // Teal
+  { bg: 'rgba(249, 115, 22, 0.14)', text: '#fb923c', border: 'rgba(249, 115, 22, 0.3)' }, // Orange
+];
+
+function getWorkspacePalette(id: string, name: string) {
+  let hash = 0;
+  const str = (id || '') + (name || '');
+  for (let i = 0; i < str.length; i++) {
+    hash = (hash << 5) - hash + str.charCodeAt(i);
+    hash |= 0;
+  }
+  const idx = Math.abs(hash) % WORKSPACE_PALETTES.length;
+  return WORKSPACE_PALETTES[idx];
+}
+
+function getWorkspaceInitials(name: string): string {
+  if (!name) return 'WS';
+  // Strip out brackets, special punctuation, keep letters and digits
+  const clean = name.replace(/[\[\](){}<>@#$%^&*+=~`|\\:;"',.?/!]/g, ' ').trim();
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'W';
+  if (parts.length === 1) {
+    const word = parts[0];
+    return word.slice(0, 2).toUpperCase();
+  }
+  // If first token is short code like "M3", prioritize it
+  if (parts[0].length <= 2 && /\d/.test(parts[0])) {
+    return parts[0].toUpperCase();
+  }
+  return (parts[0][0] + parts[1][0]).toUpperCase();
+}
+
+/* VS Code (Seti-style) per-file-type icon from react-file-icon */
 function FileRowIcon({ name }: { name: string }) {
   const dot = name.lastIndexOf('.');
   const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
@@ -53,40 +128,157 @@ function FileRowIcon({ name }: { name: string }) {
 }
 
 export function Sidebar({
-  workspaces, activeId, activeWorkspace,
-  onSelectWorkspace, onRenameWorkspace, onSetProjectPath,
-  onCloseWorkspace, onNewWorkspace, onAddTerminal, onOpenFile,
-  view, onView, connected, sidebarOpen, onToggleSidebar,
+  workspaces,
+  activeId,
+  activeWorkspace,
+  onSelectWorkspace,
+  onRenameWorkspace,
+  onSetProjectPath,
+  onCloseWorkspace,
+  onNewWorkspace,
+  onAddTerminal,
+  onOpenFile,
+  view,
+  onView,
+  connected,
+  sidebarOpen,
+  onToggleSidebar,
+  onDropToTerminal,
+  onToast,
+  focusedTerminal,
+  terminals,
+  openFiles,
+  activeFile,
+  onSelectTerminal,
+  onCloseFile,
+  onSaveFile,
+  onMarkDirty,
+  viewMode,
+  onSetViewMode,
+  onRenameTerminal,
+  editingTerminalId,
+  terminalNameDraft,
+  setTerminalNameDraft,
+  commitRenameTerminal,
 }: Props) {
   const { theme: t, setTheme } = useTheme();
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [hoveredWsId, setHoveredWsId] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState('');
   const [filesOpen, setFilesOpen] = useState(true);
   const [fileTree, setFileTree] = useState<FileEntry[]>([]);
   const [fileTreePath, setFileTreePath] = useState('');
+  const [dragOverTree, setDragOverTree] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(true);
+  const [editorContent, setEditorContent] = useState<string | null>(null);
+  const [editorLoading, setEditorLoading] = useState(false);
+  const [editorError, setEditorError] = useState<string | null>(null);
+
+  // Hook for reliable drag-and-drop from the sidebar (WKWebView-safe + standard)
+  const { beginDrag, consumeDrag } = usePointerFileDrag({
+    onDropTerminal: (paths, sid) => {
+      const targetSession =
+        sid ||
+        focusedTerminal ||
+        activeWorkspace?.panes?.find((p) => p.tty)?.tty ||
+        workspaces.flatMap((w) => w.panes).find((p) => p.tty)?.tty;
+
+      if (targetSession && onDropToTerminal) {
+        onDropToTerminal(targetSession, paths);
+      } else if (onToast) {
+        onToast('No active terminal to drop file into', true);
+      }
+    },
+    onDropEditor: (path, name) => {
+      onOpenFile(path, name);
+      if (onToast) onToast(`Opened ${name}`);
+    },
+    onDropFolder: async (sourcePath, destFolder) => {
+      const name = sourcePath.split('/').filter(Boolean).pop();
+      if (!name) return;
+      const targetPath = `${destFolder}/${name}`;
+      try {
+        await renameFile(sourcePath, targetPath);
+        if (onToast) onToast(`Moved ${name} → ${destFolder.split('/').pop()}`);
+        if (fileTreePath) navigateTo(fileTreePath);
+      } catch (err: any) {
+        if (onToast) onToast(`Move failed: ${err?.message || err}`, true);
+      }
+    },
+  });
 
   // Load file tree when project path changes
   useEffect(() => {
-    if (!activeWorkspace?.projectPath) { setFileTree([]); setFileTreePath(''); return; }
+    if (!activeWorkspace?.projectPath) {
+      setFileTree([]);
+      setFileTreePath('');
+      return;
+    }
     const root = activeWorkspace.projectPath;
     rootPathRef.current = root;
-    listFiles(root).then((r) => {
-      setFileTree(r.files || []);
-      setFileTreePath(root);
-    }).catch(() => {});
+    listFiles(root)
+      .then((r) => {
+        setFileTree(r.files || []);
+        setFileTreePath(root);
+      })
+      .catch(() => {});
   }, [activeWorkspace?.projectPath]);
 
-  const startRename = (ws: Workspace) => { setEditingId(ws.id); setNameDraft(ws.name); };
+  // Fetch editor content when active file changes
+  useEffect(() => {
+    if (!activeFile) { setEditorContent(null); setEditorError(null); setEditorLoading(false); return; }
+    if (isImageFile(activeFile)) { setEditorContent(null); setEditorError(null); setEditorLoading(false); return; }
+    let cancelled = false;
+    setEditorLoading(true); setEditorError(null);
+    import('@/lib/api').then(({ getFile }) =>
+      getFile(activeFile)
+        .then((r) => { if (!cancelled) setEditorContent(r.content ?? ''); })
+        .catch((e) => { if (!cancelled) setEditorError(String(e?.message || e)); })
+        .finally(() => { if (!cancelled) setEditorLoading(false); })
+    );
+    return () => { cancelled = true; };
+  }, [activeFile]);
+
+  const handleSaveFile = useCallback(async (content: string) => {
+    if (!activeFile || !onSaveFile) return;
+    try { await onSaveFile(activeFile, content); onToast?.('File saved'); }
+    catch (err) { onToast?.(`Save failed: ${err instanceof Error ? err.message : String(err)}`, true); }
+  }, [activeFile, onSaveFile, onToast]);
+
+  // ── Terminal helpers ──
+  const terminalList = useMemo(() => {
+    if (!terminals || Object.keys(terminals).length === 0) return [];
+    // Collect from all workspaces that have a tty
+    const seen = new Set<string>();
+    const result: Array<{ tty: string; label: string; paneLabel?: string }> = [];
+    for (const ws of workspaces) {
+      for (const p of ws.panes) {
+        if (p.tty && !seen.has(p.tty)) {
+          seen.add(p.tty);
+          const entry = terminals[p.tty];
+          result.push({
+            tty: p.tty,
+            label: p.label || termName(entry || { tty: p.tty, agent: '', cli: '', session_name: p.tty } as any),
+            paneLabel: p.label,
+          });
+        }
+      }
+    }
+    return result;
+  }, [terminals, workspaces]);
+
+  const startRename = (ws: Workspace) => {
+    setEditingId(ws.id);
+    setNameDraft(ws.name);
+  };
+
   const commitRename = (id: string) => {
     const name = nameDraft.trim();
     if (name) onRenameWorkspace(id, name);
     setEditingId(null);
   };
 
-  // Navigate into a subdirectory of the project file browser. The listing is
-  // a single level at a time, tracked by `fileTreePath`; the project root is
-  // kept so the "up" affordance can return to it.
   const rootPathRef = useRef<string>('');
   const navigateTo = useCallback((path: string) => {
     listFiles(path)
@@ -100,15 +292,17 @@ export function Sidebar({
       });
   }, []);
 
-  const toggleDir = useCallback((path: string) => {
-    // Clicking the directory we are already inside goes back up one level.
-    if (fileTreePath === path) {
-      const parent = fileTreePath.split('/').slice(0, -1).join('/') || rootPathRef.current;
-      navigateTo(parent);
-      return;
-    }
-    navigateTo(path);
-  }, [fileTreePath, navigateTo]);
+  const toggleDir = useCallback(
+    (path: string) => {
+      if (fileTreePath === path) {
+        const parent = fileTreePath.split('/').slice(0, -1).join('/') || rootPathRef.current;
+        navigateTo(parent);
+        return;
+      }
+      navigateTo(path);
+    },
+    [fileTreePath, navigateTo]
+  );
 
   const goUp = useCallback(() => {
     if (!fileTreePath) return;
@@ -116,7 +310,6 @@ export function Sidebar({
     navigateTo(parent);
   }, [fileTreePath, navigateTo]);
 
-  // Handle picking a folder via Tauri dialog
   const handlePickFolder = async (wsId: string) => {
     if (!checkTauri()) return;
     try {
@@ -126,63 +319,117 @@ export function Sidebar({
   };
 
   return (
-    <aside style={{
-      width: sidebarOpen ? t.layout.sidebarWidth : '48px',
-      minWidth: sidebarOpen ? t.layout.sidebarWidth : '48px',
-      maxWidth: sidebarOpen ? t.layout.sidebarWidth : '48px',
-      background: t.colors.bg.secondary,
-      borderRight: `1px solid ${t.colors.border.primary}`,
-      display: 'flex',
-      flexDirection: 'column',
-      overflow: 'hidden',
-      flexShrink: 0,
-      transition: 'width 0.2s ease',
-    }}>
-      {/* ── Header with hamburger ── */}
-      <div style={{
-        height: '50px',
-        padding: '0 10px',
+    <aside
+      style={{
+        width: sidebarOpen ? t.layout.sidebarWidth : '48px',
+        minWidth: sidebarOpen ? t.layout.sidebarWidth : '48px',
+        maxWidth: sidebarOpen ? t.layout.sidebarWidth : '48px',
+        background: t.colors.bg.secondary,
+        borderRight: `1px solid ${t.colors.border.primary}`,
         display: 'flex',
-        alignItems: 'center',
-        gap: '8px',
-        borderBottom: `1px solid ${t.colors.border.primary}`,
+        flexDirection: 'column',
+        overflow: 'hidden',
         flexShrink: 0,
-      }}>
-        {/* Hamburger button */}
+        transition: 'width 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
+        userSelect: 'none',
+      }}
+    >
+      {/* ── Top Header ── */}
+      <div
+        style={{
+          height: '48px',
+          padding: '0 10px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          borderBottom: `1px solid ${t.colors.border.primary}`,
+          flexShrink: 0,
+        }}
+      >
         <button
-          style={{ ...buttonBase(t), ...buttonSize(t, 'sm'), ...buttonVariant(t, 'ghost'), width: '28px', height: '28px', padding: 0, flexShrink: 0 }}
+          style={{
+            ...buttonBase(t),
+            ...buttonSize(t, 'sm'),
+            ...buttonVariant(t, 'ghost'),
+            width: '28px',
+            height: '28px',
+            padding: 0,
+            flexShrink: 0,
+            borderRadius: '6px',
+          }}
           onClick={onToggleSidebar}
-          title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+          title={sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
         >
-          {sidebarOpen ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
+          {sidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
         </button>
 
-        {/* Logo */}
         {sidebarOpen && (
           <>
             <img
               src="/desktop-icon.png"
-              alt=" TTO logo"
-              style={{ width: '28px', height: '28px', borderRadius: '6px', flexShrink: 0, objectFit: 'cover' }}
+              alt="TTO Logo"
+              style={{
+                width: '26px',
+                height: '26px',
+                borderRadius: '6px',
+                flexShrink: 0,
+                objectFit: 'cover',
+                boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
+              }}
             />
-            <span style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: '13px', fontWeight: '600', color: t.colors.text.primary, letterSpacing: '-0.2px' }}>
+            <span
+              style={{
+                flex: 1,
+                minWidth: 0,
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                fontSize: '13px',
+                fontWeight: '600',
+                color: t.colors.text.primary,
+                letterSpacing: '-0.2px',
+              }}
+            >
               Task Orchestrator
             </span>
-            <span style={{ marginLeft: 'auto', fontSize: '10px', padding: '2px 7px', background: t.colors.bg.elevated, border: `1px solid ${t.colors.border.primary}`, borderRadius: '20px', color: t.colors.text.muted, fontWeight: '500' }}>
+            <span
+              style={{
+                fontSize: '10px',
+                padding: '2px 6px',
+                background: t.colors.bg.elevated,
+                border: `1px solid ${t.colors.border.primary}`,
+                borderRadius: '12px',
+                color: t.colors.text.muted,
+                fontWeight: '500',
+                fontFamily: t.fontFamily.mono,
+              }}
+            >
               v0.9
             </span>
           </>
         )}
       </div>
 
-      {/* ── Icon strip when collapsed ── */}
+      {/* ── Collapsed icon strip ── */}
       {!sidebarOpen && (
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px', padding: '12px 0', flex: 1 }}>
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: '10px',
+            padding: '12px 0',
+            flex: 1,
+          }}
+        >
           <img
             src="/desktop-icon.png"
             alt="TTO"
-            style={{ width: '28px', height: '28px', borderRadius: '6px', objectFit: 'cover' }}
+            style={{ width: '26px', height: '26px', borderRadius: '6px', objectFit: 'cover' }}
           />
+
+          <div style={{ width: '24px', height: '1px', background: t.colors.border.primary, margin: '4px 0' }} />
+
           {VIEW_TABS.map((tab) => (
             <button
               key={tab.key}
@@ -191,116 +438,278 @@ export function Sidebar({
               aria-label={tab.label}
               aria-current={view === tab.key}
               style={{
-                width: '28px', height: '28px', display: 'flex', alignItems: 'center', justifyContent: 'center',
-                borderRadius: '6px', border: 'none', background: 'transparent', padding: 0,
+                width: '32px',
+                height: '32px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                borderRadius: '6px',
+                border: 'none',
+                background: view === tab.key ? t.colors.bg.active : 'transparent',
                 color: view === tab.key ? t.colors.accent.primary : t.colors.text.muted,
                 cursor: 'pointer',
+                transition: 'all 0.15s ease',
               }}
             >
               {tab.icon}
             </button>
           ))}
+
           <button
             onClick={onToggleSidebar}
-            title="Open sidebar"
-            aria-label="Open sidebar"
+            title="Expand sidebar"
+            aria-label="Expand sidebar"
             style={{
-              width: '28px', height: '28px', display: 'flex', alignItems: 'center', justifyContent: 'center',
-              borderRadius: '6px', border: 'none', background: 'transparent', padding: 0,
-              color: t.colors.text.muted, cursor: 'pointer', marginTop: 'auto',
+              width: '32px',
+              height: '32px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: '6px',
+              border: 'none',
+              background: 'transparent',
+              color: t.colors.text.muted,
+              cursor: 'pointer',
+              marginTop: 'auto',
             }}
           >
-            <PanelLeftOpen size={14} />
+            <PanelLeftOpen size={15} />
           </button>
         </div>
       )}
 
-      {/* ── Full sidebar content ── */}
+      {/* ── Expanded sidebar body ── */}
       {sidebarOpen && (
         <>
-          {/* Connection status */}
-          <div style={{
-            margin: '10px 12px 0',
-            padding: '8px 10px',
-            background: connected ? 'rgba(34, 197, 94, 0.08)' : 'rgba(239, 68, 68, 0.08)',
-            border: `1px solid ${connected ? 'rgba(34, 197, 94, 0.12)' : 'rgba(239, 68, 68, 0.12)'}`,
-            borderRadius: '6px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            fontSize: '11px',
-            color: connected ? '#22c55e' : '#ef4444',
-          }}>
-            <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'currentColor', boxShadow: `0 0 6px currentColor` }} />
-            <span>{connected ? 'Connected' : 'Disconnected'}</span>
+          {/* Segmented view switcher (Workspace vs Grid) */}
+          <div style={{ padding: '8px 10px', borderBottom: `1px solid ${t.colors.border.primary}` }}>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: `repeat(${VIEW_TABS.length}, 1fr)`,
+                background: t.colors.bg.primary,
+                padding: '3px',
+                borderRadius: '7px',
+                border: `1px solid ${t.colors.border.subtle}`,
+                gap: '2px',
+              }}
+            >
+              {VIEW_TABS.map((tab) => {
+                const isSelected = view === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    onClick={() => onView(tab.key)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                      padding: '5px 8px',
+                      borderRadius: '5px',
+                      fontSize: '11px',
+                      fontWeight: isSelected ? '600' : '500',
+                      color: isSelected ? t.colors.text.primary : t.colors.text.muted,
+                      background: isSelected ? t.colors.bg.elevated : 'transparent',
+                      border: isSelected ? `1px solid ${t.colors.border.primary}` : '1px solid transparent',
+                      boxShadow: isSelected ? '0 1px 3px rgba(0,0,0,0.3)' : 'none',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {tab.icon}
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          {/* View mode tabs */}
-          <div style={{ display: 'flex', padding: '8px 10px', gap: '3px', borderBottom: `1px solid ${t.colors.border.primary}`, overflowX: 'auto' }}>
-            {VIEW_TABS.map((tab) => (
-              <button
-                key={tab.key}
-                style={{
-                  display: 'flex', alignItems: 'center', gap: '5px',
-                  padding: '5px 9px',
-                  borderRadius: '4px',
-                  fontSize: '11px',
-                  color: view === tab.key ? t.colors.text.primary : t.colors.text.muted,
-                  background: view === tab.key ? t.colors.bg.active : 'transparent',
-                  border: 'none',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                  whiteSpace: 'nowrap',
-                }}
-                onClick={() => onView(tab.key)}
-                title={tab.label}
-              >
-                {tab.icon}
-                <span>{tab.label}</span>
-              </button>
-            ))}
+          {/* Connection status strip */}
+          <div
+            style={{
+              margin: '8px 10px 0',
+              padding: '5px 8px',
+              background: connected ? 'rgba(34, 197, 94, 0.06)' : 'rgba(239, 68, 68, 0.06)',
+              border: `1px solid ${connected ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)'}`,
+              borderRadius: '6px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '7px',
+              fontSize: '11px',
+              color: connected ? '#22c55e' : '#ef4444',
+            }}
+          >
+            <span
+              style={{
+                width: '6px',
+                height: '6px',
+                borderRadius: '50%',
+                background: 'currentColor',
+                boxShadow: connected ? '0 0 6px rgba(34, 197, 94, 0.6)' : '0 0 6px rgba(239, 68, 68, 0.6)',
+                flexShrink: 0,
+              }}
+            />
+            <span style={{ fontWeight: '500', fontSize: '10.5px' }}>
+              {connected ? 'Backend Connected' : 'Backend Disconnected'}
+            </span>
+            <span style={{ marginLeft: 'auto', fontSize: '9.5px', opacity: 0.7, fontFamily: t.fontFamily.mono }}>
+              {connected ? 'READY' : 'OFFLINE'}
+            </span>
           </div>
 
-          {/* Scrollable body */}
-          <div style={{ flex: 1, overflowY: 'auto', padding: '6px 8px', ...scrollbarStyle(t) }}>
-            {/* Workspaces section */}
+          {/* Scrollable list */}
+          <div style={{ flex: 1, overflowY: 'auto', padding: '8px 8px 12px', ...scrollbarStyle(t) }}>
+            {/* Workspaces Section */}
             <div style={{ marginBottom: '14px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 8px 6px', marginBottom: '2px' }}>
-                <span style={{ fontSize: '10px', fontWeight: '600', color: t.colors.text.muted, textTransform: 'uppercase', letterSpacing: '0.6px' }}>
-                  Workspaces
-                </span>
+              {/* Header row */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '6px 6px 4px',
+                  marginBottom: '2px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span
+                    style={{
+                      fontSize: '10.5px',
+                      fontWeight: '700',
+                      color: t.colors.text.muted,
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.8px',
+                    }}
+                  >
+                    Workspaces
+                  </span>
+                  <span
+                    style={{
+                      fontSize: '9.5px',
+                      padding: '1px 5px',
+                      borderRadius: '8px',
+                      background: t.colors.bg.elevated,
+                      border: `1px solid ${t.colors.border.subtle}`,
+                      color: t.colors.text.muted,
+                      fontWeight: '600',
+                    }}
+                  >
+                    {workspaces.length}
+                  </span>
+                </div>
+
+                {/* Quick Add Button */}
+                <button
+                  onClick={onNewWorkspace}
+                  title="Create new workspace"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: '20px',
+                    height: '20px',
+                    borderRadius: '4px',
+                    background: 'transparent',
+                    border: 'none',
+                    color: t.colors.text.muted,
+                    cursor: 'pointer',
+                    transition: 'all 0.15s ease',
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.background = t.colors.bg.hover;
+                    e.currentTarget.style.color = t.colors.text.primary;
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = 'transparent';
+                    e.currentTarget.style.color = t.colors.text.muted;
+                  }}
+                >
+                  <Plus size={13} />
+                </button>
               </div>
+
+              {/* Workspace cards list */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
                 {workspaces.map((ws) => {
                   const isActive = ws.id === activeId;
+                  const isHovered = hoveredWsId === ws.id;
                   const editing = editingId === ws.id;
                   const liveCount = ws.panes?.filter((p) => p.tty).length || 0;
+                  const palette = getWorkspacePalette(ws.id, ws.name);
+                  const initials = getWorkspaceInitials(ws.name);
 
                   return (
-                    <div key={ws.id}>
+                    <div
+                      key={ws.id}
+                      style={{ position: 'relative' }}
+                      onMouseEnter={() => setHoveredWsId(ws.id)}
+                      onMouseLeave={() => setHoveredWsId(null)}
+                    >
                       <div
                         style={{
-                          display: 'flex', alignItems: 'center', gap: '9px',
-                          padding: '8px 9px',
-                          background: isActive ? t.colors.bg.active : 'transparent',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '9px',
+                          padding: '7px 9px 7px 11px',
+                          background: isActive
+                            ? t.colors.bg.active
+                            : isHovered
+                              ? t.colors.bg.hover
+                              : 'transparent',
                           cursor: 'pointer',
                           borderRadius: '6px',
-                          border: isActive ? `1px solid ${t.colors.border.primary}` : '1px solid transparent',
+                          border: isActive
+                            ? `1px solid ${t.colors.border.primary}`
+                            : isHovered
+                              ? `1px solid ${t.colors.border.subtle}`
+                              : '1px solid transparent',
+                          boxShadow: isActive ? '0 1px 3px rgba(0,0,0,0.2)' : 'none',
                           transition: 'all 0.12s ease',
+                          position: 'relative',
                         }}
                         onClick={() => !editing && onSelectWorkspace(ws.id)}
                       >
-                        {/* Avatar */}
-                        <span style={{
-                          width: '26px', height: '26px', borderRadius: '4px',
-                          display: 'flex', alignItems: 'center', justifyContent: 'center',
-                          fontSize: '9px', fontWeight: '700',
-                          background: isActive ? `rgba(99, 102, 241, 0.1)` : t.colors.bg.elevated,
-                          color: isActive ? '#6366f1' : t.colors.text.muted,
-                          border: `1px solid ${isActive ? 'rgba(99, 102, 241, 0.3)' : t.colors.border.primary}`,
-                          flexShrink: 0,
-                        }}>
-                          {ws.name.split(/[\s_-]+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase() || '').join('')}
+                        {/* Active indicator bar */}
+                        {isActive && (
+                          <span
+                            style={{
+                              position: 'absolute',
+                              left: 0,
+                              top: '6px',
+                              bottom: '6px',
+                              width: '3px',
+                              borderRadius: '0 3px 3px 0',
+                              background: t.colors.accent.primary,
+                            }}
+                          />
+                        )}
+
+                        {/* Workspace Colored Avatar */}
+                        <span
+                          style={{
+                            width: '26px',
+                            height: '26px',
+                            borderRadius: '6px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: '9.5px',
+                            fontWeight: '700',
+                            background: isActive
+                              ? palette.bg.replace('0.14', '0.22')
+                              : palette.bg,
+                            color: palette.text,
+                            border: `1px solid ${isActive ? palette.border.replace('0.3', '0.5') : palette.border}`,
+                            boxShadow: isActive ? `0 0 8px ${palette.text}26` : 'none',
+                            flexShrink: 0,
+                            letterSpacing: '0.2px',
+                            fontFamily: t.fontFamily.mono,
+                            transition: 'all 0.15s ease',
+                          }}
+                        >
+                          {initials}
                         </span>
 
                         {editing ? (
@@ -309,63 +718,220 @@ export function Sidebar({
                             value={nameDraft}
                             onChange={(e) => setNameDraft(e.target.value)}
                             onBlur={() => commitRename(ws.id)}
-                            onKeyDown={(e) => { if (e.key === 'Enter') commitRename(ws.id); if (e.key === 'Escape') setEditingId(null); }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') commitRename(ws.id);
+                              if (e.key === 'Escape') setEditingId(null);
+                            }}
                             onClick={(e) => e.stopPropagation()}
-                            style={{ ...inputBase(t), flex: 1, height: '24px', fontSize: t.fontSize.xs }}
+                            style={{
+                              ...inputBase(t),
+                              flex: 1,
+                              height: '24px',
+                              fontSize: t.fontSize.xs,
+                              padding: '2px 6px',
+                            }}
                           />
                         ) : (
                           <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontSize: '12px', color: isActive ? t.colors.text.primary : t.colors.text.secondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: '500' }}>
+                            <div
+                              style={{
+                                fontSize: '12px',
+                                color: isActive ? t.colors.text.primary : t.colors.text.secondary,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                fontWeight: isActive ? '600' : '500',
+                                letterSpacing: '-0.1px',
+                              }}
+                            >
                               {ws.name}
                             </div>
-                            <div style={{ fontSize: '10px', color: t.colors.text.muted, display: 'flex', alignItems: 'center', gap: '5px', marginTop: '1px' }}>
-                              <span style={{ fontSize: '9px', padding: '1px 5px', background: t.colors.bg.elevated, border: `1px solid ${t.colors.border.primary}`, borderRadius: '3px' }}>
+                            <div
+                              style={{
+                                fontSize: '10px',
+                                color: t.colors.text.muted,
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                marginTop: '2px',
+                              }}
+                            >
+                              {/* Layout Template Badge */}
+                              <span
+                                style={{
+                                  fontSize: '9px',
+                                  padding: '1px 5px',
+                                  background: t.colors.bg.elevated,
+                                  border: `1px solid ${t.colors.border.subtle}`,
+                                  borderRadius: '4px',
+                                  color: t.colors.text.muted,
+                                  fontWeight: '500',
+                                }}
+                              >
                                 {templateLabel(ws.template as TemplateKey)}
                               </span>
-                              {liveCount > 0 && (
-                                <span style={{ display: 'flex', alignItems: 'center', gap: '3px', color: '#22c55e' }}>
-                                  <span style={{ width: '5px', height: '5px', borderRadius: '50%', background: 'currentColor' }} />
-                                  {liveCount}
+
+                              {/* Terminal live status indicator */}
+                              {liveCount > 0 ? (
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '3.5px',
+                                    color: '#22c55e',
+                                    fontSize: '9.5px',
+                                    fontWeight: '500',
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      width: '5px',
+                                      height: '5px',
+                                      borderRadius: '50%',
+                                      background: '#22c55e',
+                                      boxShadow: '0 0 5px rgba(34, 197, 94, 0.6)',
+                                    }}
+                                  />
+                                  <span>{liveCount}</span>
+                                </span>
+                              ) : (
+                                <span style={{ fontSize: '9px', color: t.colors.text.muted, opacity: 0.7 }}>
+                                  idle
                                 </span>
                               )}
                             </div>
                           </div>
                         )}
 
-                        {/* Action buttons */}
-                        <div style={{ display: 'flex', gap: '1px', opacity: isActive ? 1 : 0, transition: 'opacity 0.12s ease' }}>
+                        {/* Action buttons (Rename & Close) */}
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '2px',
+                            opacity: isHovered || isActive ? 1 : 0,
+                            transition: 'opacity 0.15s ease',
+                          }}
+                        >
                           <button
-                            style={{ ...buttonBase(t), ...buttonSize(t, 'sm'), ...buttonVariant(t, 'ghost'), width: '17px', height: '17px', padding: 0, fontSize: '10px' }}
-                            onClick={(e) => { e.stopPropagation(); if (editing) commitRename(ws.id); else startRename(ws); }}
-                            title="Rename"
+                            style={{
+                              width: '20px',
+                              height: '20px',
+                              borderRadius: '4px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              background: 'transparent',
+                              border: 'none',
+                              color: t.colors.text.muted,
+                              cursor: 'pointer',
+                              padding: 0,
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (editing) commitRename(ws.id);
+                              else startRename(ws);
+                            }}
+                            onMouseEnter={(e) => {
+                              e.currentTarget.style.background = t.colors.bg.elevated;
+                              e.currentTarget.style.color = t.colors.text.primary;
+                            }}
+                            onMouseLeave={(e) => {
+                              e.currentTarget.style.background = 'transparent';
+                              e.currentTarget.style.color = t.colors.text.muted;
+                            }}
+                            title="Rename workspace"
                           >
-                            ✏
+                            <Pencil size={11} />
                           </button>
+
                           <button
-                            style={{ ...buttonBase(t), ...buttonSize(t, 'sm'), ...buttonVariant(t, 'ghost'), width: '17px', height: '17px', padding: 0, fontSize: '10px', color: t.colors.text.muted }}
-                            onClick={(e) => { e.stopPropagation(); onCloseWorkspace(ws.id); }}
-                            title="Close"
+                            style={{
+                              width: '20px',
+                              height: '20px',
+                              borderRadius: '4px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              background: 'transparent',
+                              border: 'none',
+                              color: t.colors.text.muted,
+                              cursor: 'pointer',
+                              padding: 0,
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onCloseWorkspace(ws.id);
+                            }}
+                            onMouseEnter={(e) => {
+                              e.currentTarget.style.background = 'rgba(239, 68, 68, 0.15)';
+                              e.currentTarget.style.color = '#f87171';
+                            }}
+                            onMouseLeave={(e) => {
+                              e.currentTarget.style.background = 'transparent';
+                              e.currentTarget.style.color = t.colors.text.muted;
+                            }}
+                            title="Close workspace"
                           >
-                            ×
+                            <X size={12} />
                           </button>
                         </div>
                       </div>
 
-                      {/* Project path row */}
-                      {isActive && ws.projectPath && (
+                      {/* Project folder sub-row for active workspace */}
+                      {isActive && (
                         <div
                           style={{
-                            display: 'flex', alignItems: 'center', gap: '6px',
-                            padding: '4px 9px 4px 41px',
-                            fontSize: '11px', color: t.colors.text.muted,
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            margin: '3px 4px 5px 12px',
+                            padding: '3px 8px',
+                            borderRadius: '5px',
+                            background: ws.projectPath ? t.colors.bg.elevated : 'transparent',
+                            border: `1px solid ${ws.projectPath ? t.colors.border.subtle : t.colors.border.secondary}`,
+                            fontSize: '10.5px',
+                            color: ws.projectPath ? t.colors.text.secondary : t.colors.text.muted,
                             cursor: 'pointer',
+                            transition: 'all 0.12s ease',
                           }}
                           onClick={() => handlePickFolder(ws.id)}
-                          title={ws.projectPath}
+                          title={ws.projectPath ? `${ws.projectPath} (Click to change folder)` : 'Set project folder'}
+                          onMouseEnter={(e) => {
+                            e.currentTarget.style.borderColor = t.colors.accent.primary;
+                            e.currentTarget.style.color = t.colors.text.primary;
+                          }}
+                          onMouseLeave={(e) => {
+                            e.currentTarget.style.borderColor = ws.projectPath
+                              ? t.colors.border.subtle
+                              : t.colors.border.secondary;
+                            e.currentTarget.style.color = ws.projectPath
+                              ? t.colors.text.secondary
+                              : t.colors.text.muted;
+                          }}
                         >
-                          <FolderOpen size={12} />
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {baseName(ws.projectPath)}
+                          <FolderOpen size={11} style={{ color: t.colors.accent.primary, flexShrink: 0 }} />
+                          <span
+                            style={{
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              flex: 1,
+                              fontFamily: t.fontFamily.mono,
+                              fontSize: '10px',
+                            }}
+                          >
+                            {ws.projectPath ? baseName(ws.projectPath) : 'Set project folder...'}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: '9px',
+                              opacity: 0.6,
+                              textTransform: 'uppercase',
+                              letterSpacing: '0.3px',
+                            }}
+                          >
+                            {ws.projectPath ? 'change' : 'browse'}
                           </span>
                         </div>
                       )}
@@ -374,87 +940,301 @@ export function Sidebar({
                 })}
               </div>
 
-              {/* New workspace button */}
-              <button
+              {/* Action buttons (Clean side-by-side buttons instead of clunky dashed wireframes) */}
+              <div
                 style={{
-                  display: 'flex', alignItems: 'center', gap: '7px',
-                  padding: '8px 10px',
-                  border: '1px dashed ' + t.colors.border.primary,
-                  borderRadius: '6px',
-                  color: t.colors.text.muted,
-                  fontSize: '11.5px',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                  width: '100%',
-                  background: 'transparent',
-                  marginTop: '4px',
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: '6px',
+                  marginTop: '8px',
                 }}
-                onClick={onNewWorkspace}
               >
-                <span style={{ fontSize: '13px' }}>+</span>
-                <span>Create new workspace</span>
-              </button>
+                <button
+                  onClick={onNewWorkspace}
+                  title="Create a new workspace"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '5px',
+                    padding: '6px 8px',
+                    borderRadius: '6px',
+                    background: t.colors.bg.elevated,
+                    border: `1px solid ${t.colors.border.primary}`,
+                    color: t.colors.text.secondary,
+                    fontSize: '11px',
+                    fontWeight: '500',
+                    cursor: 'pointer',
+                    transition: 'all 0.15s ease',
+                    boxShadow: '0 1px 2px rgba(0,0,0,0.1)',
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.background = t.colors.accent.light;
+                    e.currentTarget.style.borderColor = t.colors.accent.primary;
+                    e.currentTarget.style.color = t.colors.accent.primary;
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = t.colors.bg.elevated;
+                    e.currentTarget.style.borderColor = t.colors.border.primary;
+                    e.currentTarget.style.color = t.colors.text.secondary;
+                  }}
+                >
+                  <Plus size={12} style={{ flexShrink: 0 }} />
+                  <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>Workspace</span>
+                </button>
 
-              {/* Add terminal — spawns a new pane/PTY in the active workspace */}
-              <button
-                style={{
-                  display: 'flex', alignItems: 'center', gap: '7px',
-                  padding: '8px 10px',
-                  border: '1px dashed ' + t.colors.border.primary,
-                  borderRadius: '6px',
-                  color: t.colors.text.muted,
-                  fontSize: '11.5px',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                  width: '100%',
-                  background: 'transparent',
-                  marginTop: '4px',
-                }}
-                onClick={onAddTerminal}
-                title="Add a terminal to the active workspace"
-              >
-                <span style={{ fontSize: '13px' }}>+</span>
-                <span>Add terminal</span>
-              </button>
+                <button
+                  onClick={onAddTerminal}
+                  title="Add a terminal pane to active workspace"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '5px',
+                    padding: '6px 8px',
+                    borderRadius: '6px',
+                    background: t.colors.bg.elevated,
+                    border: `1px solid ${t.colors.border.primary}`,
+                    color: t.colors.text.secondary,
+                    fontSize: '11px',
+                    fontWeight: '500',
+                    cursor: 'pointer',
+                    transition: 'all 0.15s ease',
+                    boxShadow: '0 1px 2px rgba(0,0,0,0.1)',
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.background = t.colors.bg.hover;
+                    e.currentTarget.style.borderColor = t.colors.border.focus || t.colors.accent.primary;
+                    e.currentTarget.style.color = t.colors.text.primary;
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = t.colors.bg.elevated;
+                    e.currentTarget.style.borderColor = t.colors.border.primary;
+                    e.currentTarget.style.color = t.colors.text.secondary;
+                  }}
+                >
+                  <Terminal size={11} style={{ flexShrink: 0 }} />
+                  <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>Terminal</span>
+                </button>
+              </div>
             </div>
 
-            <div style={dividerHorizontal(t)} />
+            {/* ── Terminals Section ── */}
+            {terminalList.length > 0 && (
+              <>
+                <div style={{ height: '1px', background: t.colors.border.primary, margin: '10px 0' }} />
+                <div>
+                  <div
+                    style={{
+                      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                      padding: '6px 8px', fontSize: '10.5px', fontWeight: '700',
+                      color: t.colors.text.muted, textTransform: 'uppercase',
+                      letterSpacing: '0.6px', cursor: 'pointer', borderRadius: '6px',
+                      transition: 'all 0.12s ease',
+                    }}
+                    onClick={() => setFilesOpen((o) => !o)}
+                    onMouseEnter={(e) => { e.currentTarget.style.background = t.colors.bg.hover; e.currentTarget.style.color = t.colors.text.primary; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = t.colors.text.muted; }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <Terminal size={12} style={{ color: t.colors.accent.primary }} />
+                      <span>Terminals</span>
+                      <span style={{
+                        fontSize: '9.5px', padding: '1px 5px', borderRadius: '8px',
+                        background: t.colors.bg.elevated, border: `1px solid ${t.colors.border.subtle}`,
+                        color: t.colors.text.muted, fontWeight: '600',
+                      }}>{terminalList.length}</span>
+                    </div>
+                  </div>
+                  <div style={{ maxHeight: '180px', overflowY: 'auto', padding: '2px 0', ...scrollbarStyle(t) }}>
+                    {terminalList.map(({ tty, label }) => {
+                      const isActive = tty === focusedTerminal;
+                      const isEditing = editingTerminalId === tty;
+                      return (
+                        <div
+                          key={tty}
+                          style={{
+                            display: 'flex', alignItems: 'center', gap: '6px',
+                            padding: '4px 8px 4px 16px',
+                            background: isActive ? t.colors.bg.active : 'transparent',
+                            borderLeft: isActive ? `2px solid ${t.colors.accent.primary}` : '2px solid transparent',
+                            cursor: 'pointer',
+                            borderRadius: '4px',
+                            transition: 'all 0.12s ease',
+                          }}
+                          onClick={() => onSelectTerminal?.(tty)}
+                          title={`${label} (${tty})`}
+                        >
+                          <span style={{
+                            width: '6px', height: '6px', borderRadius: '50%',
+                            background: isActive ? '#22c55e' : t.colors.text.muted,
+                            flexShrink: 0,
+                          }} />
+                          {isEditing ? (
+                            <input
+                              autoFocus
+                              value={terminalNameDraft}
+                              onChange={(e) => setTerminalNameDraft?.(e.target.value)}
+                              onBlur={() => commitRenameTerminal?.(tty)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') commitRenameTerminal?.(tty);
+                                if (e.key === 'Escape') { setEditingId(null); setTerminalNameDraft?.(''); }
+                              }}
+                              onClick={(e) => e.stopPropagation()}
+                              style={{
+                                ...inputBase(t), flex: 1, height: '22px',
+                                fontSize: t.fontSize.xs, padding: '2px 6px',
+                              }}
+                            />
+                          ) : (
+                            <span style={{
+                              flex: 1, minWidth: 0,
+                              fontSize: '11px', color: isActive ? t.colors.text.primary : t.colors.text.secondary,
+                              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                            }}>
+                              {label}
+                            </span>
+                          )}
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const fn = onRenameTerminal;
+                              if (fn) fn(tty, label);
+                            }}
+                            title="Rename terminal"
+                            style={{
+                              width: '18px', height: '18px', borderRadius: '4px',
+                              display: 'flex', alignItems: 'center', justifyContent: 'center',
+                              background: 'transparent', border: 'none',
+                              color: t.colors.text.muted, cursor: 'pointer', padding: 0,
+                            }}
+                            onMouseEnter={(e) => { e.currentTarget.style.background = t.colors.bg.elevated; e.currentTarget.style.color = t.colors.text.primary; }}
+                            onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = t.colors.text.muted; }}
+                          >
+                            <Pencil size={10} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
 
+            {/* Subtle Divider */}
+            <div style={{ height: '1px', background: t.colors.border.primary, margin: '10px 0' }} />
 
-
-            {/* Files section */}
+            {/* Project Files Section */}
             <div>
               <div
                 style={{
-                  display: 'flex', alignItems: 'center', gap: '6px',
-                  padding: '7px 9px',
-                  fontSize: '10.5px', fontWeight: '600', color: t.colors.text.muted,
-                  textTransform: 'uppercase', letterSpacing: '0.5px',
-                  cursor: 'pointer', borderRadius: '6px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '6px 8px',
+                  fontSize: '10.5px',
+                  fontWeight: '700',
+                  color: t.colors.text.muted,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.6px',
+                  cursor: 'pointer',
+                  borderRadius: '6px',
+                  transition: 'all 0.12s ease',
                 }}
                 onClick={() => setFilesOpen((o) => !o)}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.background = t.colors.bg.hover;
+                  e.currentTarget.style.color = t.colors.text.primary;
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = 'transparent';
+                  e.currentTarget.style.color = t.colors.text.muted;
+                }}
               >
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>
+                {filesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                <Folder size={12} style={{ color: t.colors.accent.primary }} />
                 <span>Project Files</span>
                 {activeWorkspace?.projectPath && (
-                  <span style={{ marginLeft: 'auto', fontSize: '9px', color: t.colors.text.muted }}>
+                  <span
+                    style={{
+                      marginLeft: 'auto',
+                      fontSize: '9.5px',
+                      color: t.colors.text.muted,
+                      fontFamily: t.fontFamily.mono,
+                      maxWidth: '90px',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
                     {baseName(activeWorkspace.projectPath)}
                   </span>
                 )}
               </div>
 
               {filesOpen && (
-                <div style={{ maxHeight: '200px', overflowY: 'auto' }}>
-                  {/* Up one level — only when we have navigated below the root */}
+                <div
+                  className={`fb-tree${dragOverTree ? ' drag-over' : ''}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+                    setDragOverTree(true);
+                  }}
+                  onDragLeave={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDragOverTree(false);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDragOverTree(false);
+                    const paths = extractDropPaths(e.dataTransfer);
+                    if (paths.length > 0) {
+                      if (onToast) onToast(`Received ${paths.length} file(s) in project folder`);
+                      if (fileTreePath) navigateTo(fileTreePath);
+                    }
+                  }}
+                  style={{
+                    maxHeight: '260px',
+                    overflowY: 'auto',
+                    position: 'relative',
+                    padding: '2px 0',
+                    borderRadius: '6px',
+                  }}
+                >
+                  {dragOverTree && (
+                    <div className="fb-drop-overlay">
+                      <span>📂 Drop files here</span>
+                    </div>
+                  )}
+
+                  {/* Up one level */}
                   {fileTreePath && fileTreePath !== rootPathRef.current && (
                     <button
                       onClick={goUp}
                       title={fileTreePath}
                       style={{
-                        display: 'flex', alignItems: 'center', gap: '6px', width: '100%',
-                        padding: '4px 9px 4px 10px', background: 'transparent', border: 'none',
-                        fontSize: '11.5px', color: t.colors.text.secondary, cursor: 'pointer',
-                        textAlign: 'left', borderRadius: '4px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        width: '100%',
+                        padding: '4px 8px 4px 12px',
+                        background: 'transparent',
+                        border: 'none',
+                        fontSize: '11px',
+                        color: t.colors.text.secondary,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                        borderRadius: '4px',
+                        transition: 'background 0.12s ease',
+                      }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.background = t.colors.bg.hover;
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.background = 'transparent';
                       }}
                     >
                       <span style={{ fontSize: '11px' }}>↑</span>
@@ -463,103 +1243,347 @@ export function Sidebar({
                       </span>
                     </button>
                   )}
+
                   {fileTree.length === 0 && (
-                    <div style={{ padding: '4px 9px 4px 18px', fontSize: '11px', color: t.colors.text.muted, fontStyle: 'italic' }}>
-                      {activeWorkspace?.projectPath ? 'Loading...' : 'No project path set'}
+                    <div
+                      style={{
+                        padding: '8px 12px',
+                        fontSize: '11px',
+                        color: t.colors.text.muted,
+                        fontStyle: 'italic',
+                      }}
+                    >
+                      {activeWorkspace?.projectPath ? 'Loading directory...' : 'No project folder selected'}
                     </div>
                   )}
+
                   {fileTree
                     .sort((a, b) => (b.is_dir ? 1 : 0) - (a.is_dir ? 1 : 0) || a.name.localeCompare(b.name))
-                    .map((entry) => (
-                      <div
-                        key={entry.name}
-                        style={{
-                          display: 'flex', alignItems: 'center', gap: '6px',
-                          padding: '4px 9px 4px 18px',
-                          fontSize: '11.5px',
-                          color: entry.is_dir ? t.colors.text.secondary : t.colors.text.muted,
-                          cursor: 'pointer',
-                          borderRadius: '4px',
-                          transition: 'all 0.12s ease',
-                        }}
-                        onClick={() => {
-                          if (entry.is_dir) {
-                            const fullPath = fileTreePath ? `${fileTreePath}/${entry.name}` : entry.name;
-                            toggleDir(fullPath);
-                          } else {
-                            const fullPath = fileTreePath ? `${fileTreePath}/${entry.name}` : entry.name;
-                            onOpenFile(fullPath, entry.name);
-                          }
-                        }}
-                      >
-                        {entry.is_dir ? <FolderIcon open={false} /> : <FileRowIcon name={entry.name} />}
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{entry.name}</span>
-                      </div>
-                    ))
-                  }
+                    .map((entry) => {
+                      const fullPath = fileTreePath ? `${fileTreePath}/${entry.name}` : entry.name;
+                      return (
+                        <div
+                          key={entry.name}
+                          className={`fb-item ${entry.is_dir ? 'fb-dir' : 'fb-file'}`}
+                          data-folder-path={entry.is_dir ? fullPath : undefined}
+                          draggable={true}
+                          onMouseDown={(e) => {
+                            beginDrag(e, {
+                              label: entry.name,
+                              path: fullPath,
+                              kind: entry.is_dir ? 'folder' : 'file',
+                            });
+                          }}
+                          onDragStart={(e) => {
+                            e.dataTransfer.setData('text/plain', fullPath);
+                            e.dataTransfer.setData('application/x-tto-file', fullPath);
+                            e.dataTransfer.setData('text/uri-list', `file://${encodeURI(fullPath)}`);
+                            e.dataTransfer.effectAllowed = 'copyMove';
+
+                            try {
+                              const ghost = document.createElement('div');
+                              ghost.className = 'tto-drag-ghost';
+                              const emoji = entry.is_dir ? '📁' : '📄';
+                              ghost.textContent = `${emoji} ${entry.name}`;
+                              document.body.appendChild(ghost);
+                              e.dataTransfer.setDragImage(ghost, 0, 0);
+                              setTimeout(() => ghost.remove(), 0);
+                            } catch {}
+                          }}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '4px 8px 4px 16px',
+                            fontSize: '11.5px',
+                            color: entry.is_dir ? t.colors.text.secondary : t.colors.text.muted,
+                            cursor: 'grab',
+                            borderRadius: '4px',
+                            transition: 'all 0.12s ease',
+                            userSelect: 'none',
+                          }}
+                          onClick={() => {
+                            if (consumeDrag()) return;
+                            if (entry.is_dir) {
+                              toggleDir(fullPath);
+                            } else {
+                              onOpenFile(fullPath, entry.name);
+                            }
+                          }}
+                          title={fullPath}
+                        >
+                          {entry.is_dir ? <FolderIcon open={false} /> : <FileRowIcon name={entry.name} />}
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {entry.name}
+                          </span>
+                        </div>
+                      );
+                    })}
                 </div>
               )}
             </div>
-
-            {/* Footer */}
-            <div style={{ display: 'flex', gap: '4px', padding: '8px 6px 6px' }}>
-              <button
-                style={{ ...buttonBase(t), ...buttonSize(t, 'sm'), ...buttonVariant(t, 'ghost'), flex: 1, fontSize: t.fontSize.xxs, height: '28px' }}
-                onClick={() => setSettingsOpen(true)}
-              >
-                Settings
-              </button>
-            </div>
           </div>
 
-          {/* Settings Modal */}
+          {/* ── Editor Section ── */}
+          {openFiles && openFiles.length > 0 && (
+            <>
+              <div style={{ height: '1px', background: t.colors.border.primary, margin: '10px 0' }} />
+              <div>
+                <div
+                  style={{
+                    display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                    padding: '6px 8px', fontSize: '10.5px', fontWeight: '700',
+                    color: t.colors.text.muted, textTransform: 'uppercase',
+                    letterSpacing: '0.6px', cursor: 'pointer', borderRadius: '6px',
+                    transition: 'all 0.12s ease',
+                  }}
+                  onClick={() => setEditorOpen((o) => !o)}
+                  onMouseEnter={(e) => { e.currentTarget.style.background = t.colors.bg.hover; e.currentTarget.style.color = t.colors.text.primary; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = t.colors.text.muted; }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    {editorOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    <FileCode size={12} style={{ color: t.colors.accent.primary }} />
+                    <span>Editor</span>
+                    <span style={{
+                      fontSize: '9.5px', padding: '1px 5px', borderRadius: '8px',
+                      background: t.colors.bg.elevated, border: `1px solid ${t.colors.border.subtle}`,
+                      color: t.colors.text.muted, fontWeight: '600',
+                    }}>{openFiles.length}</span>
+                  </div>
+                  {onSetViewMode && viewMode !== 'focus' && (
+                    <button
+                      onClick={(e) => { e.stopPropagation(); onSetViewMode('focus'); }}
+                      title="Close editor"
+                      style={{
+                        width: '18px', height: '18px', borderRadius: '4px',
+                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        background: 'transparent', border: 'none',
+                        color: t.colors.text.muted, cursor: 'pointer', padding: 0,
+                      }}
+                      onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(239,68,68,0.15)'; e.currentTarget.style.color = '#f87171'; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = t.colors.text.muted; }}
+                    >
+                      <X size={10} />
+                    </button>
+                  )}
+                </div>
+
+                {editorOpen && (
+                  <div style={{ maxHeight: '320px', overflowY: 'auto', padding: '2px 0', ...scrollbarStyle(t) }}>
+                    {/* File tabs */}
+                    <div style={{
+                      display: 'flex', alignItems: 'center',
+                      borderBottom: `1px solid ${t.colors.border.subtle}`,
+                      background: t.colors.bg.secondary,
+                      height: '30px', flexShrink: 0,
+                      overflowX: 'auto',
+                    }}>
+                      {openFiles.map((f) => {
+                        const isActive = f.path === activeFile;
+                        return (
+                          <div
+                            key={f.path}
+                            onClick={() => onOpenFile(f.path, f.name)}
+                            style={{
+                              display: 'flex', alignItems: 'center', gap: '4px',
+                              padding: '0 8px 0 10px',
+                              height: '100%',
+                              fontSize: '10.5px',
+                              cursor: 'pointer',
+                              userSelect: 'none',
+                              borderRight: `1px solid ${t.colors.border.subtle}`,
+                              borderBottom: isActive ? `2px solid ${t.colors.accent.primary}` : '2px solid transparent',
+                              background: isActive ? t.colors.bg.primary : 'transparent',
+                              color: isActive ? t.colors.text.primary : t.colors.text.muted,
+                              transition: 'all 0.12s ease',
+                              maxWidth: '140px', minWidth: '60px',
+                            }}
+                            title={f.path}
+                          >
+                            {f.dirty && <span style={{ color: t.colors.warning.primary, fontSize: '9px' }}>●</span>}
+                            <span style={{
+                              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                              fontWeight: isActive ? 500 : 400,
+                            }}>{f.name}</span>
+                            <span
+                              role="button"
+                              onClick={(e) => { e.stopPropagation(); onCloseFile?.(f.path); }}
+                              title="Close tab"
+                              style={{ marginLeft: 'auto', padding: '1px', borderRadius: '3px', display: 'flex', alignItems: 'center', color: t.colors.text.muted, cursor: 'pointer', flexShrink: 0 }}
+                              onMouseEnter={(e) => { e.currentTarget.style.background = t.colors.bg.elevated; }}
+                              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+                            >
+                              <X size={10} />
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Editor body */}
+                    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+                      {activeFile ? (
+                        isImageFile(activeFile) ? (
+                          <ImageViewer key={activeFile} path={activeFile} error={editorError} />
+                        ) : (
+                          <CodeEditor
+                            key={activeFile}
+                            path={activeFile}
+                            initialContent={editorContent ?? ''}
+                            onSave={handleSaveFile}
+                            onDirtyChange={(dirty) => onMarkDirty?.(activeFile, dirty)}
+                            loading={editorLoading}
+                            error={editorError}
+                          />
+                        )
+                      ) : (
+                        <div style={{
+                          display: 'flex', flexDirection: 'column',
+                          alignItems: 'center', justifyContent: 'center',
+                          flex: 1, minHeight: '120px',
+                          color: t.colors.text.muted, gap: t.spacing.sm,
+                          padding: t.spacing.md, textAlign: 'center',
+                        }}>
+                          <Code2 size={20} style={{ color: t.colors.accent.primary }} />
+                          <div style={{ fontSize: t.fontSize.xs }}>No file open</div>
+                          <div style={{ fontSize: '10px', opacity: 0.7 }}>Click a file in Project Files</div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* ── Footer ── */}
+          <div
+            style={{
+              padding: '8px 10px',
+              borderTop: `1px solid ${t.colors.border.primary}`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              background: t.colors.bg.secondary,
+              flexShrink: 0,
+            }}
+          >
+            <button
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '5px 8px',
+                borderRadius: '5px',
+                background: 'transparent',
+                border: 'none',
+                color: t.colors.text.secondary,
+                fontSize: '11px',
+                cursor: 'pointer',
+                transition: 'all 0.15s ease',
+              }}
+              onClick={() => setSettingsOpen(true)}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.background = t.colors.bg.hover;
+                e.currentTarget.style.color = t.colors.text.primary;
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.background = 'transparent';
+                e.currentTarget.style.color = t.colors.text.secondary;
+              }}
+            >
+              <Settings size={13} />
+              <span>Settings</span>
+            </button>
+
+            <span style={{ fontSize: '10px', color: t.colors.text.muted, fontFamily: t.fontFamily.mono }}>
+              {workspaces.length} ws • {workspaces.reduce((acc, w) => acc + (w.panes?.length || 0), 0)} panes
+            </span>
+          </div>
+
+          {/* ── Settings Modal ── */}
           {settingsOpen && (
             <div
               style={{
                 position: 'fixed',
                 inset: 0,
-                background: 'rgba(0,0,0,0.6)',
+                background: 'rgba(0,0,0,0.65)',
+                backdropFilter: 'blur(3px)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 zIndex: 1000,
               }}
-              onClick={(e) => { if (e.target === e.currentTarget) setSettingsOpen(false); }}
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setSettingsOpen(false);
+              }}
             >
-              <div style={{
-                background: t.colors.bg.secondary,
-                border: `1px solid ${t.colors.border.primary}`,
-                borderRadius: t.borderRadius.lg,
-                width: '400px',
-                maxHeight: '80vh',
-                overflow: 'auto',
-                boxShadow: t.shadow.xl,
-              }}>
+              <div
+                style={{
+                  background: t.colors.bg.secondary,
+                  border: `1px solid ${t.colors.border.primary}`,
+                  borderRadius: t.borderRadius.lg,
+                  width: '400px',
+                  maxHeight: '80vh',
+                  overflow: 'auto',
+                  boxShadow: t.shadow.xl,
+                }}
+              >
                 {/* Header */}
-                <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '16px 20px',
-                  borderBottom: `1px solid ${t.colors.border.primary}`,
-                }}>
-                  <h2 style={{ margin: 0, fontSize: t.fontSize.lg, fontWeight: t.fontWeight.semibold, color: t.colors.text.primary }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '16px 20px',
+                    borderBottom: `1px solid ${t.colors.border.primary}`,
+                  }}
+                >
+                  <h2
+                    style={{
+                      margin: 0,
+                      fontSize: t.fontSize.lg,
+                      fontWeight: t.fontWeight.semibold,
+                      color: t.colors.text.primary,
+                    }}
+                  >
                     Settings
                   </h2>
                   <button
                     onClick={() => setSettingsOpen(false)}
-                    style={{ ...buttonBase(t), ...buttonSize(t, 'sm'), ...buttonVariant(t, 'ghost'), width: '24px', height: '24px', padding: 0, fontSize: '16px' }}
+                    style={{
+                      ...buttonBase(t),
+                      ...buttonSize(t, 'sm'),
+                      ...buttonVariant(t, 'ghost'),
+                      width: '24px',
+                      height: '24px',
+                      padding: 0,
+                      borderRadius: '4px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
                     aria-label="Close"
                   >
-                    ×
+                    <X size={14} />
                   </button>
                 </div>
 
                 {/* Content */}
-                <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
                   {/* Theme */}
                   <div>
-                    <div style={{ fontSize: '11px', fontWeight: '600', color: t.colors.text.muted, textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '10px' }}>
+                    <div
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: '600',
+                        color: t.colors.text.muted,
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.6px',
+                        marginBottom: '8px',
+                      }}
+                    >
                       Theme
                     </div>
                     <select
@@ -577,27 +1601,38 @@ export function Sidebar({
                         cursor: 'pointer',
                         backgroundImage: `url("data:image/svg+xml,%3Csvg width='8' height='5' viewBox='0 0 8 5' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l3 3 3-3' stroke='%2371717a' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")`,
                         backgroundRepeat: 'no-repeat',
-                        backgroundPosition: 'right 10px center',
+                        backgroundPosition: 'right 12px center',
                       }}
                     >
                       {THEMES.map((th) => (
-                        <option key={th.name} value={th.name}>{th.label}</option>
+                        <option key={th.name} value={th.name}>
+                          {th.label}
+                        </option>
                       ))}
                     </select>
                   </div>
 
-
                   {/* Info */}
-                  <div style={{
-                    padding: '12px',
-                    background: t.colors.bg.elevated,
-                    borderRadius: '6px',
-                    fontSize: '11px',
-                    color: t.colors.text.muted,
-                    lineHeight: '1.5',
-                  }}>
-                    <strong style={{ color: t.colors.text.primary }}>Version:</strong> v0.9<br />
-                    <strong style={{ color: t.colors.text.primary }}>Connect:</strong> {connected ? 'Connected' : 'Disconnected'}
+                  <div
+                    style={{
+                      padding: '12px 14px',
+                      background: t.colors.bg.elevated,
+                      border: `1px solid ${t.colors.border.subtle}`,
+                      borderRadius: '6px',
+                      fontSize: '11px',
+                      color: t.colors.text.muted,
+                      lineHeight: '1.6',
+                    }}
+                  >
+                    <div>
+                      <strong style={{ color: t.colors.text.primary }}>Version:</strong> v0.9
+                    </div>
+                    <div>
+                      <strong style={{ color: t.colors.text.primary }}>Backend:</strong>{' '}
+                      <span style={{ color: connected ? '#22c55e' : '#ef4444' }}>
+                        {connected ? 'Connected' : 'Disconnected'}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
