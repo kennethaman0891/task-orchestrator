@@ -10,7 +10,7 @@ def sh(c):
     return subprocess.run(c, shell=True, capture_output=True, text=True).stdout.strip()
 
 print("══ 1. Kill EVERYTHING on the lane (the ONLY discord-connecting process must be mine, fresh) ══")
-sh("pkill -9 -f 'tto.app' 2>/dev/null")
+sh("pkill -9 -f 'Task Orchestrator.app' 2>/dev/null")
 sh("pkill -9 -f 'citrolabs' 2>/dev/null")
 sh("pkill -9 -f 'main.py' 2>/dev/null")
 sh("pkill -9 -f 'tmux.*tto' 2>/dev/null")

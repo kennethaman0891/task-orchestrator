@@ -12,6 +12,7 @@ import {
   PanelLeftOpen,
   Monitor,
   LayoutGrid,
+  Activity,
   Plus,
   Terminal,
   Pencil,
@@ -26,8 +27,7 @@ import {
 } from 'lucide-react';
 import { listFiles, renameFile, type FileEntry } from '@/lib/api';
 import { isTauri as checkTauri, tauri } from '@/lib/tauri';
-import { FolderIcon } from '@/lib/treeIcons';
-import { FileIcon as RfFileIcon, defaultStyles as RfDefaultStyles } from 'react-file-icon';
+import { FolderIcon, FileIcon } from '@/lib/treeIcons';
 import { usePointerFileDrag } from '@/hooks/usePointerFileDrag';
 import { extractDropPaths } from '@/terminal/dropPaths';
 import type { UnifiedTerminal } from '@/types';
@@ -63,16 +63,20 @@ interface Props {
   viewMode?: 'focus' | 'split' | 'grid';
   onSetViewMode?: (mode: 'focus' | 'split' | 'grid') => void;
   onRenameTerminal?: (tty: string, currentLabel: string) => void;
+  onCloseTerminal?: (tty: string) => void;
   editingTerminalId?: string | null;
   terminalNameDraft?: string;
   setTerminalNameDraft?: (s: string) => void;
   commitRenameTerminal?: (tty: string) => void;
+  onCancelRenameTerminal?: () => void;
 }
 
-// Only views with a real implementation are listed.
+// Active views with implementations available in top navigation.
 const VIEW_TABS: { key: View; label: string; icon: React.ReactNode }[] = [
-  { key: 'workspace', label: 'Workspace', icon: <Monitor size={12} /> },
-  { key: 'grid', label: 'Grid', icon: <LayoutGrid size={12} /> },
+  { key: 'workspace', label: 'Workspace', icon: <Monitor size={13} /> },
+  { key: 'grid', label: 'Grid', icon: <LayoutGrid size={13} /> },
+  { key: 'ide', label: 'IDE', icon: <Code2 size={13} /> },
+  { key: 'dashboard', label: 'Dashboard', icon: <Activity size={13} /> },
 ];
 
 /* Curated jewel-tone avatar palettes for distinct, professional workspace identities */
@@ -101,7 +105,7 @@ function getWorkspacePalette(id: string, name: string) {
 function getWorkspaceInitials(name: string): string {
   if (!name) return 'WS';
   // Strip out brackets, special punctuation, keep letters and digits
-  const clean = name.replace(/[\[\](){}<>@#$%^&*+=~`|\\:;"',.?/!]/g, ' ').trim();
+  const clean = name.replace(/[[\](){}<>@#$%^&*+=~`|\\:;"',.?/!]/g, ' ').trim();
   const parts = clean.split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'W';
   if (parts.length === 1) {
@@ -115,14 +119,11 @@ function getWorkspaceInitials(name: string): string {
   return (parts[0][0] + parts[1][0]).toUpperCase();
 }
 
-/* VS Code (Seti-style) per-file-type icon from react-file-icon */
+/* VS Code-style authentic per-file-type icon from treeIcons */
 function FileRowIcon({ name }: { name: string }) {
-  const dot = name.lastIndexOf('.');
-  const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
-  const style = (ext && RfDefaultStyles[ext]) || { type: 'document', color: '#8a8f98' };
   return (
-    <span style={{ width: '16px', height: '13px', display: 'inline-flex', flexShrink: 0 }}>
-      <RfFileIcon extension={ext || undefined} {...style} />
+    <span style={{ width: '16px', height: '14px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+      <FileIcon name={name} size={14} />
     </span>
   );
 }
@@ -154,21 +155,38 @@ export function Sidebar({
   viewMode,
   onSetViewMode,
   onRenameTerminal,
+  onCloseTerminal,
   editingTerminalId,
   terminalNameDraft,
   setTerminalNameDraft,
   commitRenameTerminal,
+  onCancelRenameTerminal,
 }: Props) {
   const { theme: t, setTheme } = useTheme();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [hoveredWsId, setHoveredWsId] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState('');
   const [filesOpen, setFilesOpen] = useState(true);
+  const [terminalsOpen, setTerminalsOpen] = useState(true);
+  const [hoveredTty, setHoveredTty] = useState<string | null>(null);
   const [fileTree, setFileTree] = useState<FileEntry[]>([]);
   const [fileTreePath, setFileTreePath] = useState('');
   const [dragOverTree, setDragOverTree] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(true);
+  const [themeDropdownOpen, setThemeDropdownOpen] = useState(false);
+  const themeDropdownRef = useRef<HTMLDivElement>(null);
+
+  // Close theme dropdown on outside click
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (themeDropdownRef.current && !themeDropdownRef.current.contains(e.target as Node)) {
+        setThemeDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, []);
 
   // Hook for reliable drag-and-drop from the sidebar (WKWebView-safe + standard)
   const { beginDrag, consumeDrag } = usePointerFileDrag({
@@ -458,17 +476,17 @@ export function Sidebar({
       {/* ── Expanded sidebar body ── */}
       {sidebarOpen && (
         <>
-          {/* Segmented view switcher (Workspace vs Grid) */}
+          {/* Segmented view switcher (2x2 Grid) */}
           <div style={{ padding: '8px 10px', borderBottom: `1px solid ${t.colors.border.primary}` }}>
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: `repeat(${VIEW_TABS.length}, 1fr)`,
+                gridTemplateColumns: 'repeat(2, 1fr)',
                 background: t.colors.bg.primary,
-                padding: '3px',
-                borderRadius: '7px',
+                padding: '4px',
+                borderRadius: '8px',
                 border: `1px solid ${t.colors.border.subtle}`,
-                gap: '2px',
+                gap: '4px',
               }}
             >
               {VIEW_TABS.map((tab) => {
@@ -476,27 +494,45 @@ export function Sidebar({
                 return (
                   <button
                     key={tab.key}
+                    type="button"
                     onClick={() => onView(tab.key)}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      gap: '6px',
-                      padding: '5px 8px',
-                      borderRadius: '5px',
-                      fontSize: '11px',
+                      gap: '7px',
+                      padding: '7px 8px',
+                      borderRadius: '6px',
+                      fontSize: '11.5px',
                       fontWeight: isSelected ? '600' : '500',
-                      color: isSelected ? t.colors.text.primary : t.colors.text.muted,
+                      color: isSelected ? t.colors.text.primary : t.colors.text.secondary,
                       background: isSelected ? t.colors.bg.elevated : 'transparent',
-                      border: isSelected ? `1px solid ${t.colors.border.primary}` : '1px solid transparent',
-                      boxShadow: isSelected ? '0 1px 3px rgba(0,0,0,0.3)' : 'none',
+                      border: isSelected
+                        ? `1px solid ${t.colors.border.primary}`
+                        : '1px solid transparent',
+                      boxShadow: isSelected ? '0 1px 3px rgba(0,0,0,0.35)' : 'none',
                       cursor: 'pointer',
                       transition: 'all 0.15s ease',
                       whiteSpace: 'nowrap',
+                      minWidth: 0,
+                    }}
+                    onMouseEnter={(e) => {
+                      if (!isSelected) {
+                        e.currentTarget.style.background = t.colors.bg.hover;
+                        e.currentTarget.style.color = t.colors.text.primary;
+                      }
+                    }}
+                    onMouseLeave={(e) => {
+                      if (!isSelected) {
+                        e.currentTarget.style.background = 'transparent';
+                        e.currentTarget.style.color = t.colors.text.secondary;
+                      }
                     }}
                   >
-                    {tab.icon}
-                    <span>{tab.label}</span>
+                    <span style={{ color: isSelected ? t.colors.accent.primary : t.colors.text.muted, display: 'flex', alignItems: 'center' }}>
+                      {tab.icon}
+                    </span>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{tab.label}</span>
                   </button>
                 );
               })}
@@ -1003,30 +1039,31 @@ export function Sidebar({
                 <div>
                   <div
                     style={{
-                      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                      display: 'flex', alignItems: 'center', gap: '6px',
                       padding: '6px 8px', fontSize: '10.5px', fontWeight: '700',
                       color: t.colors.text.muted, textTransform: 'uppercase',
                       letterSpacing: '0.6px', cursor: 'pointer', borderRadius: '6px',
                       transition: 'all 0.12s ease',
                     }}
-                    onClick={() => setFilesOpen((o) => !o)}
+                    onClick={() => setTerminalsOpen((o) => !o)}
                     onMouseEnter={(e) => { e.currentTarget.style.background = t.colors.bg.hover; e.currentTarget.style.color = t.colors.text.primary; }}
                     onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = t.colors.text.muted; }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Terminal size={12} style={{ color: t.colors.accent.primary }} />
-                      <span>Terminals</span>
-                      <span style={{
-                        fontSize: '9.5px', padding: '1px 5px', borderRadius: '8px',
-                        background: t.colors.bg.elevated, border: `1px solid ${t.colors.border.subtle}`,
-                        color: t.colors.text.muted, fontWeight: '600',
-                      }}>{terminalList.length}</span>
-                    </div>
+                    {terminalsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    <Terminal size={12} style={{ color: t.colors.accent.primary }} />
+                    <span>Terminals</span>
+                    <span style={{
+                      fontSize: '9.5px', padding: '1px 5px', borderRadius: '8px',
+                      background: t.colors.bg.elevated, border: `1px solid ${t.colors.border.subtle}`,
+                      color: t.colors.text.muted, fontWeight: '600',
+                    }}>{terminalList.length}</span>
                   </div>
+                  {terminalsOpen && (
                   <div style={{ maxHeight: '180px', overflowY: 'auto', padding: '2px 0', ...scrollbarStyle(t) }}>
                     {terminalList.map(({ tty, label, cli, registeredAt }) => {
                       const isActive = tty === focusedTerminal;
                       const isEditing = editingTerminalId === tty;
+                      const isHovered = hoveredTty === tty;
                       const cliDisplay = (cli || '').toLowerCase().trim();
                       const uptime = formatUptime(registeredAt ? Math.max(0, Date.now() / 1000 - registeredAt) : 0);
                       return (
@@ -1041,6 +1078,8 @@ export function Sidebar({
                             borderRadius: '4px',
                             transition: 'all 0.12s ease',
                           }}
+                          onMouseEnter={() => setHoveredTty(tty)}
+                          onMouseLeave={() => setHoveredTty(null)}
                           onClick={() => onSelectTerminal?.(tty)}
                           title={`${label} · ${cliDisplay || 'shell'} (${tty})`}
                         >
@@ -1069,11 +1108,6 @@ export function Sidebar({
                               {uptime}
                             </span>
                           )}
-                          <span style={{
-                            width: '6px', height: '6px', borderRadius: '50%',
-                            background: isActive ? '#22c55e' : t.colors.text.muted,
-                            flexShrink: 0,
-                          }} />
                           {isEditing ? (
                             <input
                               autoFocus
@@ -1082,7 +1116,7 @@ export function Sidebar({
                               onBlur={() => commitRenameTerminal?.(tty)}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') commitRenameTerminal?.(tty);
-                                if (e.key === 'Escape') { setEditingId(null); setTerminalNameDraft?.(''); }
+                                if (e.key === 'Escape') { onCancelRenameTerminal?.(); }
                               }}
                               onClick={(e) => e.stopPropagation()}
                               style={{
@@ -1099,28 +1133,71 @@ export function Sidebar({
                               {label}
                             </span>
                           )}
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const fn = onRenameTerminal;
-                              if (fn) fn(tty, label);
-                            }}
-                            title="Rename terminal"
+                          {/* Action buttons (Rename & Close) — revealed on hover/active, mirrors workspace rows */}
+                          {!isEditing && (
+                          <div
                             style={{
-                              width: '18px', height: '18px', borderRadius: '4px',
-                              display: 'flex', alignItems: 'center', justifyContent: 'center',
-                              background: 'transparent', border: 'none',
-                              color: t.colors.text.muted, cursor: 'pointer', padding: 0,
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '2px',
+                              flexShrink: 0,
+                              opacity: isHovered || isActive ? 1 : 0,
+                              transition: 'opacity 0.15s ease',
                             }}
-                            onMouseEnter={(e) => { e.currentTarget.style.background = t.colors.bg.elevated; e.currentTarget.style.color = t.colors.text.primary; }}
-                            onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = t.colors.text.muted; }}
                           >
-                            <Pencil size={10} />
-                          </button>
+                            <button
+                              style={{
+                                width: '20px', height: '20px', borderRadius: '4px',
+                                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                background: 'transparent', border: 'none',
+                                color: t.colors.text.muted, cursor: 'pointer', padding: 0,
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRenameTerminal?.(tty, label);
+                              }}
+                              onMouseEnter={(e) => {
+                                e.currentTarget.style.background = t.colors.bg.elevated;
+                                e.currentTarget.style.color = t.colors.text.primary;
+                              }}
+                              onMouseLeave={(e) => {
+                                e.currentTarget.style.background = 'transparent';
+                                e.currentTarget.style.color = t.colors.text.muted;
+                              }}
+                              title="Rename terminal"
+                            >
+                              <Pencil size={11} />
+                            </button>
+                            <button
+                              style={{
+                                width: '20px', height: '20px', borderRadius: '4px',
+                                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                background: 'transparent', border: 'none',
+                                color: t.colors.text.muted, cursor: 'pointer', padding: 0,
+                              }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onCloseTerminal?.(tty);
+                              }}
+                              onMouseEnter={(e) => {
+                                e.currentTarget.style.background = 'rgba(239, 68, 68, 0.15)';
+                                e.currentTarget.style.color = '#f87171';
+                              }}
+                              onMouseLeave={(e) => {
+                                e.currentTarget.style.background = 'transparent';
+                                e.currentTarget.style.color = t.colors.text.muted;
+                              }}
+                              title="Close terminal"
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+                          )}
                         </div>
                       );
                     })}
                   </div>
+                  )}
                 </div>
               </>
             )}
@@ -1316,7 +1393,7 @@ export function Sidebar({
                           }}
                           title={fullPath}
                         >
-                          {entry.is_dir ? <FolderIcon open={false} /> : <FileRowIcon name={entry.name} />}
+                          {entry.is_dir ? <FolderIcon name={entry.name} open={false} size={14} /> : <FileRowIcon name={entry.name} />}
                           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {entry.name}
                           </span>
@@ -1405,7 +1482,11 @@ export function Sidebar({
                             }}
                             title={f.path}
                           >
-                            {f.dirty && <span style={{ color: t.colors.warning.primary, fontSize: '9px' }}>●</span>}
+                            {f.dirty ? (
+                              <span style={{ color: t.colors.warning.primary, fontSize: '9px' }}>●</span>
+                            ) : (
+                              <FileIcon name={f.name} size={12} />
+                            )}
                             <span style={{
                               overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                               fontWeight: isActive ? 500 : 400,
@@ -1581,7 +1662,7 @@ export function Sidebar({
                 {/* Content */}
                 <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
                   {/* Theme */}
-                  <div>
+                  <div ref={themeDropdownRef}>
                     <div
                       style={{
                         fontSize: '11px',
@@ -1594,30 +1675,102 @@ export function Sidebar({
                     >
                       Theme
                     </div>
-                    <select
-                      value={t.name}
-                      onChange={(e) => setTheme(e.target.value)}
-                      style={{
-                        width: '100%',
-                        appearance: 'none' as const,
-                        background: t.colors.bg.elevated,
-                        border: `1px solid ${t.colors.border.primary}`,
-                        borderRadius: '6px',
-                        color: t.colors.text.primary,
-                        fontSize: '13px',
-                        padding: '8px 32px 8px 12px',
-                        cursor: 'pointer',
-                        backgroundImage: `url("data:image/svg+xml,%3Csvg width='8' height='5' viewBox='0 0 8 5' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l3 3 3-3' stroke='%2371717a' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")`,
-                        backgroundRepeat: 'no-repeat',
-                        backgroundPosition: 'right 12px center',
-                      }}
-                    >
-                      {THEMES.map((th) => (
-                        <option key={th.name} value={th.name}>
-                          {th.label}
-                        </option>
-                      ))}
-                    </select>
+                    <div style={{ position: 'relative' }}>
+                      <button
+                        type="button"
+                        onClick={() => setThemeDropdownOpen((v) => !v)}
+                        style={{
+                          width: '100%',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          background: t.colors.bg.elevated,
+                          border: `1px solid ${themeDropdownOpen ? t.colors.accent.primary : t.colors.border.primary}`,
+                          borderRadius: '6px',
+                          color: t.colors.text.primary,
+                          fontSize: '13px',
+                          padding: '8px 32px 8px 12px',
+                          cursor: 'pointer',
+                          transition: 'border-color 0.15s',
+                          outline: 'none',
+                        }}
+                      >
+                        <span>{THEMES.find((th) => th.name === t.name)?.label ?? t.name}</span>
+                        <ChevronDown
+                          size={14}
+                          style={{
+                            position: 'absolute',
+                            right: '10px',
+                            color: t.colors.text.muted,
+                            transition: 'transform 0.15s',
+                            transform: themeDropdownOpen ? 'rotate(180deg)' : 'none',
+                          }}
+                        />
+                      </button>
+                      {themeDropdownOpen && (
+                        <div
+                          style={{
+                            position: 'absolute',
+                            top: 'calc(100% + 4px)',
+                            left: 0,
+                            right: 0,
+                            background: t.colors.bg.elevated,
+                            border: `1px solid ${t.colors.border.primary}`,
+                            borderRadius: '6px',
+                            boxShadow: t.shadow.lg,
+                            zIndex: 2000,
+                            overflow: 'hidden',
+                          }}
+                        >
+                          {THEMES.map((th) => (
+                            <button
+                              key={th.name}
+                              type="button"
+                              onClick={() => {
+                                setTheme(th.name);
+                                setThemeDropdownOpen(false);
+                              }}
+                              style={{
+                                width: '100%',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '8px',
+                                padding: '8px 12px',
+                                fontSize: '12px',
+                                color:
+                                  t.name === th.name
+                                    ? t.colors.accent.primary
+                                    : t.colors.text.secondary,
+                                background:
+                                  t.name === th.name
+                                    ? t.colors.accent.light
+                                    : 'transparent',
+                                border: 'none',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                                transition: 'all 0.12s',
+                              }}
+                              onMouseEnter={(e) => {
+                                e.currentTarget.style.background = t.colors.bg.hover;
+                                e.currentTarget.style.color = t.colors.text.primary;
+                              }}
+                              onMouseLeave={(e) => {
+                                if (t.name !== th.name) {
+                                  e.currentTarget.style.background = 'transparent';
+                                  e.currentTarget.style.color = t.colors.text.secondary;
+                                }
+                              }}
+                            >
+                              {t.name === th.name && (
+                                <span style={{ fontSize: '10px' }}>✓</span>
+                              )}
+                              {t.name !== th.name && <span style={{ width: '14px' }} />}
+                              <span>{th.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   {/* Info */}

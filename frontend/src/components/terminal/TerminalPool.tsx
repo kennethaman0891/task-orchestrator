@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
-import { isTauri as checkTauri } from '@/lib/tauri';
+import { isTauri as checkTauri, tauri } from '@/lib/tauri';
 import { TerminalManager } from '@/terminal/TerminalManager';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
@@ -14,6 +14,39 @@ const POOL_HOST_STYLE =
 
 /** Style used when a host div is anchored into a visible container. */
 const ANCHOR_HOST_STYLE = 'position:absolute;left:0;top:0;width:100%;height:100%;';
+
+/**
+ * Builds the full xterm.js ITheme — including all 16 ANSI palette colors —
+ * from the current app Theme. Without these, xterm falls back to its own
+ * defaults and every cell renders monochrome.
+ */
+function buildXtermTheme(t: import('@/lib/theme').Theme) {
+  const isLight = t.name === 'Paper';
+  return {
+    background: t.colors.bg.primary,
+    foreground: t.colors.text.primary,
+    cursor: t.colors.accent.primary,
+    selectionBackground: t.colors.accent.light,
+    // ANSI 0–7 (standard)
+    black: isLight ? '#1a1a1a' : '#3d3d3d',
+    red: '#f87171',
+    green: '#4ade80',
+    yellow: '#facc15',
+    blue: '#60a5fa',
+    magenta: '#c084fc',
+    cyan: '#22d3ee',
+    white: isLight ? '#374151' : '#e4e4e4',
+    // ANSI 8–15 (bright)
+    brightBlack: isLight ? '#4b5563' : '#6b7280',
+    brightRed: '#fca5a5',
+    brightGreen: '#86efac',
+    brightYellow: '#fde047',
+    brightBlue: '#93c5fd',
+    brightMagenta: '#d8b4fe',
+    brightCyan: '#67e8f9',
+    brightWhite: isLight ? '#111827' : '#ffffff',
+  };
+}
 
 interface PoolProps {
   sessionIds: string[];
@@ -44,12 +77,7 @@ export function TerminalPool({ sessionIds }: PoolProps) {
   useEffect(() => {
     for (const handle of TerminalManager.all()) {
       try {
-        handle.term.options.theme = {
-          background: theme.colors.bg.primary,
-          foreground: theme.colors.text.primary,
-          cursor: theme.colors.accent.primary,
-          selectionBackground: theme.colors.accent.light,
-        };
+        handle.term.options.theme = buildXtermTheme(theme);
         handle.term.options.fontFamily = theme.fontFamily.mono;
       } catch {}
     }
@@ -104,17 +132,20 @@ export function TerminalPool({ sessionIds }: PoolProps) {
             allowProposedApi: true,
             cols: 120,
             rows: 30,
-            theme: {
-              background: t.colors.bg.primary,
-              foreground: t.colors.text.primary,
-              cursor: t.colors.accent.primary,
-              selectionBackground: t.colors.accent.light,
-            },
+            theme: buildXtermTheme(t),
           });
 
           const fitAddon = new FitAddon();
           term.loadAddon(fitAddon);
-          term.loadAddon(new WebLinksAddon());
+          term.loadAddon(
+            new WebLinksAddon((event, uri) => {
+              event.preventDefault();
+              console.log('[TerminalPool] Opening link:', uri);
+              tauri.openUrl(uri).catch((err) => {
+                console.error('[TerminalPool] Failed to open link:', uri, err);
+              });
+            })
+          );
 
           // Create host div, parked off-screen until an anchor claims it
           const host = document.createElement('div');
@@ -290,9 +321,27 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
       TerminalManager.setVisible(sessionId, true);
       TerminalManager.setFocus(sessionId, true);
 
+      // Focus the terminal instance so user input is accepted immediately
+      try {
+        handle.term.focus();
+      } catch {}
+
       // First fit on the next frame (container has layout by then); the
       // ResizeObserver keeps it correct afterwards.
       requestFit();
+
+      // Delayed fit guarantees geometry stabilizes even if dock animated or mounted in background
+      setTimeout(() => {
+        if (!disposed && attachedRef.current) {
+          TerminalManager.fitNow(sessionId);
+          try { handle.term.focus(); } catch {}
+        }
+      }, 50);
+      setTimeout(() => {
+        if (!disposed && attachedRef.current) {
+          TerminalManager.fitNow(sessionId);
+        }
+      }, 200);
 
       let ro: ResizeObserver | null = null;
       try {
@@ -336,9 +385,21 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
   return (
     <div
       ref={containerRef}
+      onClick={() => {
+        const handle = TerminalManager.get(sessionId);
+        try {
+          handle?.term.focus();
+        } catch {}
+      }}
       style={{
         position: 'relative',
         flex: 1,
+        width: '100%',
+        height: '100%',
+        minHeight: 0,
+        minWidth: 0,
+        display: 'flex',
+        flexDirection: 'column',
         overflow: 'hidden',
         background: '#0a0a0a',
       }}

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "tto",
+  "productName": "Task Orchestrator",
   "version": "2.3.1",
   "identifier": "com.kennethaman.tto",
   "build": {
@@ -56,6 +56,9 @@
     "macOS": {
       "minimumSystemVersion": "10.15",
       "infoPlist": "Info.plist.extra"
-    }
+    },
+    "resources": [
+      "resources/**/*"
+    ]
   }
 }

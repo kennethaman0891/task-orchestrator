@@ -10978,16 +10978,6 @@ h1 {
   line-height: 1.6;
   min-width: 2ch;
 }
-/* Contain the minimap within the editor — prevent overflow on right edge */
-.cm-minimap {
-  position: absolute !important;
-  right: 0 !important;
-  top: 0 !important;
-  max-width: 120px !important;
-  overflow: hidden !important;
-  z-index: 5;
-}
-
 /* ── Drag and Drop Styles ─────────────────────────────────────────────── */
 .term-pane.drag-over {
   outline: 2px dashed var(--accent) !important;
@@ -15043,3 +15033,46 @@ h1 {
   background: rgba(248, 113, 113, 0.22);
   border-color: rgba(248, 113, 113, 0.55);
 }
+
+/* ── File editor popup window ─────────────────────────────── */
+@keyframes fep-pop {
+  from { opacity: 0; transform: scale(0.96) translateY(6px); }
+  to   { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* ── New Workspace Dialog ─────────────────────────────────── */
+@keyframes wz-fade-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes wz-scale-up {
+  from {
+    opacity: 0;
+    transform: scale(0.95) translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.wz-backdrop {
+  animation: wz-fade-in 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.wz-dialog {
+  animation: wz-scale-up 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* ── Antigravity IDE Tree & Editor Polish ─────────────────── */
+.ide-tree-row .ide-tree-actions {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+.ide-tree-row:hover .ide-tree-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+

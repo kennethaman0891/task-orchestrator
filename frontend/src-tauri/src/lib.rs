@@ -322,6 +322,8 @@ pub fn run() {
             ipc::django_package,
             ipc::django_cleanup_old_projects,
             ipc::django_check_python,
+            ipc::open_url,
+            ipc::reveal_in_finder,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tto")

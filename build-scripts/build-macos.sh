@@ -43,7 +43,7 @@ echo "============================================================"
 echo ""
 echo "Output:"
 echo "  DMG: target/release/bundle/dmg/tto_0.1.0_aarch64.dmg"
-echo "  APP: target/release/bundle/macos/tto.app"
+echo "  APP: target/release/bundle/macos/Task Orchestrator.app"
 echo ""
 echo "To notarize the DMG (required for distribution):"
 echo '  xcrun notarytool submit target/release/bundle/dmg/tto_0.1.0_aarch64.dmg \\'
@@ -53,5 +53,5 @@ echo '    --team-id "YOUR_TEAM_ID" \\'
 echo '    --wait'
 echo ""
 echo "To staple the notarization ticket:"
-echo '  xcrun stapler staple target/release/bundle/macos/tto.app'
+echo 'xcrun stapler staple target/release/bundle/macos/Task Orchestrator.app'
 echo ""

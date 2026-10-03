@@ -16,9 +16,12 @@ import {
   newWorkspace, type Workspace, type View, type Pane, type TemplateKey,
 } from '@/lib/workspace';
 import { TerminalPool } from '@/components/terminal/TerminalPool';
+import { FileEditorPopup } from '@/components/editor/FileEditorPopup';
 import { Sidebar } from '@/components/shell/Sidebar';
 import { WorkspaceView } from '@/views/workspace/WorkspaceView';
 import { GridView } from '@/views/grid/GridView';
+import { DashboardView } from '@/views/dashboard/DashboardView';
+import { IDEView } from '@/views/ide/IDEView';
 import { WizardView } from '@/views/wizard/WizardView';
 import { KanbanView } from '@/views/kanban/KanbanView';
 import { CardsView } from '@/views/cards/CardsView';
@@ -32,6 +35,7 @@ import type { NativeSessionEntry, UnifiedTerminal } from '@/types';
 import type { DropChip } from '@/components/DroppedFileChip';
 import { shellQuotePath } from '@/terminal/dropPaths';
 import { TerminalManager } from '@/terminal/TerminalManager';
+import { sessionContextStore } from '@/jarvis/contextStore';
 import { X } from 'lucide-react';
 
 export default function App() {
@@ -97,10 +101,27 @@ export default function App() {
           ...w,
           panes: w.panes.map((p) => (p.tty === tty ? { ...p, label } : p)),
         })));
+      sessionContextStore.renameTerminal(tty, label);
     }
     setEditingTerminalId(null);
     setTerminalNameDraft('');
   }, [terminalNameDraft]);
+
+  const cancelRenameTerminal = useCallback(() => {
+    setEditingTerminalId(null);
+    setTerminalNameDraft('');
+  }, []);
+
+  const handleRenameTerminalDirect = useCallback((tty: string, newLabel: string) => {
+    const label = newLabel.trim();
+    if (!label) return;
+    setWorkspaces((prev) =>
+      prev.map((w) => ({
+        ...w,
+        panes: w.panes.map((p) => (p.tty === tty ? { ...p, label } : p)),
+      })));
+    sessionContextStore.renameTerminal(tty, label);
+  }, []);
 
   // ── Workspace-level UI state ──
   const [viewMode, setViewMode] = useState<'focus' | 'split' | 'grid'>('focus');
@@ -108,6 +129,7 @@ export default function App() {
   const [selectedPane, setSelectedPane] = useState<string | null>(null);
   const [openFiles, setOpenFiles] = useState<{ path: string; name: string; dirty?: boolean }[]>([]);
   const [activeFile, setActiveFile] = useState<string | null>(null);
+  const [editorPopupOpen, setEditorPopupOpen] = useState(false);
   const [gotoNonce, setGotoNonce] = useState(0);
   const [connected, setConnected] = useState(false);
 
@@ -128,32 +150,52 @@ export default function App() {
       console.log('[App] Boot effect skipped: isTauri=', isTauri(), 'sessionsLoaded=', sessionsLoaded);
       return;
     }
-    const missing: Array<{ ws: Workspace; pane: Pane }> = [];
+    const missing: Array<{ ws: Workspace; pane: Pane; isIde?: boolean }> = [];
     for (const ws of workspaces) {
       for (const p of ws.panes) {
-        if (!p.tty && !bootCreated.current.has(p.id)) missing.push({ ws, pane: p });
+        if (!p.tty && !bootCreated.current.has(p.id)) missing.push({ ws, pane: p, isIde: false });
+      }
+      if (ws.idePanes) {
+        for (const p of ws.idePanes) {
+          if (!p.tty && !bootCreated.current.has(p.id)) missing.push({ ws, pane: p, isIde: true });
+        }
       }
     }
-    console.log('[App] Boot effect: missing panes =', missing.length, 'of', workspaces.flatMap(w => w.panes).length);
+    console.log('[App] Boot effect: missing panes =', missing.length, 'of', workspaces.flatMap(w => [...w.panes, ...(w.idePanes || [])]).length);
     if (missing.length === 0) return;
     const run = async () => {
-      for (const { ws, pane } of missing) {
+      for (const { ws, pane, isIde } of missing) {
         if (bootCreated.current.has(pane.id)) continue;
         bootCreated.current.add(pane.id);
         try {
-          console.log(`[App] Creating PTY for pane ${pane.id} in workspace ${ws.id}...`);
-          const created = await tauri.create(ws.projectPath || undefined, ws.id, undefined, undefined, ws.command || undefined);
+          const rawCmd = ws.command?.trim() || '';
+          const cleanCmd = ['zsh', 'zshl', '/bin/zsh', 'bash', 'sh', 'exec zsh'].includes(rawCmd) ? undefined : (rawCmd || undefined);
+          const cmdToRun = isIde ? undefined : cleanCmd;
+          const created = await tauri.create(ws.projectPath || undefined, ws.id, undefined, undefined, cmdToRun);
           const result = created as { id?: string; tty?: string };
           const sid = result?.id || result?.tty;
-          console.log(`[App] PTY created: id=${result?.id} tty=${result?.tty} → sid=${sid}`);
+          console.log(`[App] PTY created (isIde=${isIde}): id=${result?.id} tty=${result?.tty} → sid=${sid}`);
           if (!sid) continue;
           setWorkspaces((prev) =>
-            prev.map((w) =>
-              w.id === ws.id
-                ? { ...w, panes: w.panes.map((pp) =>
-                    pp.id === pane.id ? { ...pp, tty: sid } : pp) }
-                : w));
-          if (!focusedTerminal) setFocusedTerminal(sid);
+            prev.map((w) => {
+              if (w.id !== ws.id) return w;
+              if (isIde) {
+                return {
+                  ...w,
+                  idePanes: (w.idePanes || []).map((pp) =>
+                    pp.id === pane.id ? { ...pp, tty: sid } : pp
+                  ),
+                };
+              }
+              return {
+                ...w,
+                panes: w.panes.map((pp) =>
+                  pp.id === pane.id ? { ...pp, tty: sid } : pp
+                ),
+              };
+            })
+          );
+          if (!isIde && (!focusedTerminal || ws.id === activeWsId)) setFocusedTerminal(sid);
         } catch (err) {
           console.error(`[App] PTY creation FAILED for pane ${pane.id}:`, err);
         }
@@ -301,6 +343,11 @@ export default function App() {
       for (const p of ws.panes) {
         if (p.tty && live.has(p.tty)) ids.add(p.tty);
       }
+      if (ws.idePanes) {
+        for (const p of ws.idePanes) {
+          if (p.tty && live.has(p.tty)) ids.add(p.tty);
+        }
+      }
     }
     // Native sessions: prefer the Rust session id (s.id), NOT the OS tty (s.tty)
     for (const s of nativeSessions) {
@@ -329,6 +376,11 @@ export default function App() {
       for (const p of ws.panes) {
         if (p.tty && !live.has(p.tty)) { staleFound = true; break; }
       }
+      if (ws.idePanes) {
+        for (const p of ws.idePanes) {
+          if (p.tty && !live.has(p.tty)) { staleFound = true; break; }
+        }
+      }
       if (staleFound) break;
     }
     if (!staleFound) { stalePurged.current = true; return; }
@@ -338,6 +390,7 @@ export default function App() {
       prev.map((w) => ({
         ...w,
         panes: w.panes.map((p) => (p.tty && !live.has(p.tty) ? { ...p, tty: null } : p)),
+        idePanes: w.idePanes?.map((p) => (p.tty && !live.has(p.tty) ? { ...p, tty: null } : p)),
       })),
     );
     if (focusedTerminal && !live.has(focusedTerminal)) setFocusedTerminal(null);
@@ -349,10 +402,14 @@ export default function App() {
   }, []);
 
   const handleCreateWorkspace = useCallback((config: { projectPath?: string; template: TemplateKey; command?: string }) => {
-    const ws = newWorkspace(undefined, config.template, config.projectPath);
-    if (config.command) ws.command = config.command;
+    const cleanPath = config.projectPath?.trim().replace(/^["']|["']$/g, '') || undefined;
+    const cleanCmd = config.command?.trim() || undefined;
+    const ws = newWorkspace(undefined, config.template, cleanPath, cleanCmd);
+    if (cleanCmd) ws.command = cleanCmd;
+    if (cleanPath) ws.projectPath = cleanPath;
     setWorkspaces((prev) => [...prev, ws]);
     setActiveWsId(ws.id);
+    setFocusedTerminal(null);
     setView('workspace');
   }, []);
 
@@ -369,12 +426,13 @@ export default function App() {
   }, []);
 
   const handleSetProjectPath = useCallback((id: string, path: string) => {
+    const cleanPath = path.trim().replace(/^["']|["']$/g, '');
     setWorkspaces((prev) => prev.map((w) => {
       if (w.id !== id) return w;
       // Auto-rename workspace to match the project directory basename so the
       // sidebar label stays in sync with what the user actually opened.
-      const basename = path.split('/').filter(Boolean).pop() || path;
-      return { ...w, projectPath: path, name: basename };
+      const basename = cleanPath.split(/[/\\]/).filter(Boolean).pop() || cleanPath;
+      return { ...w, projectPath: cleanPath, name: basename };
     }));
   }, []);
 
@@ -406,6 +464,26 @@ export default function App() {
     if (tty && focusedTerminal === tty) setFocusedTerminal(null);
   }, [workspaces, focusedTerminal]);
 
+  // ── Close a terminal by tty (sidebar) — kills the PTY and drops its pane ──
+  const handleCloseTerminal = useCallback((tty: string) => {
+    const pane = workspaces
+      .flatMap((w) => w.panes)
+      .find((p) => p.tty === tty);
+    if (pane) {
+      // Reuse the full pane-close chain (pane removal, PTY kill, pool pruning).
+      handleRemovePane(pane.id);
+      return;
+    }
+    // Native session with no layout entry (shouldn't normally happen):
+    // close it directly so no orphaned PTY lingers.
+    if (isTauri()) {
+      tauri.close(tty).catch((err) =>
+        console.error(`[App] terminal_close FAILED for ${tty}:`, err));
+      setNativeSessions((prev) => prev.filter((s) => s.id !== tty));
+    }
+    if (focusedTerminal === tty) setFocusedTerminal(null);
+  }, [workspaces, handleRemovePane, focusedTerminal]);
+
   // ── Add a terminal card (grid tile / pane) ──────────────────────────
   // Spawns a fresh Rust PTY for the active workspace and links it to a new
   // pane. The pane is claimed in `bootCreated` up front so the boot effect
@@ -420,8 +498,10 @@ export default function App() {
       prev.map((w) =>
         w.id === ws.id ? { ...w, panes: [...w.panes, { id: paneId, tty: null }] } : w));
     try {
+      const rawCmd = ws.command?.trim() || '';
+      const cleanCmd = ['zsh', 'zshl', '/bin/zsh', 'bash', 'sh', 'exec zsh'].includes(rawCmd) ? undefined : (rawCmd || undefined);
       const created = await tauri.create(
-        ws.projectPath || undefined, ws.id, undefined, undefined, ws.command || undefined);
+        ws.projectPath || undefined, ws.id, undefined, undefined, cleanCmd);
       const sid = (created as { id?: string; tty?: string })?.id ||
                   (created as { tty?: string })?.tty;
       if (!sid) return;
@@ -440,6 +520,68 @@ export default function App() {
     }
   }, [activeWorkspace]);
 
+  // ── Dedicated IDE Terminal Handlers ─────────────────────────────────
+  const handleAddIdeTerminal = useCallback(async (): Promise<string | undefined> => {
+    const ws = activeWorkspace;
+    if (!ws || !isTauri()) return;
+    const idePaneId = `ide-${ws.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    bootCreated.current.add(idePaneId);
+    const count = (ws.idePanes?.length || 0) + 1;
+    const tempPane: Pane = {
+      id: idePaneId,
+      tty: null,
+      label: `IDE Terminal ${count}`,
+    };
+    setWorkspaces((prev) =>
+      prev.map((w) =>
+        w.id === ws.id ? { ...w, idePanes: [...(w.idePanes || []), tempPane] } : w
+      )
+    );
+    try {
+      const created = await tauri.create(ws.projectPath || undefined, ws.id, undefined, undefined, undefined);
+      const sid = (created as { id?: string; tty?: string })?.id ||
+                  (created as { tty?: string })?.tty;
+      if (!sid) return;
+      setWorkspaces((prev) =>
+        prev.map((w) =>
+          w.id === ws.id
+            ? {
+                ...w,
+                idePanes: (w.idePanes || []).map((pp) =>
+                  pp.id === idePaneId ? { ...pp, tty: sid } : pp
+                ),
+              }
+            : w
+        )
+      );
+      const refreshed = await tauri.list();
+      if (Array.isArray(refreshed)) setNativeSessions(refreshed as unknown as NativeSessionEntry[]);
+      return sid;
+    } catch (err) {
+      console.error('[App] handleAddIdeTerminal failed:', err);
+    }
+  }, [activeWorkspace]);
+
+  const handleRemoveIdeTerminal = useCallback(async (tty: string) => {
+    const ws = activeWorkspace;
+    if (!ws) return;
+    if (isTauri()) {
+      tauri.close(tty).catch((err) =>
+        console.error(`[App] tauri.close FAILED for IDE terminal ${tty}:`, err));
+      setNativeSessions((prev) => prev.filter((s) => s.id !== tty));
+    }
+    setWorkspaces((prev) =>
+      prev.map((w) =>
+        w.id === ws.id
+          ? {
+              ...w,
+              idePanes: (w.idePanes || []).filter((p) => p.tty !== tty),
+            }
+          : w
+      )
+    );
+  }, [activeWorkspace]);
+
   const handleOpenFile = useCallback((path: string, name: string) => {
     setOpenFiles((prev) => {
       if (prev.some((f) => f.path === path)) return prev;
@@ -447,6 +589,7 @@ export default function App() {
     });
     setActiveFile(path);
     setViewMode('split');
+    setEditorPopupOpen(true);
   }, []);
 
   const handleCloseFile = useCallback((path: string) => {
@@ -593,10 +736,12 @@ export default function App() {
             viewMode={viewMode}
             onSetViewMode={setViewMode}
             onRenameTerminal={startRenameTerminal}
+            onCloseTerminal={handleCloseTerminal}
             editingTerminalId={editingTerminalId}
             terminalNameDraft={terminalNameDraft}
             setTerminalNameDraft={setTerminalNameDraft}
             commitRenameTerminal={commitRenameTerminal}
+            onCancelRenameTerminal={cancelRenameTerminal}
           />
         
         <main style={{
@@ -604,6 +749,36 @@ export default function App() {
           overflow: 'hidden', minWidth: 0,
         }}>
           <TerminalPool sessionIds={allSessionIds} />
+          {view === 'dashboard' && (
+            <DashboardView
+              activeWorkspace={activeWorkspace}
+              workspaces={workspaces}
+              terminals={unifiedTerminals}
+              focusedTerminal={focusedTerminal}
+              onSelectTerminal={setFocusedTerminal}
+              onView={setView}
+              onOpenFile={handleOpenFile}
+              onToast={showToast}
+              onRenameTerminal={handleRenameTerminalDirect}
+            />
+          )}
+          {view === 'ide' && (
+            <IDEView
+              activeWorkspace={activeWorkspace}
+              workspaces={workspaces}
+              terminals={unifiedTerminals}
+              openFiles={openFiles}
+              activeFile={activeFile}
+              onOpenFile={handleOpenFile}
+              onCloseFile={handleCloseFile}
+              onToast={showToast}
+              onSaveFile={handleSaveFile}
+              onMarkDirty={handleMarkFileDirty}
+              onAddIdeTerminal={handleAddIdeTerminal}
+              onRemoveIdeTerminal={handleRemoveIdeTerminal}
+              onSetProjectPath={(path) => activeWorkspace && handleSetProjectPath(activeWorkspace.id, path)}
+            />
+          )}
           {view === 'workspace' && (
             <WorkspaceView
               activeWorkspace={activeWorkspace}
@@ -685,6 +860,18 @@ export default function App() {
           )}
         </main>
       </div>
+      <FileEditorPopup
+        open={editorPopupOpen && view !== 'ide'}
+        openFiles={openFiles}
+        activeFile={activeFile}
+        onSelectFile={handleOpenFile}
+        onCloseFile={handleCloseFile}
+        onSaveFile={handleSaveFile}
+        onMarkDirty={handleMarkFileDirty}
+        onClose={() => setEditorPopupOpen(false)}
+        onToast={showToast}
+      />
+
       {toast && (
         <div
           role="status"

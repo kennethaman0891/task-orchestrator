@@ -18,14 +18,14 @@ const ThemeContext = createContext<ThemeContextValue>({
 });
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [themeName, setThemeName] = useState<string>('dark');
-
-  useEffect(() => {
+  const [themeName, setThemeName] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'dark';
     try {
-      const saved = localStorage.getItem('tto-theme');
-      if (saved) setThemeName(saved);
-    } catch {}
-  }, []);
+      return localStorage.getItem('tto-theme') || 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
 
   const setTheme = useCallback((name: string) => {
     setThemeName(name);
@@ -33,6 +33,22 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const theme = getThemeByName(themeName);
+
+  // Synchronize CSS variables and root document attributes live
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    root.setAttribute('data-theme', theme.name);
+    root.style.setProperty('--bg', theme.colors.bg.primary);
+    root.style.setProperty('--panel', theme.colors.bg.secondary);
+    root.style.setProperty('--border', theme.colors.border.primary);
+    root.style.setProperty('--text', theme.colors.text.primary);
+    root.style.setProperty('--muted', theme.colors.text.muted);
+    root.style.setProperty('--accent', theme.colors.accent.primary);
+    root.style.colorScheme = theme.name === 'Paper' ? 'light' : 'dark';
+    document.body.style.background = theme.colors.bg.primary;
+    document.body.style.color = theme.colors.text.primary;
+  }, [theme]);
 
   return (
     <ThemeContext.Provider

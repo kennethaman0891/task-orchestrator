@@ -100,7 +100,7 @@ cd frontend/src-tauri
 npx tauri dev
 
 # Method 2: Running the built app (macOS)
-open /Applications/tto.app
+open /Applications/Task Orchestrator.app
 
 # Method 3: Running the built app (Windows)
 & "C:\Program Files	to	to.exe"
@@ -274,7 +274,7 @@ npx tauri build
 ```
 
 Output:
-- **macOS**: `target/release/bundle/macos/tto.app` + `target/release/bundle/dmg/tto_0.1.0_aarch64.dmg`
+- **macOS**: `target/release/bundle/macos/Task Orchestrator.app` + `target/release/bundle/dmg/tto_0.1.0_aarch64.dmg`
 - **Windows**: `target\release\bundle\msi\tto_0.1.0_x64-setup.exe`
 
 > **Important:** Always use `npx tauri build` (not `cargo build`) to ensure frontend assets are embedded into the binary.

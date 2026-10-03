@@ -16,6 +16,7 @@ export interface Workspace {
   color: string;
   template: TemplateKey;
   panes: Pane[];
+  idePanes?: Pane[];
   projectPath?: string;
   command?: string;
   autoExpandTui?: boolean;
@@ -26,7 +27,7 @@ export interface Workspace {
   skipWelcomeBanner?: boolean;
 }
 
-export type View = 'workspace' | 'grid' | 'kanban' | 'cards' | 'planner' | 'ide' | 'agent' | 'devices' | 'django-reviewer' | 'wizard';
+export type View = 'workspace' | 'grid' | 'dashboard' | 'ide' | 'kanban' | 'cards' | 'planner' | 'agent' | 'devices' | 'django-reviewer' | 'wizard';
 
 export type GridMode = 'auto' | 'grid' | 'compact' | 'large';
 
@@ -84,16 +85,23 @@ export function gridMins(mode: GridMode): { minW: number; minH: number } {
 // Counter for generating sequential workspace names when no project path is given
 let _workspaceCounter = 1;
 
-export function newWorkspace(name?: string, template: TemplateKey = 4, projectPath?: string): Workspace {
+export function newWorkspace(
+  name?: string,
+  template: TemplateKey = 4,
+  projectPath?: string,
+  command?: string,
+): Workspace {
   const cols = templateCols(template);
   const rows = Math.max(1, Math.ceil(template / cols));
   const id = `ws-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const colors = ['#4a9eff', '#22c55e', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4', '#f97316'];
 
+  const cleanPath = projectPath?.trim().replace(/^["']|["']$/g, '') || undefined;
+
   // Derive a meaningful name: project path basename > explicit name > sequential counter
   let wsName = name;
-  if (!wsName && projectPath) {
-    wsName = projectPath.split('/').filter(Boolean).pop() || projectPath;
+  if (!wsName && cleanPath) {
+    wsName = cleanPath.split(/[/\\]/).filter(Boolean).pop() || cleanPath;
   }
   if (!wsName) {
     wsName = `Workspace ${_workspaceCounter++}`;
@@ -108,6 +116,15 @@ export function newWorkspace(name?: string, template: TemplateKey = 4, projectPa
       id: `p-${id}-${i}`,
       tty: null,
     })),
+    idePanes: [
+      {
+        id: `ide-${id}-0`,
+        tty: null,
+        label: 'IDE Terminal 1',
+      },
+    ],
+    projectPath: cleanPath,
+    command: command?.trim() || undefined,
     autoExpandTui: true,
     layoutMode: 'auto',
     skipWelcomeBanner: true,
@@ -124,7 +141,14 @@ export function loadWorkspaces(): Workspace[] {
     const raw = localStorage.getItem('tto-workspaces');
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed.map((ws: Workspace) => ({
+          ...ws,
+          idePanes: ws.idePanes && ws.idePanes.length > 0
+            ? ws.idePanes
+            : [{ id: `ide-${ws.id}-0`, tty: null, label: 'IDE Terminal 1' }],
+        }));
+      }
     }
   } catch {}
   return [newWorkspace()];

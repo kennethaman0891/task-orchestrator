@@ -97,10 +97,29 @@ export function isImageFile(filename: string): boolean {
   return IMAGE_EXTENSIONS.has(getExtension(filename));
 }
 
+const SQLITE_EXTENSIONS = new Set(['sqlite3', 'sqlite', 'db', 'db3', 's3db']);
+
+/** True when `filename` is a SQLite database file. */
+export function isSqliteDatabase(filename: string): boolean {
+  return SQLITE_EXTENSIONS.has(getExtension(filename));
+}
+
 /** Binary extensions that should never be shown as editable text. */
 const BINARY_EXTENSIONS = new Set([
   ...IMAGE_EXTENSIONS,
-  'zip', 'gz', 'tar', '7z', 'rar', 'exe', 'dmg', 'mp4', 'mp3', 'woff', 'woff2',
+  ...SQLITE_EXTENSIONS,
+  // Archives & packages
+  'zip', 'gz', 'tar', 'tgz', '7z', 'rar', 'bz2', 'xz', 'dmg', 'iso', 'pkg', 'deb', 'rpm',
+  // Compiled code & bytecode
+  'pyc', 'pyo', 'pyd', 'dylib', 'so', 'dll', 'bin', 'o', 'a', 'wasm', 'class', 'jar', 'exe',
+  // Documents & spreadsheets
+  'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
+  // Media (audio & video)
+  'mp4', 'mp3', 'mov', 'avi', 'mkv', 'webm', 'wav', 'flac', 'ogg', 'm4a', 'aac',
+  // Fonts
+  'woff', 'woff2', 'ttf', 'otf', 'eot',
+  // Data formats
+  'parquet', 'feather', 'pkl', 'pickle', 'dat',
 ]);
 
 /** True when `filename` is a binary file (image or other non-text). */

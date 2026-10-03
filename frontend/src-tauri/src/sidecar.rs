@@ -323,6 +323,27 @@ pub fn supervisor_tick() -> Option<Child> {
     child
 }
 
+/// Resolve the base directory for bundled resources inside a `.app` bundle.
+///
+/// When running from `/Applications/Task Orchestrator.app`, backend sources
+/// live at `Contents/Resources/backend/`. We detect an app-bundle install by
+/// walking up the executable's parent chain (MacOS → Contents) and checking
+/// for a `Resources/` directory. Returns `Some(resources_dir)` when found,
+/// `None` when running from a dev tree or unknown location.
+fn bundled_backend_base() -> Option<PathBuf> {
+    // current_exe() gives us something like:
+    //   /Applications/Task Orchestrator.app/Contents/MacOS/tto
+    let exe = std::env::current_exe().ok()?;
+    let mut cur = exe.parent()?; // Contents/MacOS/
+    cur = cur.parent()?;        // Contents/
+    let resources = cur.join("Resources");
+    if resources.is_dir() {
+        Some(resources)
+    } else {
+        None
+    }
+}
+
 /// Start the Python backend if it isn't running.
 /// Returns `Some(child)` when we spawned it (the caller should kill it on app
 /// exit), `None` when it was already running or spawn failed.
@@ -347,48 +368,46 @@ pub fn spawn_if_needed() -> Option<Child> {
     kill_stale_sidecars();
 
     let home = crate::home_dir();
-    // Allow an override for non-default install locations.
-    let base = PathBuf::from(
-        std::env::var("TTO_WEB_HOME").unwrap_or_else(|_| format!("{}/tto-web", home.display())),
-    );
-    let backend_dir = base.join("backend");
+
+    // Resolve the backend base directory. Priority order:
+    //  1. TTO_WEB_HOME env var (developer override for non-standard installs)
+    //  2. Contents/Resources/ inside the .app bundle (bundled deployment)
+    //  3. ~/tto-web/ (legacy dev fallback — only used during development)
+    let backend_base = std::env::var("TTO_WEB_HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| bundled_backend_base())
+        .unwrap_or_else(|| {
+            log("no bundled backend found — falling back to dev path");
+            PathBuf::from(format!("{}/tto-web", home.display()))
+        });
+    let backend_dir = backend_base.join("backend");
     let script = backend_dir.join("main.py");
 
-    // Locate the Python interpreter.
-    // Unix: venv/bin/python or python3 on PATH.
-    // Windows: venv\Scripts\python.exe or python / py on PATH.
-    let python_unix = base.join("venv/bin/python");
-    #[cfg(target_os = "windows")]
-    let python_windows = base.join("venv\\Scripts\\python.exe");
-    let python = {
-        #[cfg(not(target_os = "windows"))]
-        {
-            if python_unix.exists() {
-                python_unix
+    // Locate the Python interpreter. Strategy (in priority order):
+    //  1. TTO_PYTHON env var (allows forcing a specific interpreter)
+    //  2. Bundled venv/bin/python3 inside the .app (for fully self-contained builds)
+    //  3. python3 on PATH (most Macs have this via Homebrew or Xcode CLT)
+    let bundled_python = backend_base.join("python/bin/python3");
+    let system_python = std::env::var("TTO_PYTHON").ok().map(PathBuf::from);
+    let python = system_python
+        .or_else(|| {
+            if bundled_python.exists() {
+                Some(bundled_python)
             } else {
-                log("venv python not found — falling back to python3 on PATH");
-                PathBuf::from("python3")
+                None
             }
-        }
-        #[cfg(target_os = "windows")]
-        {
-            if python_windows.exists() {
-                python_windows
-            } else if python_unix.exists() {
-                python_unix // handle Unix-style paths if present
+        })
+        .or_else(|| {
+            if Command::new("python3").arg("--version").output().is_ok() {
+                Some(PathBuf::from("python3"))
             } else {
-                log("venv python not found — falling back to python/py on PATH");
-                // Try both `python` and `py` launcher; pick whichever resolves.
-                if Command::new("python").arg("--version").output().is_ok() {
-                    PathBuf::from("python")
-                } else if Command::new("py").arg("--version").output().is_ok() {
-                    PathBuf::from("py")
-                } else {
-                    PathBuf::from("python") // will likely fail later with a clear error
-                }
+                log("python3 not found on PATH — sidecar may fail to start");
+                Some(PathBuf::from("python3"))
             }
-        }
-    };
+        })
+        .expect("could not resolve Python interpreter");
 
     // Log sidecar stdout/stderr so failures are diagnosable. Re-opened per
     // spawn (default port + fallback) so no handle is moved twice.

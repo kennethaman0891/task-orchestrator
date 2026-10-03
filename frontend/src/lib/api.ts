@@ -29,6 +29,11 @@ export function wsBase(): string {
 
 export function setLivePort(port: number) { livePort = port; }
 
+/** Build the raw-image URL for a given file path — used directly as <img src>. */
+export function imageBlobUrl(path: string): string {
+  return `${apiBase()}/api/file/blob?path=${encodeURIComponent(sanitizePath(path))}`;
+}
+
 function api(path: string): string { return `${apiBase()}${path}`; }
 
 // ── Fetch with timeout ────────────────────────────────────────────────
@@ -82,17 +87,33 @@ export function listFiles(path = ''): Promise<{ path: string; files: FileEntry[]
   return fetchWithTimeout(api(`/api/files?path=${encodeURIComponent(sanitizePath(path))}`)).then((r) => handle(r));
 }
 
-export function getFile(path: string): Promise<{ path: string; content: string }> {
+export interface GetFileResponse {
+  path: string;
+  content: string;
+  is_binary?: boolean;
+  size?: number;
+}
+
+export function getFile(path: string): Promise<GetFileResponse> {
   return fetchWithTimeout(api(`/api/file?path=${encodeURIComponent(sanitizePath(path))}`)).then((r) => handle(r));
 }
 
-/** Fetch a file as raw binary — for rendering images and other non-text files. */
-export function getFileBlob(path: string): Promise<Blob> {
-  return fetchWithTimeout(api(`/api/file/blob?path=${encodeURIComponent(sanitizePath(path))}`))
-    .then((r) => {
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      return r.blob();
-    });
+export interface FileSearchResult {
+  name: string;
+  path: string;
+  rel_path: string;
+  is_dir: boolean;
+}
+
+export function searchProjectFiles(
+  path: string,
+  query: string,
+  limit = 100
+): Promise<{ query: string; results: FileSearchResult[]; total: number }> {
+  const clean = sanitizePath(path);
+  return fetchWithTimeout(
+    api(`/api/files/search?path=${encodeURIComponent(clean)}&query=${encodeURIComponent(query)}&limit=${limit}`)
+  ).then((r) => handle(r));
 }
 
 export function putFile(path: string, content: string): Promise<{ ok: boolean }> {

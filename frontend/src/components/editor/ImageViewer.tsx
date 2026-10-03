@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
-import { getFileBlob } from '@/lib/api';
+import { imageBlobUrl } from '@/lib/api';
 import { Image as ImageIcon, AlertCircle, Download, Check } from 'lucide-react';
 
 interface Props {
@@ -14,9 +14,9 @@ interface Props {
 /**
  * Read-only image preview for the split editor panel.
  *
- * Image (and other binary) files are fetched from the backend's
- * `/api/file/blob` endpoint and rendered as a scaled `<img>`, instead of being
- * dumped into the CodeMirror text editor as escaped binary.
+ * Uses the backend's /api/file/blob endpoint directly as the <img> src so the
+ * browser handles caching and decoding natively — avoids the blob-object-url
+ * lifecycle issues that cause "Failed to decode image" in the Tauri webview.
  */
 export function ImageViewer({ path, loading, error }: Props) {
   const { theme: t } = useTheme();
@@ -27,47 +27,21 @@ export function ImageViewer({ path, loading, error }: Props) {
   const text = isLight ? '#000000' : '#d4d4d4';
   const muted = isLight ? '#6c6c6c' : '#858585';
 
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [imgError, setImgError] = useState<string | null>(null);
-  const [imgLoading, setImgLoading] = useState(true);
+  const [imgLoaded, setImgLoaded] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    let created: string | null = null;
-    setImgError(null);
-    setImgLoading(true);
-    setObjectUrl(null);
-
-    getFileBlob(path)
-      .then((blob) => {
-        if (cancelled) return;
-        created = URL.createObjectURL(blob);
-        setObjectUrl(created);
-      })
-      .catch((e) => {
-        if (cancelled) return;
-        setImgError(e instanceof Error ? e.message : String(e));
-      })
-      .finally(() => {
-        if (!cancelled) setImgLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-      if (created) URL.revokeObjectURL(created);
-    };
-  }, [path]);
+  // Network-level error (non-200 response) is surfaced via the parent `error` prop;
+  // decode-level errors come from the <img> itself.
+  const showError = imgError || error;
+  const imageUrl = imageBlobUrl(path);
+  const fileName = path.split('/').pop() || path;
 
   const handleDownload = () => {
-    if (!objectUrl) return;
     const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = path.split('/').pop() || 'file';
+    a.href = imageUrl;
+    a.download = fileName;
     a.click();
   };
-
-  const fileName = path.split('/').pop() || path;
-  const showError = imgError || error;
 
   return (
     <div style={{
@@ -99,12 +73,11 @@ export function ImageViewer({ path, loading, error }: Props) {
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <button
             onClick={handleDownload}
-            disabled={!objectUrl}
             style={{
               display: 'inline-flex', alignItems: 'center', gap: '5px', border: 'none',
               borderRadius: '4px', fontSize: '11px', fontWeight: 500,
-              cursor: objectUrl ? 'pointer' : 'default', padding: '3px 9px', height: '24px',
-              background: subBg, color: objectUrl ? text : muted,
+              cursor: 'pointer', padding: '3px 9px', height: '24px',
+              background: subBg, color: text,
               borderLeft: `1px solid ${border}`,
             }}
             title="Download image"
@@ -127,7 +100,7 @@ export function ImageViewer({ path, loading, error }: Props) {
               borderTopColor: t.colors.accent.primary, borderRadius: '50%',
               animation: 'spin 0.8s linear infinite',
             }} />
-            <span style={{ fontSize: t.fontSize.xs }}>Loading image…</span>
+            <span style={{ fontSize: t.fontSize.xs }}>Loading image...</span>
           </div>
         ) : showError ? (
           <div style={{
@@ -138,17 +111,21 @@ export function ImageViewer({ path, loading, error }: Props) {
             <div style={{ fontSize: t.fontSize.sm, fontWeight: t.fontWeight.medium }}>Unable to load image</div>
             <div style={{ fontSize: t.fontSize.xs, color: muted, maxWidth: '280px' }}>{showError}</div>
           </div>
-        ) : imgLoading ? (
-          <div style={{ color: muted, fontSize: t.fontSize.xs }}>Rendering…</div>
         ) : (
           <img
-            src={objectUrl!}
+            src={imageUrl}
             alt={fileName}
-            onLoad={() => setImgLoading(false)}
-            onError={() => setImgError('Failed to decode image')}
+            onLoad={() => setImgLoaded(true)}
+            onError={(e) => {
+              const status = (e.target as HTMLImageElement).complete && !(e.target as HTMLImageElement).naturalWidth
+                ? 'HTTP error — file may not exist or access is denied'
+                : 'Failed to decode image';
+              setImgError(status);
+            }}
             style={{
               maxWidth: '100%', maxHeight: '100%', objectFit: 'contain',
-              display: 'block', boxShadow: `0 2px 12px rgba(0,0,0,${isLight ? 0.15 : 0.5})`,
+              display: imgLoaded || !showError ? 'block' : 'none',
+              boxShadow: `0 2px 12px rgba(0,0,0,${isLight ? 0.15 : 0.5})`,
               borderRadius: '4px',
             }}
           />

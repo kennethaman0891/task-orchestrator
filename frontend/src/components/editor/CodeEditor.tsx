@@ -1,11 +1,35 @@
 'use client';
 
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { EditorView, highlightActiveLine, keymap } from '@codemirror/view';
-import { basicSetup } from 'codemirror';
+import {
+  EditorView,
+  lineNumbers,
+  highlightActiveLineGutter,
+  highlightActiveLine,
+  highlightSpecialChars,
+  drawSelection,
+  dropCursor,
+  rectangularSelection,
+  crosshairCursor,
+  keymap,
+} from '@codemirror/view';
 import { EditorState, type Extension } from '@codemirror/state';
-import { indentWithTab } from '@codemirror/commands';
-import { foldGutter, foldKeymap, syntaxHighlighting, HighlightStyle } from '@codemirror/language';
+import { indentWithTab, defaultKeymap, historyKeymap, history } from '@codemirror/commands';
+import {
+  foldGutter,
+  foldKeymap,
+  syntaxHighlighting,
+  defaultHighlightStyle,
+  indentOnInput,
+  HighlightStyle,
+} from '@codemirror/language';
+import {
+  closeBrackets,
+  autocompletion,
+  closeBracketsKeymap,
+  completionKeymap,
+} from '@codemirror/autocomplete';
+import { lintKeymap } from '@codemirror/lint';
 import { tags } from '@lezer/highlight';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { getLanguage } from '@/lib/format';
@@ -18,6 +42,8 @@ import { python as cmPython } from '@codemirror/lang-python';
 import { html as cmHtml } from '@codemirror/lang-html';
 import { css as cmCss } from '@codemirror/lang-css';
 import { json as cmJson } from '@codemirror/lang-json';
+import { indentationMarkers } from '@replit/codemirror-indentation-markers';
+import { bracketPairGuides } from './bracketGuides';
 
 interface Props {
   path: string;
@@ -25,6 +51,7 @@ interface Props {
   onSave: (content: string) => void;
   onChange?: (content: string) => void;
   onDirtyChange?: (dirty: boolean) => void;
+  onCursorChange?: (line: number, col: number) => void;
   loading?: boolean;
   error?: string | null;
 }
@@ -54,19 +81,19 @@ function getLanguageExtension(lang: string): Extension[] {
 interface EditorPalette {
   bg: string; subBg: string; border: string; text: string; muted: string;
   lineNum: string; activeLine: string; selection: string; cursor: string;
-  matching: string; disabledBg: string;
+  disabledBg: string;
 }
 
 const VSCODE_DARK: EditorPalette = {
   bg: '#1e1e1e', subBg: '#181818', border: '#2d2d2d', text: '#d4d4d4',
   muted: '#858585', lineNum: '#858585', activeLine: '#282828',
-  selection: '#264f78', cursor: '#ffffff', matching: '#858585', disabledBg: '#2d2d2d',
+  selection: '#264f78', cursor: '#ffffff', disabledBg: '#2d2d2d',
 };
 
 const VSCODE_LIGHT: EditorPalette = {
   bg: '#ffffff', subBg: '#f3f3f3', border: '#e5e5e5', text: '#000000',
   muted: '#6c6c6c', lineNum: '#237893', activeLine: '#ececec',
-  selection: '#add6ff', cursor: '#000000', matching: '#858585', disabledBg: '#f3f3f3',
+  selection: '#add6ff', cursor: '#000000', disabledBg: '#f3f3f3',
 };
 
 const vsCodeDarkStyle = HighlightStyle.define([
@@ -108,6 +135,7 @@ export function CodeEditor({
   onSave,
   onChange,
   onDirtyChange,
+  onCursorChange,
   loading,
   error,
 }: Props) {
@@ -121,6 +149,7 @@ export function CodeEditor({
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   const onDirtyChangeRef = useRef(onDirtyChange);
+  const onCursorChangeRef = useRef(onCursorChange);
   const [isDirty, setIsDirty] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
 
@@ -128,6 +157,7 @@ export function CodeEditor({
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
   onDirtyChangeRef.current = onDirtyChange;
+  onCursorChangeRef.current = onCursorChange;
 
   const handleSave = useCallback(() => {
     if (!viewRef.current) return;
@@ -176,14 +206,54 @@ export function CodeEditor({
         },
       },
       indentWithTab,
-      ...searchKeymap,
-      ...foldKeymap,
     ]);
+
+    const baseExtensions: Extension[] = [
+      lineNumbers(),
+      highlightActiveLineGutter(),
+      foldGutter(),
+      highlightSpecialChars(),
+      history(),
+      drawSelection(),
+      dropCursor(),
+      EditorState.allowMultipleSelections.of(true),
+      indentOnInput(),
+      syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+      closeBrackets(),
+      autocompletion(),
+      rectangularSelection(),
+      crosshairCursor(),
+      highlightActiveLine(),
+      highlightSelectionMatches(),
+      indentationMarkers({
+        highlightActiveBlock: true,
+        hideFirstIndent: false,
+        markerType: 'codeOnly',
+        thickness: 1,
+        activeThickness: 1.5,
+        colors: {
+          dark: 'rgba(255, 255, 255, 0.12)',
+          activeDark: 'rgba(255, 255, 255, 0.38)',
+          light: 'rgba(0, 0, 0, 0.12)',
+          activeLight: 'rgba(0, 0, 0, 0.38)',
+        },
+      }),
+      bracketPairGuides(),
+      keymap.of([
+        ...closeBracketsKeymap,
+        ...defaultKeymap,
+        ...searchKeymap,
+        ...historyKeymap,
+        ...foldKeymap,
+        ...completionKeymap,
+        ...lintKeymap,
+      ]),
+    ];
 
     const state = EditorState.create({
       doc: initialContentRef.current,
       extensions: [
-        basicSetup,
+        ...baseExtensions,
         ...languageExtensions,
         syntaxHighlighting(highlightStyle),
         customKeymap,
@@ -195,11 +265,13 @@ export function CodeEditor({
             onDirtyChangeRef.current?.(dirty);
             onChangeRef.current?.(newContent);
           }
+          if (update.selectionSet || update.docChanged) {
+            const head = update.state.selection.main.head;
+            const lineObj = update.state.doc.lineAt(head);
+            onCursorChangeRef.current?.(lineObj.number, head - lineObj.from + 1);
+          }
         }),
         EditorView.lineWrapping,
-        foldGutter(),
-        highlightActiveLine(),
-        highlightSelectionMatches(),
         EditorView.theme({
           '&': {
             height: '100%',
@@ -212,21 +284,35 @@ export function CodeEditor({
             lineHeight: '1.6',
             overflow: 'auto',
           },
+          // Standard VS Code / Antigravity styled gutters
           '.cm-gutters': {
-            background: pal.bg,
-            borderColor: 'transparent',
-            color: pal.lineNum,
+            background: pal.subBg,
             borderRight: `1px solid ${pal.border}`,
+            color: pal.lineNum,
           },
           '.cm-lineNumbers .cm-gutterElement': {
-            padding: '0 8px 0 12px',
+            padding: '0 8px 0 14px',
+            minWidth: '38px',
+            textAlign: 'right',
+            userSelect: 'none',
+            fontSize: t.fontSize.xs,
+          },
+          '.cm-foldGutter .cm-gutterElement': {
+            padding: '0 4px',
+            cursor: 'pointer',
+            opacity: 0.6,
+            textAlign: 'center',
+          },
+          '.cm-foldGutter .cm-gutterElement:hover': {
+            opacity: 1,
+            color: pal.text,
           },
           '.cm-activeLine': {
             background: pal.activeLine,
           },
           '.cm-activeLineGutter': {
             background: pal.activeLine,
-            color: pal.lineNum,
+            color: pal.text,
           },
           '.cm-cursor': {
             borderLeftColor: pal.cursor,
@@ -235,11 +321,26 @@ export function CodeEditor({
           '.cm-content': {
             color: pal.text,
             caretColor: pal.cursor,
-            padding: '8px 0',
+            padding: '6px 0',
           },
-          '.cm-matchingBracket': {
+          '.cm-line': {
+            position: 'relative',
+            padding: '0 8px',
+            '--indent-marker-bg-color': isLightEditor ? 'rgba(0, 0, 0, 0.18)' : 'rgba(255, 255, 255, 0.22)',
+            '--indent-marker-active-bg-color': isLightEditor ? 'rgba(0, 0, 0, 0.45)' : 'rgba(255, 255, 255, 0.55)',
+          },
+          '.cm-indent-markers::before': {
+            left: '8px !important',
+            zIndex: '1 !important',
+            pointerEvents: 'none',
+          },
+          '.cm-bracket-guide-line::after': {
+            left: '8px !important',
+            zIndex: '1 !important',
+            pointerEvents: 'none',
+          },
+          '.cm-nonmatchingBracket': {
             background: 'transparent',
-            outline: `1px solid ${pal.matching}`,
           },
           '.cm-selectionBackground, ::selection': {
             background: `${pal.selection} !important`,
@@ -272,7 +373,7 @@ export function CodeEditor({
             background: t.colors.warning.light,
             color: t.colors.warning.primary,
           },
-        }),
+        }, { dark: !isLightEditor }),
       ],
     });
 
@@ -293,14 +394,14 @@ export function CodeEditor({
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 's') {
         e.preventDefault();
-        if (isDirty && !loading) {
+        if (!loading) {
           handleSave();
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isDirty, loading, handleSave]);
+  }, [loading, handleSave]);
 
   if (loading) {
     return (

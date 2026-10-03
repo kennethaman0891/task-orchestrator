@@ -24,8 +24,9 @@
     "core:webview:allow-set-webview-focus",
     "core:webview:allow-internal-toggle-devtools",
     "core:webview:allow-webview-hide",
-    "core:webview:allow-webview-show",
     "clipboard-manager:allow-read-text",
-    "clipboard-manager:allow-write-text"
+    "clipboard-manager:allow-write-text",
+    "shell:allow-open",
+    "shell:default"
   ]
 }

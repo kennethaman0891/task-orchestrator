@@ -33,7 +33,7 @@ cargo tauri build
 
 Output:
 - DMG: `target/release/bundle/dmg/tto_0.1.0_aarch64.dmg`
-- App: `target/release/bundle/macos/tto.app`
+- App: `target/release/bundle/macos/Task Orchestrator.app`
 
 ### Notarization (required for distribution)
 
@@ -47,7 +47,7 @@ xcrun notarytool submit target/release/bundle/dmg/tto_0.1.0_aarch64.dmg \
   --wait
 
 # Staple the ticket
-xcrun stapler staple target/release/bundle/macos/tto.app
+xcrun stapler staple target/release/bundle/macos/Task Orchestrator.app
 ```
 
 ---
@@ -125,7 +125,7 @@ The `/downloads` page and `/api/version` endpoint will automatically serve these
 ## Troubleshooting
 
 ### macOS: "developer id application cannot be verified"
-Run: `xattr -cr /Applications/tto.app`
+Run: `xattr -cr /Applications/Task Orchestrator.app`
 
 ### Windows: "Windows protected your PC"
 Right-click the installer → Properties → Check "Unblock" → Apply

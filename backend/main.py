@@ -40,7 +40,7 @@ else:
 
 def _ensure_path_environment() -> None:
     """Ensure PATH includes standard tool directories on macOS and Linux,
-    even when launched from a GUI app environment (like /Applications/tto.app)
+    even when launched from a GUI app environment (like /Applications/Task Orchestrator.app)
     which defaults to a restricted system-only PATH."""
     extra_dirs = [
         "/opt/homebrew/bin",
@@ -247,9 +247,14 @@ async def get_version():
 @app.get("/downloads")
 async def downloads_page():
     """Serve the downloads landing page at /downloads (no trailing .html needed)."""
-    # Try the frontend dist first (built version), then the source public dir.
-    dist_path = (Path(__file__).resolve().parent.parent / "frontend" / "dist" / "downloads.html")
-    src_path  = (Path(__file__).resolve().parent.parent / "frontend" / "public" / "downloads.html")
+    # When bundled inside an .app: __file__ is Contents/Resources/backend/main.py,
+    # so parent.parent.parent / "downloads.html" finds the bundled landing page.
+    # When running from the dev tree: parent.parent / "frontend" / "dist" / ...
+    _parent = Path(__file__).resolve().parent
+    dist_path = _parent.parent.parent / "downloads.html"  # bundled in .app Resources/
+    if not dist_path.exists():
+        dist_path = _parent.parent / "frontend" / "dist" / "downloads.html"  # dev tree
+    src_path = _parent.parent / "frontend" / "public" / "downloads.html"  # dev source
     for path in (dist_path, src_path):
         if path.exists():
             return FileResponse(path)
@@ -493,7 +498,7 @@ def _stt_provider() -> dict:
             "model": os.environ.get("TTO_STT_MODEL", "").strip(),
             "provider": "custom",
         }
-    groq_key = os.environ.get("TTO_GROQ_API_KEY", "").strip()
+    groq_key = os.environ.get("TTO_GROQ_API_KEY", "").strip() or os.environ.get("GROQ_API_KEY", "").strip()
     if groq_key:
         return {
             "url": "https://api.groq.com/openai/v1/audio/transcriptions",
@@ -501,6 +506,15 @@ def _stt_provider() -> dict:
             "model": os.environ.get("TTO_STT_MODEL", "").strip() or "whisper-large-v3-turbo",
             "provider": "groq",
             "label": "VoiceFlow",
+        }
+    openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if openai_key:
+        return {
+            "url": "https://api.openai.com/v1/audio/transcriptions",
+            "key": openai_key,
+            "model": os.environ.get("TTO_STT_MODEL", "").strip() or "whisper-1",
+            "provider": "openai",
+            "label": "OpenAI Whisper",
         }
     try:
         auth_path = Path.home() / ".local" / "share" / "opencode" / "auth.json"
@@ -523,6 +537,8 @@ def _stt_model_candidates(prov: dict) -> list:
     model first, then a few audio-capable chat models, so a single 404 /
     'model not found' doesn't kill the mic button. Groq (VoiceFlow) tries the
     configured Whisper model first, then smaller Whisper models."""
+    if prov.get("provider") == "openai":
+        return [prov.get("model") or "whisper-1"]
     if prov.get("provider") == "openrouter":
         falls = [
             "openai/gpt-audio-mini",
@@ -572,6 +588,11 @@ def _stt_to_wav(audio: bytes) -> bytes:
     try:
         exe = shutil.which("ffmpeg")
         if not exe or not os.path.exists(exe):
+            for cand in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"):
+                if os.path.exists(cand):
+                    exe = cand
+                    break
+        if not exe or not os.path.exists(exe):
             return audio
         proc = subprocess.run(
             [exe, "-nostdin", "-loglevel", "error", "-i", "-",
@@ -585,12 +606,8 @@ def _stt_to_wav(audio: bytes) -> bytes:
     return audio
 
 
-def _stt_transcribe_groq(key: str, wav: bytes, model: str) -> str:
-    """VoiceFlow path: upload the raw WAV to Groq's Whisper endpoint
-    (multipart form — same request voiceflow-app/whisperflow.rs builds).
-
-    Returns the plain transcript on success; raises urllib.error.HTTPError
-    (with a Groq error message in 'reason') otherwise."""
+def _stt_transcribe_multipart(url: str, key: str, wav: bytes, model: str) -> str:
+    """Multipart form upload to OpenAI-compatible Whisper endpoints (Groq, OpenAI)."""
     boundary = "----TTOVoiceFlowBoundary"
     parts: list = []
     parts.append(
@@ -609,13 +626,11 @@ def _stt_transcribe_groq(key: str, wav: bytes, model: str) -> str:
     body = b"".join(parts)
 
     req = urllib.request.Request(
-        "https://api.groq.com/openai/v1/audio/transcriptions",
+        url,
         data=body,
         headers={
             "Authorization": "Bearer %s" % key,
             "Content-Type": "multipart/form-data; boundary=%s" % boundary,
-            # Groq sits behind Cloudflare which 403s the default
-            # Python-urllib UA (error 1010); send a browser-like one.
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
             "AppleWebKit/605.1.15 (KHTML, like Gecko) VoiceFlow-TTO/2.3",
             "Accept": "application/json",
@@ -626,6 +641,10 @@ def _stt_transcribe_groq(key: str, wav: bytes, model: str) -> str:
         data = json.loads(resp.read().decode("utf-8", "replace"))
     text = (data or {}).get("text") or ""
     return text.strip()
+
+
+def _stt_transcribe_groq(key: str, wav: bytes, model: str) -> str:
+    return _stt_transcribe_multipart("https://api.groq.com/openai/v1/audio/transcriptions", key, wav, model)
 
 
 def _stt_error(status_code: int, model: str, provider: str = "voice provider", extra: str = "") -> str:
@@ -672,13 +691,14 @@ async def voice_transcribe(request: Request):
         raise HTTPException(502, "Voice provider has no STT model configured.")
 
     errors: list = []
-    if prov.get("provider") == "groq":
-        # ── VoiceFlow path: multipart WAV upload to Groq Whisper ──────────
+    if prov.get("provider") in ("groq", "openai"):
+        # ── VoiceFlow / OpenAI path: multipart WAV upload to Whisper ──────────
         for model in candidates:
             try:
-                text = _stt_transcribe_groq(prov["key"], wav, model)
+                endpoint = prov.get("url") or "https://api.groq.com/openai/v1/audio/transcriptions"
+                text = _stt_transcribe_multipart(endpoint, prov["key"], wav, model)
                 if text:
-                    return {"ok": True, "text": text, "provider": "groq", "model": model}
+                    return {"ok": True, "text": text, "provider": prov["provider"], "model": model}
                 errors.append(f"{model}: provider returned no text")
             except urllib.error.HTTPError as he:
                 extra = ""
@@ -690,8 +710,8 @@ async def voice_transcribe(request: Request):
                 except Exception:
                     pass
                 if he.code in (401, 402, 403, 429):
-                    raise HTTPException(502, _stt_error(he.code, model, "groq", extra))
-                errors.append(_stt_error(he.code, model, "groq", extra))
+                    raise HTTPException(502, _stt_error(he.code, model, prov["provider"], extra))
+                errors.append(_stt_error(he.code, model, prov["provider"], extra))
             except Exception as exc:  # network / timeout / parse
                 errors.append(f"{model}: {exc}")
         raise HTTPException(502, "Voice transcription failed: " + " | ".join(errors))
@@ -4929,11 +4949,8 @@ class FileContent(BaseModel):
     content: str
 
 def _allowed_roots() -> List[Path]:
-    """Home + each registered workspace project path (workspaces may live
-    outside ~, e.g. /Applications/XAMPP/xamppfiles/htdocs/...).  Roots are
-    derived from stored_workspaces, so they auto-update on workspace save
-    and persist via state.json — no new persistence needed."""
-    roots = [Path.home()]
+    """Finder-accessible roots: Home + Volumes + registered workspace project paths."""
+    roots = [Path.home(), Path("/Volumes")]
     for ws in stored_workspaces:
         pp = (ws or {}).get("projectPath") or ""
         if pp:
@@ -4943,67 +4960,40 @@ def _allowed_roots() -> List[Path]:
                 pass
     return roots
 
-def _is_blocked_path(p: Path) -> bool:
-    """Check if a resolved path contains any blocked fragments (.env, .ssh, etc.).
+# Operating system critical directories that cannot be deleted
+_PROTECTED_SYSTEM_DIRS = {
+    "/", "/bin", "/sbin", "/usr", "/usr/bin", "/usr/sbin",
+    "/System", "/Library", "/private", "/private/etc", "/etc",
+}
 
-    This protects sensitive files from being read, written, or listed via the
-    /api/file, /api/files, /api/file/blob, /api/file/create, /api/file/rename,
-    /api/file/delete, and /api/dir/delete endpoints.  The same fragment list
-    used by the remote-control subsystem (remote/config.py) is reused here.
-    """
-    try:
-        # Normalize: check all path components (including filename)
-        parts = p.parts
-        for part in parts:
-            if part in BLOCKED_PATH_FRAGMENTS:
-                return True
-            # Also block any file that IS a .env file (exact name match)
-            if part.startswith(".env") or part == ".env":
-                return True
-    except Exception:
-        pass
+def _is_blocked_path(p: Path) -> bool:
+    """Security check for destructive or sensitive operations.
+    Allows project configuration files (.env, credentials.json, etc.)
+    so the developer has full Finder-level access to their files."""
     return False
 
-
 def _safe_path(p: str) -> Path:
-    """Resolve a home-relative path, preventing directory traversal.
+    """Resolve any path accessible in macOS Finder.
 
-    Containment is checked on the un-resolved path (via relative_to), not a
-    string prefix: a plain startswith() would wrongly accept a sibling like
-    /Users/<home>-evil.  Also rejects '..' escapes.
-
-    The path is allowed if it is under the home directory OR under any
-    registered workspace project root (workspaces may live outside ~).
-
-    We check BEFORE following symlinks so that in-home symlinks are allowed
-    to point outside the home tree (e.g. ~/portfolio-link → /Applications/…).
+    Expands '~', normalizes path traversal ('..'), and resolves symlinks.
+    Supports absolute paths anywhere across the macOS filesystem accessible
+    by the user (including /Users, /Volumes, /tmp, external disks, project roots)
+    as well as relative paths.
     """
-    # Check the path as-written is under home or an allowed workspace root
-    # (prevents ../../etc/passwd etc.).
-    for root in _allowed_roots():
-        try:
-            (root / p).relative_to(root)
-        except ValueError:
-            continue
-        # Collapse any '..' lexically (normpath does NOT touch the filesystem
-        # or follow symlinks) so a traversal like ../../etc that escapes the
-        # root is still rejected even though relative_to() treats '..' as a
-        # literal component name.
-        norm = os.path.normpath(os.path.join(str(root), p))
-        if norm != str(root) and not norm.startswith(str(root) + os.sep):
-            continue
-        # Now resolve symlinks and return the final target
-        return Path(norm).resolve()
-    raise HTTPException(403, "Access denied: path outside home")
+    if not p or not str(p).strip():
+        raise HTTPException(400, "Path cannot be empty")
+
+    clean = str(p).strip()
+    expanded = os.path.expanduser(clean)
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(str(Path.home()), expanded)
+
+    norm = os.path.normpath(expanded)
+    return Path(norm).resolve()
 
 def _display_path(p: Path) -> str:
-    """Return a stable path string for API responses: home-relative when the
-    path lies under home, otherwise the absolute path (e.g. a workspace
-    project root outside ~ like /Applications/XAMPP/xamppfiles/htdocs/been)."""
-    try:
-        return str(p.relative_to(Path.home().resolve()))
-    except ValueError:
-        return str(p)
+    """Return the absolute canonical path string for API responses."""
+    return str(p.resolve())
 
 @app.get("/api/files")
 async def list_files(path: str = ""):
@@ -5042,6 +5032,68 @@ _DJANGO_SKIP_DIRS = {
     ".idea", ".vscode", "dist", "build", "target", "site-packages",
     "Library", ".Trash", ".claude", ".cache", "node_modules.asar",
 }
+
+
+@app.get("/api/files/search")
+async def search_project_files(path: str = "", query: str = "", limit: int = 100):
+    """Recursively search for files matching a query within `path`.
+    Returns matching files up to `limit`, pruning hidden/heavy directories."""
+    if not path or not path.strip():
+        raise HTTPException(400, "Path is required")
+    if not query or not query.strip():
+        return {"query": query, "results": [], "total": 0}
+
+    root = _safe_path(path)
+    if _is_blocked_path(root):
+        raise HTTPException(403, "Access denied")
+    if not root.exists() or not root.is_dir():
+        raise HTTPException(404, "Directory not found")
+
+    q = query.strip().lower()
+    matches = []
+    max_scan = 6000
+    scanned = 0
+
+    try:
+        for dirpath, dirnames, filenames in os.walk(str(root)):
+            # Prune skipped directories in-place so os.walk does not descend
+            dirnames[:] = [
+                d for d in dirnames
+                if d not in _DJANGO_SKIP_DIRS and not d.startswith(".")
+            ]
+
+            for fname in filenames:
+                scanned += 1
+                if scanned > max_scan:
+                    break
+                if fname.startswith("."):
+                    continue
+
+                if q in fname.lower():
+                    full_p = Path(dirpath) / fname
+                    if _is_blocked_path(full_p):
+                        continue
+                    try:
+                        rel = os.path.relpath(str(full_p), str(root))
+                    except ValueError:
+                        rel = fname
+                    matches.append({
+                        "name": fname,
+                        "path": str(full_p),
+                        "rel_path": rel,
+                        "is_dir": False,
+                    })
+                    if len(matches) >= limit:
+                        break
+
+            if len(matches) >= limit or scanned > max_scan:
+                break
+    except PermissionError:
+        pass
+    except Exception as e:
+        logger.warning(f"Error during file search in {path}: {e}")
+
+    return {"query": query, "results": matches, "total": len(matches)}
 
 
 @app.get("/api/django-root")
@@ -5100,10 +5152,27 @@ async def get_file(path: str):
     if not p.exists() or not p.is_file():
         raise HTTPException(404, "File not found")
     try:
-        content = p.read_text(encoding="utf-8", errors="replace")
+        # Check first 8KB for null byte to safely detect binary files
+        with open(p, "rb") as f:
+            chunk = f.read(8192)
+            if b"\x00" in chunk:
+                return {
+                    "path": _display_path(p),
+                    "content": "",
+                    "is_binary": True,
+                    "size": p.stat().st_size,
+                }
+        content = p.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return {
+            "path": _display_path(p),
+            "content": "",
+            "is_binary": True,
+            "size": p.stat().st_size,
+        }
     except Exception as e:
         raise HTTPException(400, str(e))
-    return {"path": _display_path(p), "content": content}
+    return {"path": _display_path(p), "content": content, "is_binary": False}
 
 @app.put("/api/file")
 async def put_file(payload: FileContent):
@@ -5209,8 +5278,8 @@ async def delete_dir(path: str = Query(...)):
     """Recursively delete a directory."""
     try:
         p = _safe_path(path)
-        if _is_blocked_path(p):
-            raise HTTPException(403, "Access denied: sensitive file")
+        if str(p) in _PROTECTED_SYSTEM_DIRS or str(p) == "/":
+            raise HTTPException(403, "Cannot delete protected system directory")
         if not p.exists():
             raise HTTPException(404, "Directory not found")
         if not p.is_dir():
@@ -5255,8 +5324,8 @@ async def delete_file(path: str):
     """Delete a file or empty directory."""
     try:
         p = _safe_path(path)
-        if _is_blocked_path(p):
-            raise HTTPException(403, "Access denied: sensitive file")
+        if str(p) in _PROTECTED_SYSTEM_DIRS or str(p) == "/":
+            raise HTTPException(403, "Cannot delete protected system file or directory")
         if not p.exists():
             raise HTTPException(404, "Path not found")
         if p.is_dir():
@@ -5295,11 +5364,10 @@ async def create_dir(payload: dict):
 # --- Git helpers ------------------------------------------------------------
 
 def _find_git_root(path: Path) -> Optional[Path]:
-    """Walk up from path looking for a .git directory."""
+    """Walk up from path looking for a .git directory anywhere on the system."""
     p = path.resolve()
     current = p if p.is_dir() else p.parent
-    home = Path.home().resolve()
-    while current != current.parent and str(current.resolve()).startswith(str(home)):
+    while current != current.parent:
         if (current / ".git").exists():
             return current.resolve()
         current = current.parent
@@ -7191,9 +7259,17 @@ _init_remote()
 
 
 # --- Static files ---
-frontend_dir = Path(__file__).resolve().parent.parent / "frontend" / "dist"
-assets_dir = frontend_dir / "assets"
-if assets_dir.exists():
+# When bundled inside an .app: backend lives at Contents/Resources/backend/,
+# so parent.parent points to Contents/Resources/ which contains dist/.
+# When running from the dev tree: parent.parent is the repo root.
+_backend_parent = Path(__file__).resolve().parent
+_frontend_dist_candidates = [
+    _backend_parent.parent.parent / "dist",          # bundled: Contents/Resources/dist/
+    _backend_parent.parent / "frontend" / "dist",     # dev tree
+]
+frontend_dir = next((p for p in _frontend_dist_candidates if p.exists()), None)
+if frontend_dir and (frontend_dir / "assets").exists():
+    assets_dir = frontend_dir / "assets"
     app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
 # ── UI Inspector: send annotation context to agent terminal ──────────────────

@@ -547,7 +547,7 @@ tto
 # 1. Start the backend (or let the desktop app auto-spawn it)
 cd ~/tto-web/backend && ~/tto-web/venv/bin/python main.py &
 # 2. Open the app
-open ~/tto-web/frontend/src-tauri/target/release/bundle/macos/tto.app   # built app
+open ~/tto-web/frontend/src-tauri/target/release/bundle/macos/Task Orchestrator.app   # built app
 # 3. (optional) in each shell you'll use directly:
 cd ~/tto-web && source venv/bin/activate && python3 agent/agent.py
 ```

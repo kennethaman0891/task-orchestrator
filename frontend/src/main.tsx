@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './components/App';
 import { BrowserShell } from './components/BrowserShell';
+import { ThemeProvider } from './contexts/ThemeContext';
 // xterm.js's own stylesheet. CRITICAL and easy to miss: Vite does not honour
 // the package's `"style": "css/xterm.css"` field, so it must be imported
 // explicitly. Without it the `.xterm-helpers` layer stays `position:static`
@@ -114,5 +115,9 @@ if ('serviceWorker' in navigator) {
 const isBrowserShell = new URLSearchParams(window.location.search).get('tto-shell') === '1';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>{isBrowserShell ? <BrowserShell /> : <App />}</React.StrictMode>,
+  <React.StrictMode>
+    <ThemeProvider>
+      {isBrowserShell ? <BrowserShell /> : <App />}
+    </ThemeProvider>
+  </React.StrictMode>,
 );

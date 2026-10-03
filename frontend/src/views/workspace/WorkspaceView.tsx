@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
-import { scrollbarStyle, buttonBase, buttonSize, buttonVariant } from '@/lib/theme';
+import { scrollbarStyle, buttonBase } from '@/lib/theme';
 import type { UnifiedTerminal, TokenUsage } from '@/types';
 import type { Workspace } from '@/lib/workspace';
 import { TerminalAnchor } from '@/components/terminal/TerminalPool';
@@ -36,7 +36,7 @@ interface Props {
 }
 
 export function WorkspaceView({
-  activeWorkspace, terminals, focusedTerminal,
+  activeWorkspace, terminals, focusedTerminal, viewMode,
   onSelectTerminal,
   onAddPane, onRemovePane,
   onDropToTerminal,
@@ -51,6 +51,8 @@ export function WorkspaceView({
   // Per-terminal rename state
   const [editingTty, setEditingTty] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  // Which tab the pointer is over — reveals rename/close actions
+  const [hoveredTty, setHoveredTty] = useState<string | null>(null);
 
   // Poll status every 500ms so status dots stay current
   useEffect(() => {
@@ -87,6 +89,16 @@ export function WorkspaceView({
     setEditingTty(null);
     setRenameDraft('');
   };
+
+  // ── Status-row data for the focused terminal ──
+  const focusedEntry = focusedTerminal ? terminals[focusedTerminal] : undefined;
+  const focusedStatus = focusedTerminal
+    ? statusLabel(deriveTaskStatus(focusedTerminal, focusedEntry, isClosed(focusedEntry || minTerminal(focusedTerminal))))
+    : null;
+  const focusedCli = (focusedEntry?.cli || '').toLowerCase().trim();
+  const focusedUptime = focusedEntry?.registered_at
+    ? formatUptime(Math.max(0, Date.now() / 1000 - focusedEntry.registered_at))
+    : '';
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
@@ -149,61 +161,112 @@ export function WorkspaceView({
         </div>
       )}
 
-      {/* ── Terminal list bar with status dots & rename ── */}
+      {/* ── Status row: live task state of the focused terminal ── */}
+      {focusedTerminal && focusedStatus && (
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: '8px',
+          height: '24px', padding: '0 10px', flexShrink: 0,
+          background: t.colors.bg.tertiary,
+          borderBottom: `1px solid ${t.colors.border.subtle}`,
+          fontSize: t.fontSize.xxs,
+        }}>
+          <span style={{ width: 6, height: 6, borderRadius: '50%', background: focusedStatus.color, flexShrink: 0 }} />
+          <span style={{
+            color: t.colors.text.secondary, fontWeight: 600,
+            letterSpacing: '0.3px', textTransform: 'uppercase',
+          }}>
+            {focusedStatus.text}
+          </span>
+          {focusedCli && (
+            <span style={{
+              display: 'inline-flex', alignItems: 'center', gap: '4px',
+              fontFamily: t.fontFamily.mono, color: t.colors.text.muted,
+            }}>
+              <CliLogo cli={focusedCli} size={10} />
+              {focusedCli}
+            </span>
+          )}
+          {focusedUptime && (
+            <span style={{ fontFamily: t.fontFamily.mono, color: t.colors.text.muted, opacity: 0.7 }}>
+              {focusedUptime} up
+            </span>
+          )}
+          <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+            <span style={{ color: t.colors.text.muted, opacity: 0.75, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+              {viewMode}
+            </span>
+            <span style={{
+              fontSize: '9.5px', padding: '1px 6px', borderRadius: '8px',
+              background: t.colors.bg.elevated, border: `1px solid ${t.colors.border.subtle}`,
+              color: t.colors.text.muted, fontWeight: '600',
+            }}>
+              {terminalList.length} {terminalList.length === 1 ? 'terminal' : 'terminals'}
+            </span>
+          </span>
+        </div>
+      )}
+
+      {/* ── Terminal tab strip ── */}
       <div style={{
-        display: 'flex', gap: '1px',
+        display: 'flex', alignItems: 'stretch',
         borderTop: `1px solid ${t.colors.border.subtle}`,
         background: t.colors.bg.tertiary,
-        overflow: 'auto', ...scrollbarStyle(t, false),
+        overflowX: 'auto', ...scrollbarStyle(t, false),
         height: '32px', flexShrink: 0,
       }}>
         {terminalList.map(({ paneId, tty, entry, status, paneLabel, registeredAt }) => {
           const { color } = statusLabel(status);
           const label = displayLabel(entry, paneLabel);
           const isEditing = editingTty === tty;
+          const isActive = tty === focusedTerminal;
+          const isHovered = hoveredTty === tty;
           const cliVal = (entry?.cli || '').toLowerCase().trim();
           const uptime = formatUptime(registeredAt ? Math.max(0, Date.now() / 1000 - registeredAt) : 0);
           return (
             <div
               key={tty}
               style={{
-                display: 'flex', alignItems: 'center', gap: '4px',
-                background: tty === focusedTerminal ? t.colors.bg.hover : 'transparent',
-                border: 'none',
-                borderBottom: tty === focusedTerminal ? `2px solid ${t.colors.accent.primary}` : '2px solid transparent',
-                borderRadius: 0,
-                padding: `0 ${t.spacing.sm} 0 ${t.spacing.md}`,
-                fontSize: t.fontSize.xxs,
-                whiteSpace: 'nowrap',
-                minWidth: 0,
-                maxWidth: '160px',
-                overflow: 'hidden',
-                height: '100%',
+                display: 'flex', alignItems: 'center',
+                padding: '0 6px 0 10px',
+                borderRight: `1px solid ${t.colors.border.subtle}`,
+                borderBottom: `2px solid ${isActive ? t.colors.accent.primary : 'transparent'}`,
+                background: isActive ? t.colors.bg.hover : 'transparent',
+                maxWidth: '180px', height: '100%', flexShrink: 0,
+                transition: 'background 0.12s ease',
               }}
+              onMouseEnter={() => setHoveredTty(tty)}
+              onMouseLeave={() => setHoveredTty(null)}
             >
               <button
                 style={{
-                  ...buttonBase(t), display: 'flex', alignItems: 'center', gap: '4px',
-                  background: 'transparent', color: tty === focusedTerminal ? t.colors.text.primary : t.colors.text.muted,
-                  border: 'none', borderRadius: 0, padding: 0,
-                  fontSize: t.fontSize.xxs, whiteSpace: 'nowrap', minWidth: 0, maxWidth: '160px',
-                  overflow: 'hidden', height: '100%', cursor: 'pointer',
+                  ...buttonBase(t), display: 'flex', alignItems: 'center', gap: '5px',
+                  background: 'transparent', border: 'none', borderRadius: 0,
+                  padding: 0,
+                  color: isActive ? t.colors.text.primary : t.colors.text.secondary,
+                  fontSize: '11px', whiteSpace: 'nowrap', minWidth: 0,
+                  maxWidth: '140px', overflow: 'hidden',
+                  height: '100%', cursor: 'pointer', flexShrink: 1,
                 }}
                 onClick={() => onSelectTerminal(tty)}
                 onDoubleClick={() => startRename(tty, label)}
                 title={`${label} — ${statusLabel(status).text} (double-click to rename)`}
               >
                 <span style={{ width: 6, height: 6, borderRadius: '50%', background: color, flexShrink: 0 }} />
+                {cliVal && <CliLogo cli={cliVal} size={10} />}
                 {cliVal && (
-                  <CliLogo cli={cliVal} size={10} />
-                )}
-                {cliVal && (
-                  <span style={{ fontSize: '8.5px', color: t.colors.text.muted, textTransform: 'uppercase', letterSpacing: '0.3px', flexShrink: 0, fontFamily: t.fontFamily.mono }}>
+                  <span style={{
+                    fontSize: '8.5px', color: t.colors.text.muted,
+                    textTransform: 'uppercase', letterSpacing: '0.3px',
+                    flexShrink: 0, fontFamily: t.fontFamily.mono,
+                  }}>
                     {cliVal}
                   </span>
                 )}
                 {uptime && (
-                  <span style={{ fontSize: '8px', color: t.colors.text.secondary, flexShrink: 0, fontFamily: t.fontFamily.mono, opacity: 0.7 }}>
+                  <span style={{
+                    fontSize: '8px', color: t.colors.text.secondary,
+                    flexShrink: 0, fontFamily: t.fontFamily.mono, opacity: 0.7,
+                  }}>
                     {uptime}
                   </span>
                 )}
@@ -219,44 +282,60 @@ export function WorkspaceView({
                     }}
                     onClick={(e) => e.stopPropagation()}
                     style={{
-                      background: 'transparent',
-                      border: 'none',
-                      outline: 'none',
-                      color: t.colors.text.primary,
-                      fontSize: t.fontSize.xxs,
-                      width: '100%',
-                      fontFamily: t.fontFamily.sans,
+                      background: 'transparent', border: 'none', outline: 'none',
+                      color: t.colors.text.primary, fontSize: '11px',
+                      width: '100%', fontFamily: t.fontFamily.sans,
                     }}
                   />
                 ) : (
                   <span style={{
                     overflow: 'hidden', textOverflow: 'ellipsis',
-                    fontWeight: tty === focusedTerminal ? 500 : 400,
+                    fontWeight: isActive ? 500 : 400,
                   }}>
                     {label}
                   </span>
                 )}
               </button>
-              {terminalList.length > 1 && (
-                <span
-                  role="button"
-                  onClick={(e) => { e.stopPropagation(); onRemovePane(paneId); }}
-                  title="Close pane"
-                  style={{ marginLeft: '2px', flexShrink: 0, color: t.colors.text.muted, cursor: 'pointer', display: 'flex', alignItems: 'center' }}
-                >
-                  <X size={8} />
-                </span>
+              {/* Hover-revealed actions: rename + close */}
+              {!isEditing && (
+                <div style={{
+                  display: 'flex', alignItems: 'center', gap: '1px',
+                  opacity: isHovered || isActive ? 1 : 0,
+                  transition: 'opacity 0.15s ease',
+                  flexShrink: 0, marginLeft: '2px',
+                }}>
+                  <button
+                    style={{
+                      width: '18px', height: '18px', borderRadius: '4px',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      background: 'transparent', border: 'none',
+                      color: t.colors.text.muted, cursor: 'pointer', padding: 0,
+                    }}
+                    onClick={(e) => { e.stopPropagation(); startRename(tty, label); }}
+                    onMouseEnter={(e) => { e.currentTarget.style.background = t.colors.bg.elevated; e.currentTarget.style.color = t.colors.text.primary; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = t.colors.text.muted; }}
+                    title="Rename terminal"
+                  >
+                    <Pencil size={10} />
+                  </button>
+                  {terminalList.length > 1 && (
+                    <button
+                      style={{
+                        width: '18px', height: '18px', borderRadius: '4px',
+                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        background: 'transparent', border: 'none',
+                        color: t.colors.text.muted, cursor: 'pointer', padding: 0,
+                      }}
+                      onClick={(e) => { e.stopPropagation(); onRemovePane(paneId); }}
+                      onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(239, 68, 68, 0.15)'; e.currentTarget.style.color = '#f87171'; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = t.colors.text.muted; }}
+                      title="Close terminal"
+                    >
+                      <X size={10} />
+                    </button>
+                  )}
+                </div>
               )}
-              <span
-                role="button"
-                onClick={(e) => { e.stopPropagation(); startRename(tty, label); }}
-                title="Rename terminal"
-                style={{ flexShrink: 0, color: t.colors.text.muted, cursor: 'pointer', display: 'flex', alignItems: 'center', opacity: 0.6 }}
-                onMouseEnter={(e) => { e.currentTarget.style.opacity = '1'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.opacity = '0.6'; }}
-              >
-                <Pencil size={8} />
-              </span>
             </div>
           );
         })}
@@ -264,31 +343,17 @@ export function WorkspaceView({
           onClick={onAddPane}
           title="Add terminal"
           style={{
-            ...buttonBase(t), ...buttonSize(t, 'sm'),
-            display: 'flex', alignItems: 'center', gap: '2px',
-            padding: '0 6px', fontSize: t.fontSize.xxs,
-            color: t.colors.text.muted, borderRadius: 0,
-            borderBottom: '2px solid transparent',
-            flexShrink: 0,
+            ...buttonBase(t),
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            width: '28px', height: '100%', flexShrink: 0, margin: '0 8px',
+            background: 'transparent', border: 'none', borderRadius: '4px',
+            color: t.colors.text.muted, cursor: 'pointer',
           }}
+          onMouseEnter={(e) => { e.currentTarget.style.background = t.colors.bg.elevated; e.currentTarget.style.color = t.colors.accent.primary; }}
+          onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = t.colors.text.muted; }}
         >
-          <Plus size={10} />
+          <Plus size={12} />
         </button>
-
-        {/* Focus mode toggle — editor is now managed in the sidebar */}
-        <div style={{ display: 'flex', gap: '1px', marginLeft: 'auto', flexShrink: 0 }}>
-          <button
-            style={{
-              ...buttonBase(t), ...buttonSize(t, 'sm'), ...buttonVariant(t, 'ghost'),
-              fontSize: t.fontSize.xxs, padding: '0 6px', height: '24px',
-              borderRadius: 0,
-            }}
-            onClick={() => onRenameTerminal && onRenameTerminal(focusedTerminal!, displayLabel(terminals?.[focusedTerminal!], undefined))}
-            title="Rename focused terminal"
-          >
-            <Pencil size={10} />
-          </button>
-        </div>
       </div>
     </div>
   );

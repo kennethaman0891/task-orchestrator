@@ -168,6 +168,14 @@ export function GridView({
                       background: 'rgba(10,10,10,0.75)', borderRadius: '3px', padding: '2px',
                       color: t.colors.text.muted,
                     }}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.background = 'rgba(239, 68, 68, 0.35)';
+                      e.currentTarget.style.color = '#f87171';
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.background = 'rgba(10,10,10,0.75)';
+                      e.currentTarget.style.color = t.colors.text.muted;
+                    }}
                     title="Close pane"
                   >
                     <X size={10} />

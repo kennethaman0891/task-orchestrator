@@ -170,12 +170,17 @@ impl TerminalManager {
         eprintln!("[MANAGER] create() id={}, cwd={:?}, ws={}", id, cwd, workspace_id);
         let shell = pty::user_shell();
         let cwd_path = {
-            let raw = cwd.unwrap_or_default();
+            let raw = cwd
+                .unwrap_or_default()
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string();
             // Expand ~ to the user's home directory (shell convention).
             // Uses crate::home_dir() which handles USERPROFILE on Windows.
             let expanded = if raw.starts_with('~') {
                 let home = crate::home_dir();
-                if let Some(rest) = raw.strip_prefix("~/") {
+                if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
                     format!("{}", home.join(rest).display())
                 } else if raw == "~" {
                     home.to_string_lossy().to_string()
@@ -183,13 +188,26 @@ impl TerminalManager {
                     raw.clone()
                 }
             } else {
-                raw
+                raw.clone()
             };
-            let p = PathBuf::from(&expanded);
+            let candidate = PathBuf::from(&expanded);
+            let p = if !expanded.is_empty() {
+                if candidate.is_absolute() {
+                    candidate
+                } else {
+                    crate::home_dir().join(&expanded)
+                }
+            } else {
+                PathBuf::new()
+            };
             // Validate the path exists and is a directory; fall back to HOME.
             if !expanded.is_empty() && p.is_dir() {
+                eprintln!("[MANAGER] using resolved cwd: {:?}", p);
                 p
             } else {
+                if !raw.is_empty() {
+                    eprintln!("[MANAGER] cwd {:?} is not a directory or invalid; falling back to {:?}", raw, crate::home_dir());
+                }
                 crate::home_dir()
             }
         };
@@ -228,12 +246,18 @@ impl TerminalManager {
         // bare prompt. Only sends when non-empty to preserve the default
         // behaviour of a plain login shell.
         if let Some(ref cmd) = initial_command {
-            if !cmd.trim().is_empty() {
+            let trimmed = cmd.trim();
+            // Don't inject shell commands or typos into an already-spawned login shell
+            let is_bare_shell = matches!(
+                trimmed,
+                "zsh" | "zshl" | "/bin/zsh" | "bash" | "/bin/bash" | "sh" | "/bin/sh" | "exec zsh"
+            );
+            if !trimmed.is_empty() && !is_bare_shell {
                 if let Some(session) = self.sessions.lock().get(&id) {
-                    if let Err(e) = session.send_command(cmd) {
+                    if let Err(e) = session.send_command(trimmed) {
                         eprintln!("[MANAGER] create() failed to inject initial command for {}: {}", id, e);
                     } else {
-                        eprintln!("[MANAGER] create() injected initial command '{}' into {}", cmd, id);
+                        eprintln!("[MANAGER] create() injected initial command '{}' into {}", trimmed, id);
                     }
                 }
             }

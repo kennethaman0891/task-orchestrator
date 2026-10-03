@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ┿ build-and-install.sh — the ONLY sanctioned way to rebuild + install tto.app.
+# ┿ build-and-install.sh — the ONLY sanctioned way to rebuild + install Task Orchestrator.app.
 # Created after the blank-white-screen incident (2026-09-08).
 #
 # ROOT CAUSE THAT MUST NEVER RECUR:
@@ -17,7 +17,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FRONT="$ROOT/frontend"
 TAURI="$FRONT/src-tauri"
 BIN="$TAURI/target/release/tto"
-APP="/Applications/tto.app"
+APP="/Applications/Task Orchestrator.app"
 DIAG="$HOME/.local/share/tto/diag.log"
 step() { echo ""; echo "── $1 ──"; }
 

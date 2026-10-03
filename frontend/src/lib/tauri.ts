@@ -119,6 +119,22 @@ export const tauri = {
   // ── Dev tools ───────────────────────────────────────────────────
 
   openDevtools: () => invoke('open_devtools'),
+
+  // ── System / OS ──────────────────────────────────────────────────
+
+  openUrl: async (url: string) => {
+    if (isTauri()) {
+      return invoke('open_url', { url });
+    } else {
+      window.open(url, '_blank');
+    }
+  },
+  revealInFinder: async (path: string) => {
+    if (isTauri()) {
+      return invoke('reveal_in_finder', { path });
+    }
+  },
 };
 
 export { isTauri, listenEvent };
+

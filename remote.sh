@@ -58,8 +58,8 @@ fi
 curl -sf "http://127.0.0.1:$PORT/api/health" >/dev/null && log "sidecar healthy" || { log "sidecar FAILED — see /tmp/sidecar.log"; exit 1; }
 
 # 2) Desktop app (holds the native PTY sessions + delivers tasks via the watcher)
-APP="$TTO_WEB/frontend/src-tauri/target/release/bundle/macos/tto.app"
-if pgrep -f "tto.app/Contents/MacOS/tto" >/dev/null 2>&1; then
+APP="$TTO_WEB/frontend/src-tauri/target/release/bundle/macos/Task Orchestrator.app"
+if pgrep -f "Task Orchestrator.app/Contents/MacOS/tto" >/dev/null 2>&1; then
   log "desktop app already running"
 else
   log "launching desktop app (keeps agent sessions alive)"
