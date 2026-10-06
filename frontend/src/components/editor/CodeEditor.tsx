@@ -64,6 +64,7 @@ function getLanguageExtension(lang: string): Extension[] {
     case 'python':
       return [cmPython()];
     case 'html':
+    case 'php':
       return [cmHtml()];
     case 'css':
       return [cmCss()];

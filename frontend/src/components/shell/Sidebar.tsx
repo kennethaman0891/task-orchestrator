@@ -5,7 +5,7 @@ import { useTheme } from '@/contexts/ThemeContext';
 import { buttonBase, buttonSize, buttonVariant, inputBase, scrollbarStyle } from '@/lib/theme';
 import type { Workspace } from '@/lib/workspace';
 import { templateLabel, THEMES, type TemplateKey, type View } from '@/lib/workspace';
-import { baseName, formatUptime } from '@/lib/format';
+import { baseName } from '@/lib/format';
 import {
   FolderOpen,
   PanelLeftClose,
@@ -31,8 +31,11 @@ import { FolderIcon, FileIcon } from '@/lib/treeIcons';
 import { usePointerFileDrag } from '@/hooks/usePointerFileDrag';
 import { extractDropPaths } from '@/terminal/dropPaths';
 import type { UnifiedTerminal } from '@/types';
-import { termName } from '@/lib/format';
+import { isClosed } from '@/lib/format';
 import { CliLogo } from '@/lib/cliLogos';
+import { deriveTaskStatus, statusLabel, minTerminal, getTerminalWorkDuration, type TermStatus } from '@/lib/status';
+import { TerminalManager } from '@/terminal/TerminalManager';
+import { detectCLI } from '@/jarvis/adapters';
 
 interface Props {
   workspaces: Workspace[];
@@ -168,6 +171,11 @@ export function Sidebar({
   const [nameDraft, setNameDraft] = useState('');
   const [filesOpen, setFilesOpen] = useState(true);
   const [terminalsOpen, setTerminalsOpen] = useState(true);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((v) => v + 1), 1000);
+    return () => window.clearInterval(id);
+  }, []);
   const [hoveredTty, setHoveredTty] = useState<string | null>(null);
   const [fileTree, setFileTree] = useState<FileEntry[]>([]);
   const [fileTreePath, setFileTreePath] = useState('');
@@ -238,30 +246,61 @@ export function Sidebar({
       .catch(() => {});
   }, [activeWorkspace?.projectPath]);
 
-  // ── Terminal helpers ──
+  // ── Terminal helpers (scoped strictly to current active workspace) ──
   const terminalList = useMemo(() => {
     if (!terminals || Object.keys(terminals).length === 0) return [];
-    // Collect from all workspaces that have a tty
+    const currentWs = activeWorkspace || workspaces[0];
+    if (!currentWs || !currentWs.panes) return [];
+
     const seen = new Set<string>();
-    const result: Array<{ tty: string; label: string; cli?: string; paneLabel?: string; registeredAt?: number }> = [];
-    for (const ws of workspaces) {
-      for (const p of ws.panes) {
-        if (p.tty && !seen.has(p.tty)) {
-          seen.add(p.tty);
-          const entry = terminals[p.tty];
-          const cliVal = entry?.cli || '';
-          result.push({
-            tty: p.tty,
-            label: p.label || termName(entry || { tty: p.tty, agent: '', cli: '', session_name: p.tty } as any),
-            cli: cliVal,
-            paneLabel: p.label,
-            registeredAt: entry?.registered_at,
-          });
-        }
+    const result: Array<{
+      tty: string;
+      label: string;
+      cli: string;
+      status: TermStatus;
+      statusLabelInfo: { text: string; color: string };
+      duration: ReturnType<typeof getTerminalWorkDuration>;
+      paneLabel?: string;
+      registeredAt?: number;
+    }> = [];
+
+    let paneCounter = 1;
+    for (const p of currentWs.panes) {
+      if (p.tty && !seen.has(p.tty)) {
+        seen.add(p.tty);
+        const entry = terminals[p.tty];
+        const closed = isClosed(entry || minTerminal(p.tty));
+        const meta = TerminalManager.getTerminalMetadata(
+          p.tty,
+          entry,
+          closed,
+          detectCLI,
+          deriveTaskStatus,
+          getTerminalWorkDuration,
+          'shell'
+        );
+
+        const defaultName = meta.cliName && meta.cli !== 'shell'
+          ? `${meta.cliName} · ${paneCounter}`
+          : (entry?.session_name || entry?.pane_title || `Terminal ${paneCounter}`);
+
+        const label = p.label || defaultName;
+
+        result.push({
+          tty: p.tty,
+          label,
+          cli: meta.cli,
+          status: meta.status,
+          statusLabelInfo: statusLabel(meta.status),
+          duration: meta.duration,
+          paneLabel: p.label,
+          registeredAt: entry?.registered_at,
+        });
+        paneCounter++;
       }
     }
     return result;
-  }, [terminals, workspaces]);
+  }, [terminals, activeWorkspace, workspaces, tick]);
 
   const startRename = (ws: Workspace) => {
     setEditingId(ws.id);
@@ -761,12 +800,13 @@ export function Sidebar({
                             </div>
                             <div
                               style={{
-                                fontSize: '10px',
+                                fontSize: '10.5px',
                                 color: t.colors.text.muted,
                                 display: 'flex',
                                 alignItems: 'center',
                                 gap: '5px',
                                 marginTop: '2px',
+                                overflow: 'hidden',
                               }}
                             >
                               {/* Layout Template Badge */}
@@ -779,12 +819,13 @@ export function Sidebar({
                                   borderRadius: '4px',
                                   color: t.colors.text.muted,
                                   fontWeight: '500',
+                                  flexShrink: 0,
                                 }}
                               >
                                 {templateLabel(ws.template as TemplateKey)}
                               </span>
 
-                              {/* Terminal live status indicator */}
+                              {/* Terminal live count indicator */}
                               {liveCount > 0 ? (
                                 <span
                                   style={{
@@ -794,6 +835,7 @@ export function Sidebar({
                                     color: '#22c55e',
                                     fontSize: '9.5px',
                                     fontWeight: '500',
+                                    flexShrink: 0,
                                   }}
                                 >
                                   <span
@@ -802,14 +844,45 @@ export function Sidebar({
                                       height: '5px',
                                       borderRadius: '50%',
                                       background: '#22c55e',
-                                      boxShadow: '0 0 5px rgba(34, 197, 94, 0.6)',
+                                      boxShadow: '0 0 5px rgba(34, 197, 94, 0.5)',
                                     }}
                                   />
                                   <span>{liveCount}</span>
                                 </span>
                               ) : (
-                                <span style={{ fontSize: '9px', color: t.colors.text.muted, opacity: 0.7 }}>
+                                <span style={{ fontSize: '9px', color: t.colors.text.muted, opacity: 0.6, flexShrink: 0 }}>
                                   idle
+                                </span>
+                              )}
+
+                              {/* Project folder inline link */}
+                              {ws.projectPath && (
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '3px',
+                                    fontSize: '9.5px',
+                                    color: t.colors.text.muted,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                    opacity: 0.75,
+                                    cursor: 'pointer',
+                                  }}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handlePickFolder(ws.id);
+                                  }}
+                                  title={`${ws.projectPath} (Click to change folder)`}
+                                  onMouseEnter={(e) => { e.currentTarget.style.color = t.colors.accent.primary; e.currentTarget.style.opacity = '1'; }}
+                                  onMouseLeave={(e) => { e.currentTarget.style.color = t.colors.text.muted; e.currentTarget.style.opacity = '0.75'; }}
+                                >
+                                  <span>·</span>
+                                  <FolderOpen size={10} style={{ flexShrink: 0 }} />
+                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {baseName(ws.projectPath)}
+                                  </span>
                                 </span>
                               )}
                             </div>
@@ -890,224 +963,150 @@ export function Sidebar({
                           </button>
                         </div>
                       </div>
-
-                      {/* Project folder sub-row for active workspace */}
-                      {isActive && (
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            margin: '3px 4px 5px 12px',
-                            padding: '3px 8px',
-                            borderRadius: '5px',
-                            background: ws.projectPath ? t.colors.bg.elevated : 'transparent',
-                            border: `1px solid ${ws.projectPath ? t.colors.border.subtle : t.colors.border.secondary}`,
-                            fontSize: '10.5px',
-                            color: ws.projectPath ? t.colors.text.secondary : t.colors.text.muted,
-                            cursor: 'pointer',
-                            transition: 'all 0.12s ease',
-                          }}
-                          onClick={() => handlePickFolder(ws.id)}
-                          title={ws.projectPath ? `${ws.projectPath} (Click to change folder)` : 'Set project folder'}
-                          onMouseEnter={(e) => {
-                            e.currentTarget.style.borderColor = t.colors.accent.primary;
-                            e.currentTarget.style.color = t.colors.text.primary;
-                          }}
-                          onMouseLeave={(e) => {
-                            e.currentTarget.style.borderColor = ws.projectPath
-                              ? t.colors.border.subtle
-                              : t.colors.border.secondary;
-                            e.currentTarget.style.color = ws.projectPath
-                              ? t.colors.text.secondary
-                              : t.colors.text.muted;
-                          }}
-                        >
-                          <FolderOpen size={11} style={{ color: t.colors.accent.primary, flexShrink: 0 }} />
-                          <span
-                            style={{
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                              flex: 1,
-                              fontFamily: t.fontFamily.mono,
-                              fontSize: '10px',
-                            }}
-                          >
-                            {ws.projectPath ? baseName(ws.projectPath) : 'Set project folder...'}
-                          </span>
-                          <span
-                            style={{
-                              fontSize: '9px',
-                              opacity: 0.6,
-                              textTransform: 'uppercase',
-                              letterSpacing: '0.3px',
-                            }}
-                          >
-                            {ws.projectPath ? 'change' : 'browse'}
-                          </span>
-                        </div>
-                      )}
                     </div>
                   );
                 })}
               </div>
+            </div>
 
-              {/* Action buttons (Clean side-by-side buttons instead of clunky dashed wireframes) */}
+            {/* ── Terminals Section (Scoped to Current Active Workspace) ── */}
+            <div style={{ height: '1px', background: t.colors.border.subtle, margin: '8px 0' }} />
+            <div>
               <div
                 style={{
-                  display: 'grid',
-                  gridTemplateColumns: '1fr 1fr',
-                  gap: '6px',
-                  marginTop: '8px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '4px 6px',
+                  fontSize: '10.5px',
+                  fontWeight: '700',
+                  color: t.colors.text.muted,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.6px',
+                  borderRadius: '6px',
+                  userSelect: 'none',
                 }}
               >
-                <button
-                  onClick={onNewWorkspace}
-                  title="Create a new workspace"
+                <div
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '5px',
-                    padding: '6px 8px',
-                    borderRadius: '6px',
-                    background: t.colors.bg.elevated,
-                    border: `1px solid ${t.colors.border.primary}`,
-                    color: t.colors.text.secondary,
-                    fontSize: '11px',
-                    fontWeight: '500',
+                    gap: '6px',
                     cursor: 'pointer',
-                    transition: 'all 0.15s ease',
-                    boxShadow: '0 1px 2px rgba(0,0,0,0.1)',
+                    flex: 1,
                   }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.background = t.colors.accent.light;
-                    e.currentTarget.style.borderColor = t.colors.accent.primary;
-                    e.currentTarget.style.color = t.colors.accent.primary;
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.background = t.colors.bg.elevated;
-                    e.currentTarget.style.borderColor = t.colors.border.primary;
-                    e.currentTarget.style.color = t.colors.text.secondary;
-                  }}
+                  onClick={() => setTerminalsOpen((o) => !o)}
+                  onMouseEnter={(e) => { e.currentTarget.style.color = t.colors.text.primary; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.color = t.colors.text.muted; }}
                 >
-                  <Plus size={12} style={{ flexShrink: 0 }} />
-                  <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>Workspace</span>
-                </button>
+                  {terminalsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                  <Terminal size={12} style={{ color: t.colors.accent.primary }} />
+                  <span>Terminals</span>
+                  <span
+                    style={{
+                      fontSize: '9.5px',
+                      padding: '1px 5px',
+                      borderRadius: '8px',
+                      background: t.colors.bg.elevated,
+                      border: `1px solid ${t.colors.border.subtle}`,
+                      color: t.colors.text.muted,
+                      fontWeight: '600',
+                    }}
+                  >
+                    {terminalList.length}
+                  </span>
+                </div>
 
+                {/* Quick Add Terminal Button */}
                 <button
-                  onClick={onAddTerminal}
-                  title="Add a terminal pane to active workspace"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onAddTerminal();
+                  }}
+                  title="Add terminal pane to active workspace"
                   style={{
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    gap: '5px',
-                    padding: '6px 8px',
-                    borderRadius: '6px',
-                    background: t.colors.bg.elevated,
-                    border: `1px solid ${t.colors.border.primary}`,
-                    color: t.colors.text.secondary,
-                    fontSize: '11px',
-                    fontWeight: '500',
+                    width: '20px',
+                    height: '20px',
+                    borderRadius: '4px',
+                    background: 'transparent',
+                    border: 'none',
+                    color: t.colors.text.muted,
                     cursor: 'pointer',
                     transition: 'all 0.15s ease',
-                    boxShadow: '0 1px 2px rgba(0,0,0,0.1)',
                   }}
                   onMouseEnter={(e) => {
                     e.currentTarget.style.background = t.colors.bg.hover;
-                    e.currentTarget.style.borderColor = t.colors.border.focus || t.colors.accent.primary;
                     e.currentTarget.style.color = t.colors.text.primary;
                   }}
                   onMouseLeave={(e) => {
-                    e.currentTarget.style.background = t.colors.bg.elevated;
-                    e.currentTarget.style.borderColor = t.colors.border.primary;
-                    e.currentTarget.style.color = t.colors.text.secondary;
+                    e.currentTarget.style.background = 'transparent';
+                    e.currentTarget.style.color = t.colors.text.muted;
                   }}
                 >
-                  <Terminal size={11} style={{ flexShrink: 0 }} />
-                  <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>Terminal</span>
+                  <Plus size={13} />
                 </button>
               </div>
-            </div>
 
-            {/* ── Terminals Section ── */}
-            {terminalList.length > 0 && (
-              <>
-                <div style={{ height: '1px', background: t.colors.border.primary, margin: '10px 0' }} />
-                <div>
-                  <div
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: '6px',
-                      padding: '6px 8px', fontSize: '10.5px', fontWeight: '700',
-                      color: t.colors.text.muted, textTransform: 'uppercase',
-                      letterSpacing: '0.6px', cursor: 'pointer', borderRadius: '6px',
-                      transition: 'all 0.12s ease',
-                    }}
-                    onClick={() => setTerminalsOpen((o) => !o)}
-                    onMouseEnter={(e) => { e.currentTarget.style.background = t.colors.bg.hover; e.currentTarget.style.color = t.colors.text.primary; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = t.colors.text.muted; }}
-                  >
-                    {terminalsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                    <Terminal size={12} style={{ color: t.colors.accent.primary }} />
-                    <span>Terminals</span>
-                    <span style={{
-                      fontSize: '9.5px', padding: '1px 5px', borderRadius: '8px',
-                      background: t.colors.bg.elevated, border: `1px solid ${t.colors.border.subtle}`,
-                      color: t.colors.text.muted, fontWeight: '600',
-                    }}>{terminalList.length}</span>
-                  </div>
-                  {terminalsOpen && (
-                  <div style={{ maxHeight: '180px', overflowY: 'auto', padding: '2px 0', ...scrollbarStyle(t) }}>
-                    {terminalList.map(({ tty, label, cli, registeredAt }) => {
+              {terminalsOpen && (
+                <div style={{ maxHeight: '280px', overflowY: 'auto', padding: '2px 0', ...scrollbarStyle(t) }}>
+                  {terminalList.length === 0 ? (
+                    <div style={{ padding: '8px 12px', fontSize: '11px', color: t.colors.text.muted, fontStyle: 'italic' }}>
+                      No active terminals in workspace
+                    </div>
+                  ) : (
+                    terminalList.map(({ tty, label, cli, status, statusLabelInfo, duration }) => {
                       const isActive = tty === focusedTerminal;
                       const isEditing = editingTerminalId === tty;
                       const isHovered = hoveredTty === tty;
-                      const cliDisplay = (cli || '').toLowerCase().trim();
-                      const uptime = formatUptime(registeredAt ? Math.max(0, Date.now() / 1000 - registeredAt) : 0);
+
                       return (
                         <div
                           key={tty}
                           style={{
-                            display: 'flex', alignItems: 'center', gap: '6px',
-                            padding: '4px 8px 4px 16px',
-                            background: isActive ? t.colors.bg.active : 'transparent',
-                            borderLeft: isActive ? `2px solid ${t.colors.accent.primary}` : '2px solid transparent',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '7px',
+                            height: '30px',
+                            padding: '0 8px 0 10px',
+                            background: isActive
+                              ? t.colors.bg.active
+                              : isHovered
+                              ? t.colors.bg.hover
+                              : 'transparent',
+                            borderLeft: isActive
+                              ? `2.5px solid ${t.colors.accent.primary}`
+                              : '2.5px solid transparent',
                             cursor: 'pointer',
                             borderRadius: '4px',
                             transition: 'all 0.12s ease',
+                            position: 'relative',
                           }}
                           onMouseEnter={() => setHoveredTty(tty)}
                           onMouseLeave={() => setHoveredTty(null)}
                           onClick={() => onSelectTerminal?.(tty)}
-                          title={`${label} · ${cliDisplay || 'shell'} (${tty})`}
+                          title={`${label} · ${cli || 'shell'} (${tty})\nStatus: ${statusLabelInfo.text}\nStarted: ${duration.startTimeFormatted}${duration.endTimeFormatted ? `\nEnded: ${duration.endTimeFormatted}` : ''}${duration.durationStr ? `\nDuration: ${duration.durationStr}` : ''}`}
                         >
-                          <span style={{
-                            width: '6px', height: '6px', borderRadius: '50%',
-                            background: isActive ? '#22c55e' : t.colors.text.muted,
-                            flexShrink: 0,
-                          }} />
-                          {cliDisplay && (
-                            <CliLogo cli={cliDisplay} size={11} />
-                          )}
-                          {cliDisplay && (
-                            <span style={{
-                              fontSize: '9px', color: t.colors.text.muted,
-                              textTransform: 'uppercase', letterSpacing: '0.3px',
-                              flexShrink: 0, fontFamily: t.fontFamily.mono,
-                            }}>
-                              {cliDisplay}
-                            </span>
-                          )}
-                          {uptime && (
-                            <span style={{
-                              fontSize: '8.5px', color: t.colors.text.secondary,
-                              flexShrink: 0, fontFamily: t.fontFamily.mono, opacity: 0.7,
-                            }}>
-                              {uptime}
-                            </span>
-                          )}
+                          {/* Status dot */}
+                          <span
+                            style={{
+                              width: '6px',
+                              height: '6px',
+                              borderRadius: '50%',
+                              background: statusLabelInfo.color,
+                              boxShadow: status === 'running' || status === 'asking'
+                                ? `0 0 5px ${statusLabelInfo.color}80`
+                                : 'none',
+                              flexShrink: 0,
+                            }}
+                          />
+
+                          {/* CLI Logo */}
+                          <CliLogo cli={cli} size={13} />
+
+                          {/* Terminal name / editor input */}
                           {isEditing ? (
                             <input
                               autoFocus
@@ -1120,87 +1119,144 @@ export function Sidebar({
                               }}
                               onClick={(e) => e.stopPropagation()}
                               style={{
-                                ...inputBase(t), flex: 1, height: '22px',
-                                fontSize: t.fontSize.xs, padding: '2px 6px',
+                                ...inputBase(t),
+                                flex: 1,
+                                height: '22px',
+                                fontSize: '11px',
+                                padding: '2px 6px',
                               }}
                             />
                           ) : (
-                            <span style={{
-                              flex: 1, minWidth: 0,
-                              fontSize: '11px', color: isActive ? t.colors.text.primary : t.colors.text.secondary,
-                              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                            }}>
+                            <span
+                              style={{
+                                flex: 1,
+                                minWidth: 0,
+                                fontSize: '11.5px',
+                                fontWeight: isActive ? 600 : 500,
+                                color: isActive ? t.colors.text.primary : t.colors.text.secondary,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                letterSpacing: '-0.1px',
+                              }}
+                            >
                               {label}
                             </span>
                           )}
-                          {/* Action buttons (Rename & Close) — revealed on hover/active, mirrors workspace rows */}
-                          {!isEditing && (
-                          <div
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '2px',
-                              flexShrink: 0,
-                              opacity: isHovered || isActive ? 1 : 0,
-                              transition: 'opacity 0.15s ease',
-                            }}
-                          >
-                            <button
+
+                          {/* Status & Duration Tag (compact, professional, monospace) */}
+                          {!isEditing && (!isHovered || !onCloseTerminal) && duration && (
+                            <span
                               style={{
-                                width: '20px', height: '20px', borderRadius: '4px',
-                                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                background: 'transparent', border: 'none',
-                                color: t.colors.text.muted, cursor: 'pointer', padding: 0,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '3px',
+                                padding: '1.5px 5.5px',
+                                borderRadius: '4px',
+                                fontSize: '9px',
+                                fontWeight: 600,
+                                fontFamily: t.fontFamily.mono,
+                                background: status === 'running'
+                                  ? 'rgba(34, 197, 94, 0.12)'
+                                  : status === 'asking'
+                                  ? 'rgba(245, 158, 11, 0.12)'
+                                  : 'rgba(100, 116, 139, 0.12)',
+                                border: `1px solid ${
+                                  status === 'running'
+                                    ? 'rgba(34, 197, 94, 0.25)'
+                                    : status === 'asking'
+                                    ? 'rgba(245, 158, 11, 0.25)'
+                                    : 'rgba(100, 116, 139, 0.25)'
+                                }`,
+                                color: statusLabelInfo.color,
+                                flexShrink: 0,
+                                lineHeight: '13px',
                               }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onRenameTerminal?.(tty, label);
-                              }}
-                              onMouseEnter={(e) => {
-                                e.currentTarget.style.background = t.colors.bg.elevated;
-                                e.currentTarget.style.color = t.colors.text.primary;
-                              }}
-                              onMouseLeave={(e) => {
-                                e.currentTarget.style.background = 'transparent';
-                                e.currentTarget.style.color = t.colors.text.muted;
-                              }}
-                              title="Rename terminal"
                             >
-                              <Pencil size={11} />
-                            </button>
-                            <button
+                              {duration.durationStr || statusLabelInfo.text}
+                            </span>
+                          )}
+
+                          {/* Action buttons (Rename & Close) — revealed on hover */}
+                          {!isEditing && isHovered && (
+                            <div
                               style={{
-                                width: '20px', height: '20px', borderRadius: '4px',
-                                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                background: 'transparent', border: 'none',
-                                color: t.colors.text.muted, cursor: 'pointer', padding: 0,
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '2px',
+                                flexShrink: 0,
                               }}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onCloseTerminal?.(tty);
-                              }}
-                              onMouseEnter={(e) => {
-                                e.currentTarget.style.background = 'rgba(239, 68, 68, 0.15)';
-                                e.currentTarget.style.color = '#f87171';
-                              }}
-                              onMouseLeave={(e) => {
-                                e.currentTarget.style.background = 'transparent';
-                                e.currentTarget.style.color = t.colors.text.muted;
-                              }}
-                              title="Close terminal"
                             >
-                              <X size={12} />
-                            </button>
-                          </div>
+                              <button
+                                style={{
+                                  width: '20px',
+                                  height: '20px',
+                                  borderRadius: '4px',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  background: 'transparent',
+                                  border: 'none',
+                                  color: t.colors.text.muted,
+                                  cursor: 'pointer',
+                                  padding: 0,
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onRenameTerminal?.(tty, label);
+                                }}
+                                onMouseEnter={(e) => {
+                                  e.currentTarget.style.background = t.colors.bg.elevated;
+                                  e.currentTarget.style.color = t.colors.text.primary;
+                                }}
+                                onMouseLeave={(e) => {
+                                  e.currentTarget.style.background = 'transparent';
+                                  e.currentTarget.style.color = t.colors.text.muted;
+                                }}
+                                title="Rename terminal"
+                              >
+                                <Pencil size={11} />
+                              </button>
+                              <button
+                                style={{
+                                  width: '20px',
+                                  height: '20px',
+                                  borderRadius: '4px',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  background: 'transparent',
+                                  border: 'none',
+                                  color: t.colors.text.muted,
+                                  cursor: 'pointer',
+                                  padding: 0,
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onCloseTerminal?.(tty);
+                                }}
+                                onMouseEnter={(e) => {
+                                  e.currentTarget.style.background = 'rgba(239, 68, 68, 0.15)';
+                                  e.currentTarget.style.color = '#f87171';
+                                }}
+                                onMouseLeave={(e) => {
+                                  e.currentTarget.style.background = 'transparent';
+                                  e.currentTarget.style.color = t.colors.text.muted;
+                                }}
+                                title="Close terminal"
+                              >
+                                <X size={12} />
+                              </button>
+                            </div>
                           )}
                         </div>
                       );
-                    })}
-                  </div>
+                    })
                   )}
                 </div>
-              </>
-            )}
+              )}
+            </div>
+
 
             {/* Subtle Divider */}
             <div style={{ height: '1px', background: t.colors.border.primary, margin: '10px 0' }} />

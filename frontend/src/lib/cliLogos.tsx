@@ -6,6 +6,8 @@ import codexRaw from '../assets/cli-logos/codex.svg?raw';
 import opencodeRaw from '../assets/cli-logos/opencode.svg?raw';
 import anthropicRaw from '../assets/cli-logos/anthropic.svg?raw';
 import geminiRaw from '../assets/cli-logos/googlegemini.svg?raw';
+import antigravityRaw from '../assets/cli-logos/antigravity.svg?raw';
+import cursorRaw from '../assets/cli-logos/cursor.svg?raw';
 import vimRaw from '../assets/cli-logos/vim.svg?raw';
 import nvimRaw from '../assets/cli-logos/neovim.svg?raw';
 import htopRaw from '../assets/cli-logos/htop.svg?raw';
@@ -17,6 +19,8 @@ import gitRaw from '../assets/cli-logos/git.svg?raw';
 import dockerRaw from '../assets/cli-logos/docker.svg?raw';
 import zshRaw from '../assets/cli-logos/zsh.svg?raw';
 import bashRaw from '../assets/cli-logos/gnubash.svg?raw';
+import phpRaw from '../assets/cli-logos/php.svg?raw';
+import primeRaw from '../assets/cli-logos/prime.svg?raw';
 // Claude's official brand mark is a raster logo (user's ./claude.png) — used
 // in the pane header instead of the Anthropic Simple Icons mark.
 import claudePng from '../assets/cli-logos/claude.png';
@@ -43,11 +47,24 @@ function parseSvg(raw: string): { viewBox: string; inner: string } {
 }
 
 const LOGOS: Record<string, LogoDef> = {
+  prime: { color: '#ffffff', raw: primeRaw },
+  'prime-agent': { color: '#ffffff', raw: primeRaw },
+  primeagent: { color: '#ffffff', raw: primeRaw },
+  'prime-intellect': { color: '#ffffff', raw: primeRaw },
+  antigravity: { color: '#ffffff', raw: antigravityRaw },
+  agy: { color: '#ffffff', raw: antigravityRaw },
+  jetski: { color: '#ffffff', raw: antigravityRaw },
+  cursor: { color: '#ffffff', raw: cursorRaw },
+  'cursor-agent': { color: '#ffffff', raw: cursorRaw },
   opencode: { color: '#ffffff', raw: opencodeRaw },
   codex: { color: '#ffffff', raw: codexRaw },
+  'codex-cli': { color: '#ffffff', raw: codexRaw },
+  'openai-codex': { color: '#ffffff', raw: codexRaw },
   claude: { color: '#D97757', raw: anthropicRaw, raster: claudePng },
+  'claude-code': { color: '#D97757', raw: anthropicRaw, raster: claudePng },
   anthropic: { color: '#D97757', raw: anthropicRaw, raster: claudePng },
   gemini: { color: '#1C69D4', raw: geminiRaw },
+  'gemini-cli': { color: '#1C69D4', raw: geminiRaw },
   googlegemini: { color: '#1C69D4', raw: geminiRaw },
   vim: { color: '#019733', raw: vimRaw },
   nvim: { color: '#57A143', raw: nvimRaw },
@@ -55,14 +72,20 @@ const LOGOS: Record<string, LogoDef> = {
   htop: { color: '#E95420', raw: htopRaw },
   tmux: { color: '#1BB91F', raw: tmuxRaw },
   python: { color: '#3776AB', raw: pythonRaw },
+  python3: { color: '#3776AB', raw: pythonRaw },
   node: { color: '#339933', raw: nodeRaw },
   nodedotjs: { color: '#339933', raw: nodeRaw },
   npm: { color: '#CB3837', raw: npmRaw },
+  npx: { color: '#CB3837', raw: npmRaw },
   git: { color: '#F05032', raw: gitRaw },
   docker: { color: '#2496ED', raw: dockerRaw },
   zsh: { color: '#F15A24', raw: zshRaw },
   bash: { color: '#4EAA25', raw: bashRaw },
   sh: { color: '#4EAA25', raw: bashRaw },
+  shell: { color: '#4EAA25', raw: zshRaw },
+  terminal: { color: '#8b98a5', raw: zshRaw },
+  php: { color: '#777BB4', raw: phpRaw },
+  artisan: { color: '#777BB4', raw: phpRaw },
 };
 
 /** Badge colors for recognizable-but-logo-less CLIs (letter fallback). */

@@ -21,8 +21,6 @@ use super::manager::TerminalManager;
 
 /// ms between scheduler ticks.
 const TICK_MS: u64 = 16;
-/// Background flush cadence: every 16th tick (≈ 250 ms).
-const BACKGROUND_EVERY: u64 = 16;
 
 pub fn spawn_scheduler(manager: Arc<TerminalManager>) {
     std::thread::spawn(move || {
@@ -31,39 +29,40 @@ pub fn spawn_scheduler(manager: Arc<TerminalManager>) {
             std::thread::sleep(Duration::from_millis(TICK_MS));
             tick += 1;
 
-            let ids: Vec<String> = manager
-                .sessions
-                .lock()
-                .keys()
-                .cloned()
-                .collect();
-
-            for id in &ids {
-                let budget = {
-                    let sessions = manager.sessions.lock();
-                    match sessions.get(id) {
-                        Some(s) => match s.mode() {
+            // Snapshot active sessions and their budgets in a single lock acquisition per tick
+            let tasks: Vec<(Arc<super::session::TerminalSession>, usize)> = {
+                let sessions = manager.sessions.lock();
+                sessions
+                    .values()
+                    .filter_map(|s| {
+                        let mode = s.mode();
+                        let budget = match mode {
                             "focused" => 64,
                             "visible" => {
-                                // In compact mode visible terminals are smaller
-                                // and need more frequent flushes to stay readable.
                                 let m = s.meta.lock();
                                 if m.grid_mode == "compact" { 24 } else { 16 }
                             }
                             _ => {
-                                if tick % BACKGROUND_EVERY == 0 {
-                                    8
+                                // Background & detached sessions: drain smoothly every 4th tick (≈64ms)
+                                // with 32-chunk budget so long-running tasks never accumulate backpressure.
+                                if tick % 4 == 0 {
+                                    32
                                 } else {
                                     0
                                 }
                             }
-                        },
-                        None => 0,
-                    }
-                };
-                if budget > 0 {
-                    manager.drain(id, budget);
-                }
+                        };
+                        if budget > 0 {
+                            Some((Arc::clone(s), budget))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            };
+
+            for (session, budget) in tasks {
+                manager.drain_session(&session, budget);
             }
         }
     });

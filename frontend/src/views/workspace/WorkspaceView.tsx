@@ -248,7 +248,7 @@ export function WorkspaceView({
                   height: '100%', cursor: 'pointer', flexShrink: 1,
                 }}
                 onClick={() => onSelectTerminal(tty)}
-                onDoubleClick={() => startRename(tty, label)}
+                onDoubleClick={() => startRename(tty || paneId, label)}
                 title={`${label} — ${statusLabel(status).text} (double-click to rename)`}
               >
                 <span style={{ width: 6, height: 6, borderRadius: '50%', background: color, flexShrink: 0 }} />
@@ -275,9 +275,9 @@ export function WorkspaceView({
                     autoFocus
                     value={renameDraft}
                     onChange={(e) => setRenameDraft(e.target.value)}
-                    onBlur={() => commitRename(tty)}
+                    onBlur={() => commitRename(tty || paneId)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') commitRename(tty);
+                      if (e.key === 'Enter') commitRename(tty || paneId);
                       if (e.key === 'Escape') { setEditingTty(null); setRenameDraft(''); }
                     }}
                     onClick={(e) => e.stopPropagation()}

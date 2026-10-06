@@ -31,8 +31,8 @@ export const tauri = {
       // Tauri v2 expects camelCase JS keys for snake_case Rust params.
       // `workspace_id` is silently dropped, so the PTY loses its workspace.
       workspaceId: workspaceId || null,
-      cols: cols || 120,
-      rows: rows || 40,
+      cols: cols || 80,
+      rows: rows || 25,
       command: command || null,
     }),
 
@@ -133,6 +133,17 @@ export const tauri = {
     if (isTauri()) {
       return invoke('reveal_in_finder', { path });
     }
+  },
+  openApp: async (name: string): Promise<void> => {
+    if (isTauri()) {
+      return invoke('open_app', { name });
+    }
+  },
+  isAppRunning: async (name: string): Promise<boolean> => {
+    if (isTauri()) {
+      return invoke<boolean>('is_app_running', { name });
+    }
+    return false;
   },
 };
 

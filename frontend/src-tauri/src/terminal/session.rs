@@ -5,6 +5,7 @@
 //! Interior mutability (parking_lot) lets the scheduler/manager mutate metadata
 //! and even swap the PTY on restart while sessions are shared across threads.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
 use parking_lot::Mutex;
@@ -78,16 +79,18 @@ pub struct TerminalSession {
     ///
     /// Bounded only by `SCROLLBACK_CAP` (a large ceiling far beyond any single
     /// task's output), so the beginning of a long run is never silently lost.
-    pub scrollback: Mutex<Vec<u8>>,
+    pub scrollback: Mutex<VecDeque<u8>>,
+    /// Initial command waiting to be injected once the frontend attaches and stabilizes geometry.
+    pub pending_command: Mutex<Option<String>>,
     pub focused: AtomicBool,
     pub visible: AtomicBool,
     pub chunks_sent: AtomicU64,
     pub dropped: AtomicU64,
 }
 
-/// Maximum retained scrollback bytes per session (~64 MB). Far larger than a
-/// single task's output but still bounded so memory cannot grow without limit.
-pub const SCROLLBACK_CAP: usize = 64 * 1024 * 1024;
+/// Maximum retained scrollback bytes per session (~16 MB). Generous ceiling for
+/// tens of thousands of lines of history while keeping RAM bounded.
+pub const SCROLLBACK_CAP: usize = 16 * 1024 * 1024;
 
 impl TerminalSession {
     pub fn new(meta: SessionMeta, pty: PtyHandle, rx: tokio::sync::mpsc::Receiver<OutputChunk>) -> Self {
@@ -99,7 +102,8 @@ impl TerminalSession {
             exit_channel: Mutex::new(None),
             subscribers: Mutex::new(Vec::new()),
             rust_taps: Mutex::new(Vec::new()),
-            scrollback: Mutex::new(Vec::new()),
+            scrollback: Mutex::new(VecDeque::new()),
+            pending_command: Mutex::new(None),
             focused: AtomicBool::new(false),
             visible: AtomicBool::new(true),
             chunks_sent: AtomicU64::new(0),
@@ -121,21 +125,19 @@ impl TerminalSession {
     }
 
     /// Append a chunk of PTY output to the persistent scrollback (bounded by
-    /// `SCROLLBACK_CAP`). Called for EVERY chunk, renderer-attached or not, so
-    /// the full history is always retained for replay.
+    /// `SCROLLBACK_CAP`). VecDeque ring buffer allows O(1) front eviction so
+    /// long-running multi-hour sessions never stall the scheduler with 64MB memmoves.
     pub fn append_scrollback(&self, data: &[u8]) {
         if data.is_empty() {
             return;
         }
         let mut sb = self.scrollback.lock();
         let room = SCROLLBACK_CAP.saturating_sub(sb.len());
-        if room == 0 {
-            // Scrollback is at its ceiling — drop the oldest bytes to make room.
-            let drop = data.len().min(sb.len());
-            sb.drain(..drop);
+        if room < data.len() {
+            let drop_len = data.len().saturating_sub(room).min(sb.len());
+            sb.drain(..drop_len);
         }
-        sb.extend_from_slice(data);
-        // Keep the buffer within the cap even if a single chunk is huge.
+        sb.extend(data.iter().copied());
         if sb.len() > SCROLLBACK_CAP {
             let excess = sb.len() - SCROLLBACK_CAP;
             sb.drain(..excess);
@@ -145,7 +147,12 @@ impl TerminalSession {
     /// Return a copy of the full retained scrollback for replay on a fresh
     /// renderer attachment (frontend recreation / view switch / recovery).
     pub fn scrollback_copy(&self) -> Vec<u8> {
-        self.scrollback.lock().clone()
+        let sb = self.scrollback.lock();
+        let (s1, s2) = sb.as_slices();
+        let mut v = Vec::with_capacity(s1.len() + s2.len());
+        v.extend_from_slice(s1);
+        v.extend_from_slice(s2);
+        v
     }
 
     /// Clear the persistent scrollback (e.g. the user restarts the session).

@@ -38,12 +38,14 @@ pub struct TerminalManager {
 fn detect_agent(command: &str) -> String {
     let lower = command.to_lowercase();
     let candidates: &[(&str, &[&str])] = &[
-        ("claude", &["claude"][..]),
+        ("antigravity", &["antigravity", "agy", "jetski"][..]),
         ("codex", &["codex"][..]),
+        ("prime", &["prime-agent", "primeagent", "prime"][..]),
         ("opencode", &["opencode"][..]),
+        ("claude", &["claude"][..]),
         ("gemini", &["gemini", "gemini-cli"][..]),
+        ("cursor", &["cursor", "cursor-agent"][..]),
         ("aider", &["aider"][..]),
-        ("cursor-agent", &["cursor-agent"][..]),
     ];
     for (name, keys) in candidates {
         if keys.iter().any(|k| lower.contains(k)) {
@@ -133,6 +135,8 @@ fn detect_cli(command: &str) -> String {
         ("zsh", "zsh"), ("bash", "bash"), ("sh", "bash"), ("fish", "bash"),
         ("cargo", "cargo"),
         ("ssh", "ssh"), ("curl", "curl"), ("wget", "curl"),
+        ("php", "php"), ("artisan", "php"),
+        ("prime-agent", "prime"), ("primeagent", "prime"), ("prime", "prime"),
     ];
     for (key, id) in table {
         if *key == base {
@@ -217,7 +221,7 @@ impl TerminalManager {
         let (tx, rx) = tokio::sync::mpsc::channel(QUEUE_CAP);
         let _reader = spawn_reader(reader, tx);
 
-        let meta = SessionMeta {
+        let mut meta = SessionMeta {
             id: id.clone(),
             workspace_id,
             shell,
@@ -236,32 +240,33 @@ impl TerminalManager {
             grid_mode: "auto".to_string(),
         };
 
-        let session = Arc::new(TerminalSession::new(meta.clone(), handle, rx));
-        eprintln!("[MANAGER] insert session={} tty={}", id, meta.tty);
-        self.sessions.lock().insert(id.clone(), session);
-        let _ = self.app.emit("terminal-updated", ());
-
-        // Inject the initial command (e.g. "claude", "opencode") into the fresh
-        // shell so the user lands directly in their chosen tool instead of a
-        // bare prompt. Only sends when non-empty to preserve the default
-        // behaviour of a plain login shell.
+        // If an initial command is specified, pre-populate CLI, agent, and title
+        let mut cmd_to_inject: Option<String> = None;
         if let Some(ref cmd) = initial_command {
             let trimmed = cmd.trim();
-            // Don't inject shell commands or typos into an already-spawned login shell
             let is_bare_shell = matches!(
                 trimmed,
                 "zsh" | "zshl" | "/bin/zsh" | "bash" | "/bin/bash" | "sh" | "/bin/sh" | "exec zsh"
             );
             if !trimmed.is_empty() && !is_bare_shell {
-                if let Some(session) = self.sessions.lock().get(&id) {
-                    if let Err(e) = session.send_command(trimmed) {
-                        eprintln!("[MANAGER] create() failed to inject initial command for {}: {}", id, e);
-                    } else {
-                        eprintln!("[MANAGER] create() injected initial command '{}' into {}", trimmed, id);
-                    }
+                let cli = detect_cli(trimmed);
+                let cmd_to_send = trimmed.to_string();
+                if !cli.is_empty() {
+                    meta.cli = cli.clone();
+                    meta.agent = cli.clone();
+                    meta.title = format!("tto · {cli}");
                 }
+                cmd_to_inject = Some(cmd_to_send);
             }
         }
+
+        let session = Arc::new(TerminalSession::new(meta.clone(), handle, rx));
+        if let Some(cmd) = cmd_to_inject {
+            *session.pending_command.lock() = Some(cmd);
+        }
+        eprintln!("[MANAGER] insert session={} tty={}", id, meta.tty);
+        self.sessions.lock().insert(id.clone(), session.clone());
+        let _ = self.app.emit("terminal-updated", ());
 
         Ok(meta)
     }
@@ -279,6 +284,24 @@ impl TerminalManager {
         let session = sessions.get(id).ok_or_else(|| format!("no session {id}"))?;
         recovery::attach(session, on_output, on_exit);
         eprintln!("[MANAGER] attach() id={} -> OK", id);
+
+        // If this session has a pending initial command, execute it now that the
+        // frontend has attached and established the real terminal geometry!
+        let pending = session.pending_command.lock().take();
+        if let Some(cmd) = pending {
+            let session_clone = session.clone();
+            let id_clone = id.to_string();
+            tokio::spawn(async move {
+                // Allow a safe 300ms for zsh login profile (.zshrc) and initial fit to settle
+                tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
+                if let Err(e) = session_clone.send_command(&cmd) {
+                    eprintln!("[MANAGER] attach() failed to inject pending command for {}: {}", id_clone, e);
+                } else {
+                    eprintln!("[MANAGER] attach() injected pending command '{}' into {}", cmd, id_clone);
+                }
+            });
+        }
+
         Ok(())
     }
 
@@ -526,11 +549,39 @@ impl TerminalManager {
     }
 
     pub fn list(&self) -> Vec<SessionMeta> {
-        self.sessions.lock().values().map(|s| s.meta()).collect()
+        let sessions = self.sessions.lock();
+        sessions.values().map(|s| {
+            let pid = s.meta.lock().pid;
+            let current_cli = s.meta.lock().cli.clone();
+            if let Some(active) = pty::active_child_process(pid) {
+                let detected = detect_cli(&active);
+                let cli_to_set = if !detected.is_empty() { detected } else { active };
+                s.meta.lock().cli = cli_to_set.clone();
+                s.meta.lock().agent = cli_to_set;
+            } else if !current_cli.is_empty() && current_cli != "zsh" && current_cli != "bash" && current_cli != "sh" {
+                s.meta.lock().cli = "zsh".to_string();
+                s.meta.lock().agent = "shell".to_string();
+            }
+            s.meta()
+        }).collect()
     }
 
     pub fn get_meta(&self, id: &str) -> Option<SessionMeta> {
-        self.sessions.lock().get(id).map(|s| s.meta())
+        let sessions = self.sessions.lock();
+        sessions.get(id).map(|s| {
+            let pid = s.meta.lock().pid;
+            let current_cli = s.meta.lock().cli.clone();
+            if let Some(active) = pty::active_child_process(pid) {
+                let detected = detect_cli(&active);
+                let cli_to_set = if !detected.is_empty() { detected } else { active };
+                s.meta.lock().cli = cli_to_set.clone();
+                s.meta.lock().agent = cli_to_set;
+            } else if !current_cli.is_empty() && current_cli != "zsh" && current_cli != "bash" && current_cli != "sh" {
+                s.meta.lock().cli = "zsh".to_string();
+                s.meta.lock().agent = "shell".to_string();
+            }
+            s.meta()
+        })
     }
 
     /// Return the full persistent scrollback for a session (FIX: full-history
@@ -546,7 +597,13 @@ impl TerminalManager {
         let sessions = self.sessions.lock();
         if let Some(session) = sessions.get(id) {
             session.meta.lock().title = title.to_string();
+        } else if let Some(session) = sessions.values().find(|s| {
+            let meta = s.meta.lock();
+            meta.id == id || meta.tty == id || (!id.is_empty() && meta.tty.contains(id))
+        }) {
+            session.meta.lock().title = title.to_string();
         }
+        let _ = self.app.emit("terminal-updated", ());
     }
 
     pub fn set_tui(&self, id: &str, active: bool) {
@@ -656,20 +713,11 @@ impl TerminalManager {
     /// filled to QUEUE_CAP (~2 MB), the PTY reader blocked on backpressure,
     /// and terminals froze with truncated/missing content. Now mirrors count
     /// as listeners too.
-    pub fn drain(&self, id: &str, budget: usize) -> (usize, bool) {
-        let sessions = self.sessions.lock();
-        let Some(session) = sessions.get(id) else {
-            return (0, false);
-        };
-        // Original reattach semantics (spec §28): do NOT consume the queue unless
-        // a renderer (primary channel or mirror subscriber) is listening. Output
-        // accumulates in the bounded queue and is transparently replayed to a
-        // renderer when it attaches — no destructive watchdog remount loop.
+    /// Drain up to `budget` chunks from a specific session directly without holding the sessions map lock.
+    pub fn drain_session(&self, session: &Arc<TerminalSession>, budget: usize) -> (usize, bool) {
         let has_primary = session.channel.lock().is_some();
         let has_subscribers = !session.subscribers.lock().is_empty();
-        if !has_primary && !has_subscribers {
-            return (0, false);
-        }
+        let has_listeners = has_primary || has_subscribers;
         let mut forwarded = 0usize;
         let mut exited = false;
         for _ in 0..budget {
@@ -683,9 +731,6 @@ impl TerminalManager {
             session
                 .dropped
                 .fetch_add(chunk.dropped, std::sync::atomic::Ordering::Relaxed);
-            // Keep the persistent scrollback updated for the read-only
-            // get_scrollback diagnostic; it does NOT change when the queue is
-            // consumed (reattach replay still works as before).
             session.append_scrollback(&chunk.data);
             if chunk.eof {
                 exited = true;
@@ -693,10 +738,8 @@ impl TerminalManager {
                 session.meta.lock().status = "exited".to_string();
             }
             if !chunk.data.is_empty() {
-                // Rust-side taps (gateway bridge) get a copy BEFORE the JS
-                // fan-out so remote streaming never competes with renderers.
                 session.publish_rust_taps(&chunk.data);
-                if recovery::send_chunk(session, chunk.data) {
+                if has_listeners && recovery::send_chunk(session, chunk.data) {
                     session
                         .chunks_sent
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -708,10 +751,21 @@ impl TerminalManager {
             }
         }
         if exited {
-            drop(sessions);
             let _ = self.app.emit("terminal-updated", ());
         }
         (forwarded, exited)
+    }
+
+    pub fn drain(&self, id: &str, budget: usize) -> (usize, bool) {
+        let session = {
+            let sessions = self.sessions.lock();
+            sessions.get(id).cloned()
+        };
+        if let Some(session) = session {
+            self.drain_session(&session, budget)
+        } else {
+            (0, false)
+        }
     }
 }
 

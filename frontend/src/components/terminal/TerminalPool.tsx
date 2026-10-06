@@ -104,13 +104,12 @@ export function TerminalPool({ sessionIds }: PoolProps) {
         const { CanvasAddon } = await import('@xterm/addon-canvas');
         const { Unicode11Addon } = await import('@xterm/addon-unicode11');
 
+        let createdCount = 0;
         for (const sessionId of currentIds) {
           if (TerminalManager.has(sessionId)) {
-            console.log(`[TerminalPool] Session ${sessionId} already registered, skipping`);
             continue;
           }
           if (creatingRef.current.has(sessionId)) {
-            console.log(`[TerminalPool] Session ${sessionId} already being created, skipping`);
             continue;
           }
           if (!containerRef.current || !mountedRef.current) {
@@ -119,6 +118,12 @@ export function TerminalPool({ sessionIds }: PoolProps) {
           }
 
           creatingRef.current.add(sessionId);
+          createdCount++;
+          // Yield to browser event loop every 4 terminals so UI remains 100% responsive during bulk creation
+          if (createdCount % 4 === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            if (!containerRef.current || !mountedRef.current) break;
+          }
 
           // Use latest theme from ref
           const t = themeRef.current;
@@ -128,10 +133,11 @@ export function TerminalPool({ sessionIds }: PoolProps) {
             lineHeight: 1.0,
             cursorBlink: true,
             cursorStyle: 'bar',
-            scrollback: 50000,
+            // Moderate scrollback (5,000 lines = ~150 screens) keeps RAM light with 100-200 terminals
+            scrollback: 5000,
             allowProposedApi: true,
-            cols: 120,
-            rows: 30,
+            cols: 80,
+            rows: 25,
             theme: buildXtermTheme(t),
           });
 
@@ -154,12 +160,28 @@ export function TerminalPool({ sessionIds }: PoolProps) {
 
           term.open(host);
 
-          // Canvas renderer for pixel-perfect box-drawing & block characters (Claude logo, OpenCode, TUIs)
-          try {
-            const canvasAddon = new CanvasAddon();
-            term.loadAddon(canvasAddon);
-          } catch (e) {
-            console.warn(`[TerminalPool] CanvasAddon failed for ${sessionId}, using DOM renderer:`, e);
+          // WebKit allows only 16-32 hardware canvas contexts per webview.
+          // Using CanvasAddon for the first 16 terminals, and xterm's lightweight
+          // native DOM renderer for the rest prevents GPU context crashes and memory exhaustion.
+          if (TerminalManager.handles.size < 16) {
+            try {
+              const canvasAddon = new CanvasAddon();
+              if (typeof (canvasAddon as any).onContextLoss === 'function') {
+                (canvasAddon as any).onContextLoss((e: any) => {
+                  console.warn(`[TerminalPool] Canvas context lost for ${sessionId}, disposing canvas addon`);
+                  e?.preventDefault?.();
+                  try { canvasAddon.dispose(); } catch {}
+                });
+              }
+              host.addEventListener('contextlost', (e: Event) => {
+                console.warn(`[TerminalPool] DOM canvas context lost for ${sessionId}, falling back`);
+                e.preventDefault();
+                try { canvasAddon.dispose(); } catch {}
+              }, { capture: true });
+              term.loadAddon(canvasAddon);
+            } catch (e) {
+              console.warn(`[TerminalPool] CanvasAddon failed for ${sessionId}, using DOM renderer:`, e);
+            }
           }
 
           // Unicode 11 addon for accurate glyph widths
@@ -233,7 +255,6 @@ export function TerminalPool({ sessionIds }: PoolProps) {
         if (tuiActive !== handle.tuiActive) {
           TerminalManager.setTui(handle.sessionId, tuiActive);
         }
-        TerminalManager.fitNow(handle.sessionId);
       }
     }, 1000);
 
@@ -303,6 +324,10 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
         rafRef.current = 0;
         if (!disposed && attachedRef.current) {
           TerminalManager.fitNow(sessionId);
+          const handle = TerminalManager.get(sessionId);
+          try {
+            handle?.term.refresh(0, Math.max(0, (handle.term.rows || 1) - 1));
+          } catch {}
         }
       });
     };
@@ -326,22 +351,26 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
         handle.term.focus();
       } catch {}
 
+      // Immediately repaint buffer onto canvas after DOM reparenting (WebKit canvas context restore)
+      try {
+        handle.term.refresh(0, Math.max(0, handle.term.rows - 1));
+        handle.term.scrollToBottom();
+      } catch {}
+
       // First fit on the next frame (container has layout by then); the
       // ResizeObserver keeps it correct afterwards.
       requestFit();
 
-      // Delayed fit guarantees geometry stabilizes even if dock animated or mounted in background
-      setTimeout(() => {
+      // Delayed fit guarantees geometry stabilizes if dock animated or mounted in background
+      const stabilizeTimer = setTimeout(() => {
         if (!disposed && attachedRef.current) {
           TerminalManager.fitNow(sessionId);
-          try { handle.term.focus(); } catch {}
+          try {
+            handle.term.refresh(0, Math.max(0, handle.term.rows - 1));
+            handle.term.scrollToBottom();
+          } catch {}
         }
-      }, 50);
-      setTimeout(() => {
-        if (!disposed && attachedRef.current) {
-          TerminalManager.fitNow(sessionId);
-        }
-      }, 200);
+      }, 80);
 
       let ro: ResizeObserver | null = null;
       try {
@@ -354,6 +383,7 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
       window.addEventListener('resize', requestFit);
 
       teardownEvents = () => {
+        clearTimeout(stabilizeTimer);
         ro?.disconnect();
         window.removeEventListener('resize', requestFit);
         ro = null;

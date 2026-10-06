@@ -8,7 +8,6 @@ import { tauri, isTauri } from '@/lib/tauri';
 import {
   FolderOpen,
   Folder,
-  Rocket,
   X,
   Check,
   Code2,
@@ -16,6 +15,7 @@ import {
   Cpu,
   Terminal,
   Layers,
+  FolderPlus,
 } from 'lucide-react';
 
 interface Props {
@@ -39,81 +39,56 @@ const PALETTE = [
 ];
 
 const CLI_PRESETS = [
-  { id: 'opencode', label: 'OpenCode', cmd: 'opencode', icon: Code2, desc: 'AI Coding Agent' },
-  { id: 'claude', label: 'Claude', cmd: 'claude', icon: Sparkles, desc: 'Claude Code CLI' },
+  { id: 'antigravity', label: 'Antigravity', cmd: 'agy', icon: Cpu, desc: 'Google Antigravity CLI' },
+  { id: 'codex', label: 'Codex', cmd: 'codex', icon: Code2, desc: 'OpenAI Codex CLI' },
+  { id: 'claude', label: 'Claude Code', cmd: 'claude', icon: Sparkles, desc: 'Claude Code CLI' },
+  { id: 'prime-agent', label: 'Prime Agent', cmd: 'prime-agent', icon: Sparkles, desc: 'Prime Intellect Agent CLI' },
+  { id: 'opencode', label: 'OpenCode', cmd: 'opencode', icon: Code2, desc: 'OpenCode Coding Agent' },
   { id: 'gemini', label: 'Gemini', cmd: 'gemini', icon: Cpu, desc: 'Gemini CLI' },
+  { id: 'cursor', label: 'Cursor', cmd: 'cursor', icon: Code2, desc: 'Cursor Agent' },
   { id: 'shell', label: 'Shell', cmd: '', icon: Terminal, desc: 'Plain login shell' },
 ];
 
-/* Miniature split-screen terminal window preview */
-function MiniWindow({
+/* Minimalist split-screen schematic preview */
+function LayoutTilePreview({
   cols,
   rows,
   active,
-  accent,
+  color,
 }: {
   cols: number;
   rows: number;
   active: boolean;
-  accent: string;
+  color: string;
 }) {
   return (
     <div
       style={{
-        width: '48px',
-        height: '34px',
-        borderRadius: '5px',
-        background: active ? 'rgba(15, 23, 42, 0.95)' : 'rgba(0, 0, 0, 0.5)',
-        border: `1px solid ${active ? accent : 'rgba(255, 255, 255, 0.12)'}`,
-        boxShadow: active ? `0 0 14px ${accent}45` : '0 2px 4px rgba(0, 0, 0, 0.3)',
-        display: 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden',
-        transition: 'all 0.18s cubic-bezier(0.16, 1, 0.3, 1)',
+        width: '28px',
+        height: '22px',
+        borderRadius: '3px',
+        background: active ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.03)',
+        border: `1px solid ${active ? color : 'rgba(255, 255, 255, 0.15)'}`,
+        padding: '2px',
+        display: 'grid',
+        gridTemplateColumns: `repeat(${cols}, 1fr)`,
+        gridTemplateRows: `repeat(${rows}, 1fr)`,
+        gap: '1.5px',
+        flexShrink: 0,
+        boxSizing: 'border-box',
       }}
       aria-hidden
     >
-      {/* Titlebar with traffic lights */}
-      <div
-        style={{
-          height: '7px',
-          background: active ? `${accent}25` : 'rgba(255, 255, 255, 0.05)',
-          borderBottom: `1px solid ${active ? `${accent}40` : 'rgba(255, 255, 255, 0.06)'}`,
-          display: 'flex',
-          alignItems: 'center',
-          gap: '2.5px',
-          padding: '0 4px',
-          flexShrink: 0,
-        }}
-      >
-        <div style={{ width: 2.5, height: 2.5, borderRadius: '50%', background: active ? '#f87171' : 'rgba(255, 255, 255, 0.3)' }} />
-        <div style={{ width: 2.5, height: 2.5, borderRadius: '50%', background: active ? '#fbbf24' : 'rgba(255, 255, 255, 0.3)' }} />
-        <div style={{ width: 2.5, height: 2.5, borderRadius: '50%', background: active ? '#4ade80' : 'rgba(255, 255, 255, 0.3)' }} />
-      </div>
-
-      {/* Pane grid */}
-      <div
-        style={{
-          flex: 1,
-          padding: '2.5px',
-          display: 'grid',
-          gridTemplateColumns: `repeat(${cols}, 1fr)`,
-          gridTemplateRows: `repeat(${rows}, 1fr)`,
-          gap: '2px',
-        }}
-      >
-        {Array.from({ length: cols * rows }).map((_, i) => (
-          <div
-            key={i}
-            style={{
-              borderRadius: '2px',
-              background: active ? `${accent}35` : 'rgba(255, 255, 255, 0.09)',
-              border: `1px solid ${active ? accent : 'rgba(255, 255, 255, 0.08)'}`,
-              transition: 'all 0.18s ease',
-            }}
-          />
-        ))}
-      </div>
+      {Array.from({ length: cols * rows }).map((_, i) => (
+        <div
+          key={i}
+          style={{
+            borderRadius: '1px',
+            background: active ? color : 'rgba(255, 255, 255, 0.25)',
+            opacity: active ? 0.9 : 0.45,
+          }}
+        />
+      ))}
     </div>
   );
 }
@@ -126,8 +101,6 @@ export function WizardView({ onCreate, onClose }: Props) {
   const [command, setCommand] = useState('opencode');
   const [selectedColor, setSelectedColor] = useState('#3b82f6');
   const [focused, setFocused] = useState<'name' | 'path' | 'cmd' | null>(null);
-  const [hoveredPreset, setHoveredPreset] = useState<string | null>(null);
-  const [hoveredTemplate, setHoveredTemplate] = useState<TemplateKey | null>(null);
   const pathRef = useRef<HTMLInputElement>(null);
 
   // Derived folder name for display
@@ -183,15 +156,15 @@ export function WizardView({ onCreate, onClose }: Props) {
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const sectionLabelStyle = {
+  const sectionHeaderStyle: React.CSSProperties = {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
     fontSize: '11px',
-    fontWeight: '600' as const,
-    color: 'rgba(255, 255, 255, 0.5)',
-    textTransform: 'uppercase' as const,
-    letterSpacing: '0.8px',
+    fontWeight: 600,
+    color: 'rgba(255, 255, 255, 0.45)',
+    textTransform: 'uppercase',
+    letterSpacing: '0.6px',
     marginBottom: '8px',
   };
 
@@ -200,89 +173,69 @@ export function WizardView({ onCreate, onClose }: Props) {
       role="dialog"
       aria-modal="true"
       aria-label="New Workspace"
-      className="wz-backdrop"
       onClick={onClose}
       style={{
         position: 'fixed',
         inset: 0,
         zIndex: 1000,
-        background: 'rgba(0, 0, 0, 0.72)',
-        backdropFilter: 'blur(16px)',
-        WebkitBackdropFilter: 'blur(16px)',
+        background: 'rgba(0, 0, 0, 0.65)',
+        backdropFilter: 'blur(8px)',
+        WebkitBackdropFilter: 'blur(8px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: t.spacing.lg,
+        padding: '20px',
       }}
     >
       <div
-        className="wz-dialog"
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: '540px',
+          width: '510px',
           maxWidth: '100%',
-          maxHeight: '88vh',
+          maxHeight: '90vh',
           display: 'flex',
           flexDirection: 'column',
-          background: 'linear-gradient(180deg, #17181c 0%, #101114 100%)',
-          border: '1px solid rgba(255, 255, 255, 0.09)',
-          borderRadius: '16px',
-          boxShadow: '0 24px 64px -12px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
+          background: '#16171b',
+          border: '1px solid rgba(255, 255, 255, 0.1)',
+          borderRadius: '12px',
+          boxShadow: '0 20px 50px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.05)',
           overflow: 'hidden',
           position: 'relative',
         }}
       >
-        {/* Subtle ambient light gradient at the top */}
-        <div
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            right: 0,
-            height: '140px',
-            background: `radial-gradient(ellipse at 50% 0%, ${selectedColor}22 0%, transparent 70%)`,
-            pointerEvents: 'none',
-            zIndex: 0,
-            transition: 'background 0.3s ease',
-          }}
-        />
-
         {/* ── Header ── */}
         <div
           style={{
-            position: 'relative',
-            zIndex: 1,
             display: 'flex',
             alignItems: 'center',
-            gap: '14px',
-            padding: '20px 24px 16px',
+            gap: '12px',
+            padding: '16px 20px',
             borderBottom: '1px solid rgba(255, 255, 255, 0.07)',
+            background: 'rgba(255, 255, 255, 0.02)',
           }}
         >
           <div
             style={{
-              width: '40px',
-              height: '40px',
-              borderRadius: '10px',
-              flexShrink: 0,
-              background: `linear-gradient(135deg, ${selectedColor}30 0%, ${selectedColor}10 100%)`,
-              border: `1px solid ${selectedColor}50`,
-              boxShadow: `0 0 16px ${selectedColor}30`,
+              width: '32px',
+              height: '32px',
+              borderRadius: '7px',
+              background: 'rgba(59, 130, 246, 0.12)',
+              border: '1px solid rgba(59, 130, 246, 0.25)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: selectedColor,
-              transition: 'all 0.3s ease',
+              color: '#60a5fa',
+              flexShrink: 0,
             }}
           >
-            <Rocket size={19} />
+            <FolderPlus size={16} />
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: '16px', fontWeight: '600', color: '#f8fafc', letterSpacing: '-0.2px' }}>
+            <div style={{ fontSize: '14.5px', fontWeight: '600', color: '#f8fafc', letterSpacing: '-0.1px' }}>
               Create Workspace
             </div>
-            <div style={{ fontSize: '12px', color: 'rgba(255, 255, 255, 0.5)', marginTop: '2px' }}>
-              Configure environment directory, grid layout, and terminal CLI
+            <div style={{ fontSize: '11.5px', color: 'rgba(255, 255, 255, 0.45)', marginTop: '1px' }}>
+              Configure project directory, terminal layout, and startup command
             </div>
           </div>
           <button
@@ -290,49 +243,46 @@ export function WizardView({ onCreate, onClose }: Props) {
             onClick={onClose}
             title="Close"
             style={{
-              width: '30px',
-              height: '30px',
+              width: '28px',
+              height: '28px',
               padding: 0,
-              flexShrink: 0,
-              borderRadius: '8px',
-              background: 'rgba(255, 255, 255, 0.04)',
-              border: '1px solid rgba(255, 255, 255, 0.08)',
-              color: 'rgba(255, 255, 255, 0.6)',
+              borderRadius: '6px',
+              background: 'transparent',
+              border: 'none',
+              color: 'rgba(255, 255, 255, 0.5)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               cursor: 'pointer',
-              transition: 'all 0.15s ease',
+              transition: 'all 0.12s ease',
             }}
             onMouseEnter={(e) => {
-              e.currentTarget.style.background = 'rgba(255, 255, 255, 0.1)';
+              e.currentTarget.style.background = 'rgba(255, 255, 255, 0.08)';
               e.currentTarget.style.color = '#ffffff';
             }}
             onMouseLeave={(e) => {
-              e.currentTarget.style.background = 'rgba(255, 255, 255, 0.04)';
-              e.currentTarget.style.color = 'rgba(255, 255, 255, 0.6)';
+              e.currentTarget.style.background = 'transparent';
+              e.currentTarget.style.color = 'rgba(255, 255, 255, 0.5)';
             }}
           >
             <X size={15} />
           </button>
         </div>
 
-        {/* ── Body ── */}
+        {/* ── Form Body ── */}
         <div
           style={{
-            position: 'relative',
-            zIndex: 1,
-            padding: '22px 24px',
+            padding: '18px 20px',
             overflowY: 'auto',
             display: 'flex',
             flexDirection: 'column',
-            gap: '20px',
+            gap: '18px',
             flex: 1,
           }}
         >
-          {/* 1. Location & Identity */}
+          {/* Section 1: Project Directory & Name */}
           <div>
-            <div style={sectionLabelStyle}>
+            <div style={sectionHeaderStyle}>
               <span>Project Directory</span>
               <span style={{ fontSize: '10px', textTransform: 'none', color: 'rgba(255,255,255,0.35)', fontWeight: 400 }}>
                 Optional · Defaults to Home
@@ -345,54 +295,51 @@ export function WizardView({ onCreate, onClose }: Props) {
                 style={{
                   display: 'flex',
                   alignItems: 'center',
-                  gap: '12px',
-                  padding: '10px 14px',
-                  borderRadius: '10px',
-                  background: `${selectedColor}10`,
-                  border: `1px solid ${selectedColor}35`,
-                  boxShadow: `0 2px 8px ${selectedColor}15`,
-                  transition: 'all 0.2s ease',
+                  gap: '10px',
+                  padding: '9px 12px',
+                  borderRadius: '7px',
+                  background: 'rgba(255, 255, 255, 0.04)',
+                  border: '1px solid rgba(255, 255, 255, 0.1)',
                 }}
               >
                 <div
                   style={{
-                    width: '32px',
-                    height: '32px',
-                    borderRadius: '8px',
-                    background: `${selectedColor}25`,
+                    width: '28px',
+                    height: '28px',
+                    borderRadius: '6px',
+                    background: 'rgba(59, 130, 246, 0.15)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    color: selectedColor,
+                    color: '#60a5fa',
                     flexShrink: 0,
                   }}
                 >
-                  <FolderOpen size={16} />
+                  <FolderOpen size={14} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: '13px', fontWeight: '600', color: '#ffffff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <div style={{ fontSize: '12px', fontWeight: '600', color: '#f8fafc', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {folderBasename}
                   </div>
-                  <div style={{ fontSize: '11px', color: 'rgba(255, 255, 255, 0.5)', fontFamily: t.fontFamily.mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: '1px' }}>
+                  <div style={{ fontSize: '10.5px', color: 'rgba(255, 255, 255, 0.45)', fontFamily: t.fontFamily.mono, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {projectPath}
                   </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
                   <button
                     type="button"
                     onClick={handleBrowseFolder}
                     style={{
-                      padding: '5px 10px',
-                      borderRadius: '6px',
+                      padding: '4px 9px',
+                      borderRadius: '5px',
                       background: 'rgba(255, 255, 255, 0.08)',
                       border: '1px solid rgba(255, 255, 255, 0.12)',
                       color: '#f1f5f9',
                       fontSize: '11px',
                       fontWeight: 500,
                       cursor: 'pointer',
-                      transition: 'all 0.15s ease',
                     }}
-                    onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(255, 255, 255, 0.15)'; }}
+                    onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(255, 255, 255, 0.14)'; }}
                     onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(255, 255, 255, 0.08)'; }}
                   >
                     Change
@@ -402,19 +349,19 @@ export function WizardView({ onCreate, onClose }: Props) {
                     onClick={() => setProjectPath('')}
                     title="Clear selected folder"
                     style={{
-                      width: '26px',
-                      height: '26px',
-                      borderRadius: '6px',
-                      background: 'rgba(255, 255, 255, 0.05)',
-                      border: '1px solid rgba(255, 255, 255, 0.08)',
-                      color: 'rgba(255, 255, 255, 0.5)',
+                      width: '24px',
+                      height: '24px',
+                      borderRadius: '5px',
+                      background: 'transparent',
+                      border: 'none',
+                      color: 'rgba(255, 255, 255, 0.45)',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
                       cursor: 'pointer',
                     }}
                     onMouseEnter={(e) => { e.currentTarget.style.color = '#ef4444'; }}
-                    onMouseLeave={(e) => { e.currentTarget.style.color = 'rgba(255, 255, 255, 0.5)'; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.color = 'rgba(255, 255, 255, 0.45)'; }}
                   >
                     <X size={12} />
                   </button>
@@ -425,15 +372,14 @@ export function WizardView({ onCreate, onClose }: Props) {
               <div style={{ display: 'flex', gap: '8px' }}>
                 <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
                   <Folder
-                    size={14}
+                    size={13}
                     style={{
                       position: 'absolute',
-                      left: '12px',
+                      left: '11px',
                       top: '50%',
                       transform: 'translateY(-50%)',
-                      color: focused === 'path' ? selectedColor : 'rgba(255, 255, 255, 0.35)',
+                      color: focused === 'path' ? '#60a5fa' : 'rgba(255, 255, 255, 0.35)',
                       pointerEvents: 'none',
-                      transition: 'color 0.15s ease',
                     }}
                   />
                   <input
@@ -445,18 +391,17 @@ export function WizardView({ onCreate, onClose }: Props) {
                     onBlur={() => setFocused(null)}
                     style={{
                       width: '100%',
-                      height: '38px',
-                      paddingLeft: '36px',
-                      paddingRight: '12px',
-                      borderRadius: '8px',
-                      background: 'rgba(0, 0, 0, 0.35)',
-                      border: `1px solid ${focused === 'path' ? selectedColor : 'rgba(255, 255, 255, 0.1)'}`,
-                      boxShadow: focused === 'path' ? `0 0 0 2px ${selectedColor}25` : 'none',
+                      height: '34px',
+                      paddingLeft: '32px',
+                      paddingRight: '10px',
+                      borderRadius: '6px',
+                      background: 'rgba(0, 0, 0, 0.3)',
+                      border: `1px solid ${focused === 'path' ? '#3b82f6' : 'rgba(255, 255, 255, 0.09)'}`,
                       color: '#f8fafc',
-                      fontSize: '12.5px',
+                      fontSize: '12px',
                       fontFamily: t.fontFamily.mono,
                       outline: 'none',
-                      transition: 'all 0.15s ease',
+                      boxSizing: 'border-box',
                     }}
                   />
                 </div>
@@ -466,37 +411,36 @@ export function WizardView({ onCreate, onClose }: Props) {
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: '6px',
-                    height: '38px',
-                    padding: '0 14px',
-                    borderRadius: '8px',
+                    gap: '5px',
+                    height: '34px',
+                    padding: '0 12px',
+                    borderRadius: '6px',
                     background: 'rgba(255, 255, 255, 0.06)',
-                    border: '1px solid rgba(255, 255, 255, 0.12)',
+                    border: '1px solid rgba(255, 255, 255, 0.1)',
                     color: '#f1f5f9',
-                    fontSize: '12px',
+                    fontSize: '11.5px',
                     fontWeight: 500,
                     cursor: 'pointer',
                     whiteSpace: 'nowrap',
-                    transition: 'all 0.15s ease',
                   }}
                   onMouseEnter={(e) => {
-                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.12)';
-                    e.currentTarget.style.borderColor = selectedColor;
+                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.1)';
+                    e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.18)';
                   }}
                   onMouseLeave={(e) => {
                     e.currentTarget.style.background = 'rgba(255, 255, 255, 0.06)';
-                    e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.12)';
+                    e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.1)';
                   }}
                   title="Browse local folders"
                 >
-                  <FolderOpen size={14} style={{ color: selectedColor }} />
+                  <FolderOpen size={13} style={{ color: '#60a5fa' }} />
                   Browse
                 </button>
               </div>
             )}
 
-            {/* Inline Workspace Name & Color Tag */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '10px' }}>
+            {/* Workspace Name & Color Tag */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '8px' }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <input
                   value={name}
@@ -510,17 +454,17 @@ export function WizardView({ onCreate, onClose }: Props) {
                     padding: '0 10px',
                     borderRadius: '6px',
                     background: 'rgba(0, 0, 0, 0.25)',
-                    border: `1px solid ${focused === 'name' ? selectedColor : 'rgba(255, 255, 255, 0.07)'}`,
-                    color: '#e2e8f0',
+                    border: `1px solid ${focused === 'name' ? selectedColor : 'rgba(255, 255, 255, 0.08)'}`,
+                    color: '#f8fafc',
                     fontSize: '11.5px',
                     outline: 'none',
-                    transition: 'all 0.15s ease',
+                    boxSizing: 'border-box',
                   }}
                 />
               </div>
 
               {/* Color Swatches */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
                 {PALETTE.map((c) => {
                   const sel = selectedColor === c.hex;
                   return (
@@ -530,8 +474,8 @@ export function WizardView({ onCreate, onClose }: Props) {
                       onClick={() => setSelectedColor(c.hex)}
                       title={c.label}
                       style={{
-                        width: '20px',
-                        height: '20px',
+                        width: '18px',
+                        height: '18px',
                         borderRadius: '50%',
                         background: c.hex,
                         border: 'none',
@@ -540,12 +484,11 @@ export function WizardView({ onCreate, onClose }: Props) {
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        boxShadow: sel ? `0 0 0 2px #101114, 0 0 0 4px ${c.hex}` : 'none',
-                        transform: sel ? 'scale(1.15)' : 'scale(1)',
-                        transition: 'all 0.15s ease',
+                        boxShadow: sel ? `0 0 0 2px #16171b, 0 0 0 3.5px ${c.hex}` : 'none',
+                        transition: 'box-shadow 0.12s ease',
                       }}
                     >
-                      {sel && <Check size={11} color="#ffffff" strokeWidth={3} />}
+                      {sel && <Check size={10} color="#ffffff" strokeWidth={3} />}
                     </button>
                   );
                 })}
@@ -553,9 +496,9 @@ export function WizardView({ onCreate, onClose }: Props) {
             </div>
           </div>
 
-          {/* 2. Grid Layout */}
+          {/* Section 2: Terminal Grid Layout */}
           <div>
-            <div style={sectionLabelStyle}>
+            <div style={sectionHeaderStyle}>
               <span>Terminal Grid Layout</span>
               <span
                 style={{
@@ -568,7 +511,7 @@ export function WizardView({ onCreate, onClose }: Props) {
                   gap: '4px',
                 }}
               >
-                <Layers size={12} />
+                <Layers size={11} />
                 {TEMPLATES[template].label} · {template} {template === 1 ? 'Terminal' : 'Terminals'}
               </span>
             </div>
@@ -577,12 +520,11 @@ export function WizardView({ onCreate, onClose }: Props) {
               style={{
                 display: 'grid',
                 gridTemplateColumns: 'repeat(3, 1fr)',
-                gap: '8px',
+                gap: '6px',
               }}
             >
               {(Object.keys(TEMPLATES) as unknown as TemplateKey[]).map((k) => {
                 const sel = template === k;
-                const hovered = hoveredTemplate === k;
                 const info = TEMPLATES[k];
 
                 return (
@@ -590,39 +532,31 @@ export function WizardView({ onCreate, onClose }: Props) {
                     key={k}
                     type="button"
                     onClick={() => setTemplate(k)}
-                    onMouseEnter={() => setHoveredTemplate(k)}
-                    onMouseLeave={() => setHoveredTemplate(null)}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
-                      gap: '10px',
-                      padding: '8px 10px',
-                      borderRadius: '10px',
-                      background: sel
-                        ? `${selectedColor}14`
-                        : hovered
-                        ? 'rgba(255, 255, 255, 0.05)'
-                        : 'rgba(255, 255, 255, 0.025)',
-                      border: `1.5px solid ${sel ? selectedColor : hovered ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.07)'}`,
-                      boxShadow: sel ? `0 2px 12px ${selectedColor}22` : 'none',
+                      gap: '8px',
+                      padding: '7px 9px',
+                      borderRadius: '7px',
+                      background: sel ? `${selectedColor}16` : 'rgba(255, 255, 255, 0.025)',
+                      border: `1px solid ${sel ? selectedColor : 'rgba(255, 255, 255, 0.07)'}`,
                       cursor: 'pointer',
                       textAlign: 'left',
-                      transition: 'all 0.15s ease',
-                      position: 'relative',
+                      transition: 'all 0.12s ease',
                     }}
                   >
-                    <MiniWindow
+                    <LayoutTilePreview
                       cols={info.cols}
                       rows={info.rows}
                       active={sel}
-                      accent={selectedColor}
+                      color={selectedColor}
                     />
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div
                         style={{
-                          fontSize: '12px',
+                          fontSize: '11.5px',
                           fontWeight: sel ? 600 : 500,
-                          color: sel ? '#ffffff' : '#cbd5e1',
+                          color: sel ? '#ffffff' : 'rgba(255, 255, 255, 0.8)',
                           letterSpacing: '-0.1px',
                         }}
                       >
@@ -630,30 +564,15 @@ export function WizardView({ onCreate, onClose }: Props) {
                       </div>
                       <div
                         style={{
-                          fontSize: '10px',
+                          fontSize: '9.5px',
                           color: sel ? selectedColor : 'rgba(255, 255, 255, 0.4)',
-                          marginTop: '1px',
-                          fontWeight: sel ? 500 : 400,
                         }}
                       >
                         {k} {k === 1 ? 'pane' : 'panes'}
                       </div>
                     </div>
                     {sel && (
-                      <div
-                        style={{
-                          width: '15px',
-                          height: '15px',
-                          borderRadius: '50%',
-                          background: selectedColor,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          flexShrink: 0,
-                        }}
-                      >
-                        <Check size={10} color="#ffffff" strokeWidth={3} />
-                      </div>
+                      <Check size={11} color={selectedColor} strokeWidth={2.5} style={{ flexShrink: 0 }} />
                     )}
                   </button>
                 );
@@ -661,46 +580,41 @@ export function WizardView({ onCreate, onClose }: Props) {
             </div>
           </div>
 
-          {/* 3. Launch Command & CLI Presets */}
+          {/* Section 3: Auto-Launch Command */}
           <div>
-            <div style={sectionLabelStyle}>
+            <div style={sectionHeaderStyle}>
               <span>Auto-Launch CLI Command</span>
               <span style={{ fontSize: '10px', textTransform: 'none', color: 'rgba(255,255,255,0.35)', fontWeight: 400 }}>
                 Injected in each terminal on boot
               </span>
             </div>
 
-            {/* Quick Presets Pills */}
-            <div style={{ display: 'flex', gap: '6px', marginBottom: '8px', flexWrap: 'wrap' }}>
+            {/* Presets Pills */}
+            <div style={{ display: 'flex', gap: '5px', marginBottom: '7px', flexWrap: 'wrap' }}>
               {CLI_PRESETS.map((p) => {
                 const active = command.trim() === p.cmd;
                 const Icon = p.icon;
-                const hovered = hoveredPreset === p.id;
 
                 return (
                   <button
                     key={p.id}
                     type="button"
                     onClick={() => setCommand(p.cmd)}
-                    onMouseEnter={() => setHoveredPreset(p.id)}
-                    onMouseLeave={() => setHoveredPreset(null)}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '5px',
-                      padding: '4px 10px',
-                      borderRadius: '6px',
+                      padding: '4px 9px',
+                      borderRadius: '5px',
                       background: active
                         ? `${selectedColor}22`
-                        : hovered
-                        ? 'rgba(255, 255, 255, 0.08)'
                         : 'rgba(255, 255, 255, 0.04)',
                       border: `1px solid ${active ? selectedColor : 'rgba(255, 255, 255, 0.08)'}`,
-                      color: active ? '#ffffff' : 'rgba(255, 255, 255, 0.7)',
+                      color: active ? '#ffffff' : 'rgba(255, 255, 255, 0.65)',
                       fontSize: '11px',
                       fontWeight: active ? 600 : 400,
                       cursor: 'pointer',
-                      transition: 'all 0.15s ease',
+                      transition: 'all 0.12s ease',
                     }}
                     title={p.desc}
                   >
@@ -716,15 +630,14 @@ export function WizardView({ onCreate, onClose }: Props) {
               <div
                 style={{
                   position: 'absolute',
-                  left: '12px',
+                  left: '10px',
                   top: '50%',
                   transform: 'translateY(-50%)',
                   fontFamily: t.fontFamily.mono,
-                  fontSize: '12px',
+                  fontSize: '11.5px',
                   fontWeight: 600,
                   color: focused === 'cmd' ? selectedColor : 'rgba(255, 255, 255, 0.4)',
                   pointerEvents: 'none',
-                  transition: 'color 0.15s ease',
                 }}
               >
                 &gt;_
@@ -737,18 +650,17 @@ export function WizardView({ onCreate, onClose }: Props) {
                 placeholder="e.g. opencode, claude, or leave blank for shell"
                 style={{
                   width: '100%',
-                  height: '38px',
-                  paddingLeft: '36px',
-                  paddingRight: '12px',
-                  borderRadius: '8px',
-                  background: 'rgba(0, 0, 0, 0.35)',
-                  border: `1px solid ${focused === 'cmd' ? selectedColor : 'rgba(255, 255, 255, 0.1)'}`,
-                  boxShadow: focused === 'cmd' ? `0 0 0 2px ${selectedColor}25` : 'none',
+                  height: '34px',
+                  paddingLeft: '32px',
+                  paddingRight: '10px',
+                  borderRadius: '6px',
+                  background: 'rgba(0, 0, 0, 0.3)',
+                  border: `1px solid ${focused === 'cmd' ? selectedColor : 'rgba(255, 255, 255, 0.09)'}`,
                   color: '#f8fafc',
-                  fontSize: '12.5px',
+                  fontSize: '12px',
                   fontFamily: t.fontFamily.mono,
                   outline: 'none',
-                  transition: 'all 0.15s ease',
+                  boxSizing: 'border-box',
                 }}
               />
             </div>
@@ -758,14 +670,12 @@ export function WizardView({ onCreate, onClose }: Props) {
         {/* ── Footer ── */}
         <div
           style={{
-            position: 'relative',
-            zIndex: 1,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '16px 24px',
+            padding: '12px 20px',
             borderTop: '1px solid rgba(255, 255, 255, 0.07)',
-            background: 'rgba(0, 0, 0, 0.2)',
+            background: 'rgba(255, 255, 255, 0.015)',
           }}
         >
           {/* Keyboard shortcut guide */}
@@ -773,35 +683,35 @@ export function WizardView({ onCreate, onClose }: Props) {
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '6px',
-              fontSize: '11px',
+              gap: '5px',
+              fontSize: '10.5px',
               color: 'rgba(255, 255, 255, 0.4)',
             }}
           >
             <kbd
               style={{
-                padding: '2px 5px',
-                borderRadius: '4px',
-                background: 'rgba(255, 255, 255, 0.08)',
-                border: '1px solid rgba(255, 255, 255, 0.12)',
+                padding: '2px 4px',
+                borderRadius: '3px',
+                background: 'rgba(255, 255, 255, 0.07)',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
                 color: 'rgba(255, 255, 255, 0.65)',
                 fontFamily: t.fontFamily.mono,
-                fontSize: '10px',
+                fontSize: '9.5px',
               }}
             >
-              ⌘ ↵
+              ⌘↵
             </kbd>
             <span>Create</span>
             <span style={{ opacity: 0.3, margin: '0 2px' }}>·</span>
             <kbd
               style={{
-                padding: '2px 5px',
-                borderRadius: '4px',
-                background: 'rgba(255, 255, 255, 0.08)',
-                border: '1px solid rgba(255, 255, 255, 0.12)',
+                padding: '2px 4px',
+                borderRadius: '3px',
+                background: 'rgba(255, 255, 255, 0.07)',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
                 color: 'rgba(255, 255, 255, 0.65)',
                 fontFamily: t.fontFamily.mono,
-                fontSize: '10px',
+                fontSize: '9.5px',
               }}
             >
               Esc
@@ -810,20 +720,20 @@ export function WizardView({ onCreate, onClose }: Props) {
           </div>
 
           {/* Action buttons */}
-          <div style={{ display: 'flex', gap: '10px' }}>
+          <div style={{ display: 'flex', gap: '8px' }}>
             <button
               type="button"
               onClick={onClose}
               style={{
-                padding: '8px 16px',
-                borderRadius: '8px',
+                padding: '6px 14px',
+                borderRadius: '6px',
                 background: 'transparent',
                 border: '1px solid rgba(255, 255, 255, 0.1)',
                 color: 'rgba(255, 255, 255, 0.75)',
-                fontSize: '12.5px',
+                fontSize: '12px',
                 fontWeight: 500,
                 cursor: 'pointer',
-                transition: 'all 0.15s ease',
+                transition: 'all 0.12s ease',
               }}
               onMouseEnter={(e) => {
                 e.currentTarget.style.background = 'rgba(255, 255, 255, 0.06)';
@@ -842,28 +752,25 @@ export function WizardView({ onCreate, onClose }: Props) {
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: '8px',
-                padding: '8px 18px',
-                borderRadius: '8px',
-                background: `linear-gradient(135deg, ${selectedColor} 0%, ${selectedColor}dd 100%)`,
-                border: '1px solid rgba(255, 255, 255, 0.15)',
-                boxShadow: `0 4px 16px ${selectedColor}40, inset 0 1px 0 rgba(255, 255, 255, 0.25)`,
+                gap: '6px',
+                padding: '6px 16px',
+                borderRadius: '6px',
+                background: selectedColor,
+                border: 'none',
                 color: '#ffffff',
-                fontSize: '12.5px',
+                fontSize: '12px',
                 fontWeight: 600,
                 cursor: 'pointer',
-                transition: 'all 0.15s ease',
+                transition: 'opacity 0.12s ease',
               }}
               onMouseEnter={(e) => {
-                e.currentTarget.style.filter = 'brightness(1.1)';
-                e.currentTarget.style.transform = 'translateY(-1px)';
+                e.currentTarget.style.opacity = '0.9';
               }}
               onMouseLeave={(e) => {
-                e.currentTarget.style.filter = 'brightness(1.0)';
-                e.currentTarget.style.transform = 'translateY(0)';
+                e.currentTarget.style.opacity = '1';
               }}
             >
-              <Rocket size={14} />
+              <Check size={13} strokeWidth={2.5} />
               Create Workspace
             </button>
           </div>

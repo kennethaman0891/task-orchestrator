@@ -5,17 +5,27 @@ export class OpenCodeAdapter implements ICLIAdapter {
   name = 'OpenCode';
 
   detect(bufferLines: string[], processCli?: string, ttyAgent?: string): boolean {
+    // 1. Buffer evidence is the active ground truth of what is rendered on screen
+    if (this.detectBuffer(bufferLines)) return true;
+
+    // 2. Metadata fallback when buffer is empty/initializing
     const p = (processCli || '').toLowerCase();
     const a = (ttyAgent || '').toLowerCase();
-    if (p.includes('opencode') || a.includes('opencode')) return true;
+    return p.includes('opencode') || a.includes('opencode');
+  }
 
+  detectBuffer(bufferLines: string[]): boolean {
+    if (!bufferLines || bufferLines.length === 0) return false;
     const text = bufferLines.join('\n');
-    return /opencode\s+v\d+|opencode-ai|opencode\s+cli/i.test(text);
+    // ONLY patterns exclusive to OpenCode UI — nothing that Claude Code also renders.
+    // Removed: `try "..."` (Claude Code shows `try "refactor <filepath>"` suggestions)
+    // Removed: `/effort` (too generic, could appear in any CLI output)
+    return /opencode|ask anything\b|tab agents\b|ctrl\+p commands\b|build\s*[·•]\s*\S+\s+\S+|plan\s*[·•]\s*\S+\s+\S+|\/connect\s+to\s+add|\b\d+\s*mcp\s*\/status|mcp\s*\/status\s*\d+\.\d+\.\d+/i.test(text);
   }
 
   parse(bufferLines: string[], currentContext?: Partial<SessionContext>): CLIAdapterResult {
     const lastLine = bufferLines[bufferLines.length - 1] || '';
-    const waitingForInput = /[❯>]\s*$/.test(lastLine) || /waiting for input/i.test(lastLine);
+    const waitingForInput = /[❯>]\s*$/.test(lastLine) || /waiting for input/i.test(lastLine) || /ask anything/i.test(lastLine);
 
     let taskTitle: string | undefined = currentContext?.currentTaskTitle;
     let currentActivity: string | undefined;
@@ -51,3 +61,4 @@ export class OpenCodeAdapter implements ICLIAdapter {
     };
   }
 }
+

@@ -22,15 +22,15 @@ pub async fn terminal_create(
     rows: Option<u16>,
     command: Option<String>,
 ) -> Result<SessionMeta, String> {
-    eprintln!("[IPC] terminal_create cwd={:?} ws_id={:?} cols={} rows={} cmd={:?}", cwd, workspace_id, cols.unwrap_or(120), rows.unwrap_or(30), command);
+    eprintln!("[IPC] terminal_create cwd={:?} ws_id={:?} cols={} rows={} cmd={:?}", cwd, workspace_id, cols.unwrap_or(80), rows.unwrap_or(25), command);
     // Async command: runs on the Tauri worker runtime, NOT the main (UI) thread.
     // This keeps PTY process spawn + the `ps` tty lookup (pty::tty_for_pid)
     // from blocking the webview and causing "Not Responding" freezes on create.
     let result = state.manager.create(
         cwd,
         workspace_id.unwrap_or_default(),
-        cols.unwrap_or(120),
-        rows.unwrap_or(30),
+        cols.unwrap_or(80),
+        rows.unwrap_or(25),
         command,
     );
     eprintln!("[IPC] terminal_create result: {:?}", result.as_ref().map(|m| &m.id).unwrap_or(&"ERROR".to_string()));
@@ -526,4 +526,46 @@ pub async fn reveal_in_finder(path: String) -> Result<(), String> {
     }
     #[allow(unreachable_code)]
     Ok(())
+}
+
+/// Open an application by bundle name / executable name (e.g. GhostPepper, handy) on macOS.
+#[tauri::command]
+pub async fn open_app(name: String) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("App name cannot be empty".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-a", &name])
+            .spawn()
+            .map_err(|e| format!("Failed to open app {}: {}", name, e))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("open_app is only supported on macOS".to_string())
+    }
+}
+
+/// Check if a process matching a name is currently running on the system.
+#[tauri::command]
+pub async fn is_app_running(name: String) -> Result<bool, String> {
+    if name.is_empty() {
+        return Ok(false);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("pgrep")
+            .args(["-i", "-f", &name])
+            .output();
+        match output {
+            Ok(out) => Ok(out.status.success()),
+            Err(_) => Ok(false),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(false)
+    }
 }

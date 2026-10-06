@@ -94,6 +94,74 @@ pub fn tty_for_pid(pid: u32) -> String {
     }
 }
 
+/// Query the foreground or active child command running in a PTY session.
+/// Returns Some(cli_name) if a child process is running (e.g. "codex", "agy", "opencode", "claude", "gemini", etc.),
+/// or None if the shell is sitting idle.
+pub fn active_child_process(shell_pid: u32) -> Option<String> {
+    if shell_pid == 0 {
+        return None;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let out = std::process::Command::new("pgrep")
+            .args(["-P", &shell_pid.to_string(), "-l"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for line in stdout.lines() {
+            let mut parts = line.split_whitespace();
+            let child_pid_str = match parts.next() {
+                Some(p) => p,
+                None => continue,
+            };
+            if let Some(cmd) = parts.next() {
+                let name = cmd.rsplit('/').next().unwrap_or(cmd).to_lowercase();
+                if name != "zsh" && name != "bash" && name != "sh" && name != "login" {
+                    // If the child is a runner like node, python, or bun, inspect its full args
+                    if name == "node" || name == "python" || name == "python3" || name == "bun" {
+                        if let Ok(args_out) = std::process::Command::new("ps")
+                            .args(["-o", "args=", "-p", child_pid_str])
+                            .output()
+                        {
+                            let args = String::from_utf8_lossy(&args_out.stdout).to_lowercase();
+                            if args.contains("claude") {
+                                return Some("claude".to_string());
+                            } else if args.contains("gemini") {
+                                return Some("gemini".to_string());
+                            } else if args.contains("codex") {
+                                return Some("codex".to_string());
+                            } else if args.contains("opencode") {
+                                return Some("opencode".to_string());
+                            } else if args.contains("prime-agent") || args.contains("prime_agent") || args.contains("prime") {
+                                return Some("prime".to_string());
+                            } else if args.contains("agy") || args.contains("antigravity") {
+                                return Some("antigravity".to_string());
+                            } else if args.contains("cursor") {
+                                return Some("cursor".to_string());
+                            }
+                        }
+                    }
+                    if name == "agy" || name == "antigravity" {
+                        return Some("antigravity".to_string());
+                    }
+                    if name == "prime-agent" || name == "prime" || name == "primeagent" {
+                        return Some("prime".to_string());
+                    }
+                    return Some(name);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "windows")]
+    {
+        None
+    }
+}
+
 // ─── Spawn ──────────────────────────────────────────────────────────────────
 
 /// Spawn a native login shell inside a fresh PTY.

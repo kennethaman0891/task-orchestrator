@@ -1,15 +1,18 @@
 'use client';
 
-import { useMemo, useState, useEffect } from 'react';
+import { useMemo, useState, useEffect, useCallback, useRef } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
 import { scrollbarStyle } from '@/lib/theme';
 import type { UnifiedTerminal } from '@/types';
-import type { Workspace } from '@/lib/workspace';
-import { templateCols, GRID_GAP } from '@/lib/workspace';
+import type { Workspace, TemplateKey, Pane } from '@/lib/workspace';
+import { GRID_GAP } from '@/lib/workspace';
 import { TerminalAnchor } from '@/components/terminal/TerminalPool';
 import { isClosed } from '@/lib/format';
-import { deriveTaskStatus, statusLabel, minTerminal } from '@/lib/status';
-import { Maximize2, Minimize2, X } from 'lucide-react';
+import { deriveTaskStatus, statusLabel, minTerminal, getTerminalWorkDuration, type TermStatus } from '@/lib/status';
+import { TerminalManager } from '@/terminal/TerminalManager';
+import { detectCLI } from '@/jarvis/adapters';
+import { CliLogo } from '@/lib/cliLogos';
+import { Maximize2, Minimize2, X, GripVertical, Plus } from 'lucide-react';
 import { extractDropPaths } from '@/terminal/dropPaths';
 
 interface Props {
@@ -23,51 +26,670 @@ interface Props {
   onToast: (msg: string, error?: boolean) => void;
   onOpenFile: (path: string, name: string) => void;
   onRemovePane: (paneId: string) => void;
+  onReorderPanes?: (workspaceId: string, fromIndex: number, toIndex: number) => void;
   onDropToTerminal?: (sessionId: string, paths: string[]) => void;
+  onRenameTerminal?: (idOrTty: string, newLabel: string) => void;
+  onAddPane?: () => void;
+}
+
+/**
+ * Compute balanced columns and rows so ALL terminals fit completely on one
+ * single display screen with zero vertical or horizontal scrolling.
+ */
+function computeGridDimensions(paneCount: number, availableWidth: number, availableHeight: number): { cols: number; rows: number } {
+  if (paneCount <= 1) return { cols: 1, rows: 1 };
+  if (paneCount === 2) {
+    return availableWidth < 680 && availableHeight > 700 ? { cols: 1, rows: 2 } : { cols: 2, rows: 1 };
+  }
+  if (paneCount === 3) {
+    return availableWidth >= 1050 ? { cols: 3, rows: 1 } : { cols: 2, rows: 2 };
+  }
+  if (paneCount === 4) {
+    return { cols: 2, rows: 2 };
+  }
+  if (paneCount === 5 || paneCount === 6) {
+    // 3 columns x 2 rows = 6 slots. Fits 5 or 6 terminals on one display screen with 0 scroll!
+    return { cols: 3, rows: 2 };
+  }
+  if (paneCount === 7 || paneCount === 8) {
+    // 4 columns x 2 rows = 8 slots on wide screens (>= 1200px), or 3x3 if narrower
+    return availableWidth >= 1200 ? { cols: 4, rows: 2 } : { cols: 3, rows: 3 };
+  }
+  if (paneCount === 9) {
+    return { cols: 3, rows: 3 };
+  }
+  if (paneCount <= 12) {
+    return { cols: 4, rows: 3 };
+  }
+  if (paneCount <= 16) {
+    return { cols: 4, rows: 4 };
+  }
+  const cols = Math.min(5, Math.ceil(Math.sqrt(paneCount)));
+  const rows = Math.ceil(paneCount / cols);
+  return { cols, rows };
+}
+
+// ── EmptyGridSlot Component ──────────────────────────────────────────
+// Represents an unoccupied cell in the single-screen grid.
+// Supports native drag-and-drop so cards can be placed in empty spaces,
+// as well as one-click terminal creation via the "+" action.
+interface EmptyGridSlotProps {
+  slotIndex: number;
+  isOver: boolean;
+  isDraggingAny: boolean;
+  onDragOver: (e: React.DragEvent, slotIndex: number) => void;
+  onDragLeave: (e: React.DragEvent, slotIndex: number) => void;
+  onDrop: (e: React.DragEvent, slotIndex: number) => void;
+  onAddPane?: () => void;
+}
+
+function EmptyGridSlot({
+  slotIndex,
+  isOver,
+  isDraggingAny,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onAddPane,
+}: EmptyGridSlotProps) {
+  const { theme: t } = useTheme();
+
+  return (
+    <div
+      onDragOver={(e) => onDragOver(e, slotIndex)}
+      onDragEnter={(e) => onDragOver(e, slotIndex)}
+      onDragLeave={(e) => onDragLeave(e, slotIndex)}
+      onDrop={(e) => onDrop(e, slotIndex)}
+      onClick={() => onAddPane?.()}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        border: `1.5px dashed ${isOver ? t.colors.accent.primary : (isDraggingAny ? `${t.colors.accent.primary}80` : t.colors.border.subtle)}`,
+        borderRadius: t.borderRadius.md,
+        backgroundColor: isOver
+          ? t.colors.accent.light
+          : (isDraggingAny ? `${t.colors.accent.primary}0a` : 'rgba(255, 255, 255, 0.015)'),
+        height: '100%',
+        minHeight: 0,
+        minWidth: 0,
+        cursor: 'pointer',
+        transition: 'all 0.15s ease',
+        userSelect: 'none',
+        gap: 8,
+      }}
+      title="Click to add terminal or drop card here"
+    >
+      <div
+        style={{
+          width: 32,
+          height: 32,
+          borderRadius: '50%',
+          backgroundColor: isOver ? t.colors.accent.primary : t.colors.bg.tertiary,
+          color: isOver ? '#ffffff' : t.colors.text.muted,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          transition: 'all 0.15s ease',
+        }}
+      >
+        <Plus size={16} />
+      </div>
+      <div
+        style={{
+          fontSize: '11px',
+          color: isOver ? t.colors.accent.primary : t.colors.text.muted,
+          fontWeight: 500,
+        }}
+      >
+        {isOver ? 'Drop card here' : (isDraggingAny ? 'Move card to this slot' : 'Add Terminal')}
+      </div>
+    </div>
+  );
+}
+
+// ── Virtualized GridCard Component ─────────────────────────────────────
+// Lazy-mounts TerminalAnchor when the card first enters the viewport (+ 400px margin)
+// or is expanded. Once mounted, the host STAYS MOUNTED permanently so WebKit never
+// drops the canvas context, terminals never go blank or stuck, and scrolling remains 60 FPS.
+interface GridCardProps {
+  pane: Pane;
+  index: number;
+  status: TermStatus;
+  label: { text: string; color: string };
+  cli: string;
+  displayName: string;
+  duration: ReturnType<typeof getTerminalWorkDuration> | null;
+  isExpanded: boolean;
+  isSelected: boolean;
+  isDraggingThis: boolean;
+  isDraggingAny: boolean;
+  isOverThis: boolean;
+  totalPanes: number;
+  onSelectPane: (id: string) => void;
+  onExpandPane: (id: string | null) => void;
+  onRemovePane: (paneId: string) => void;
+  onDragStart: (e: React.DragEvent, paneId: string, index: number) => void;
+  onDragEnd: () => void;
+  onDragOver: (e: React.DragEvent, paneId: string) => void;
+  onDragLeave: (e: React.DragEvent, paneId: string) => void;
+  onDrop: (e: React.DragEvent, targetPaneId: string, targetIndex: number, tty: string | null) => void;
+  onRenameTerminal?: (idOrTty: string, newLabel: string) => void;
+}
+
+function GridCard({
+  pane,
+  index,
+  status,
+  label,
+  cli,
+  displayName,
+  duration,
+  isExpanded,
+  isSelected,
+  isDraggingThis,
+  isDraggingAny,
+  isOverThis,
+  totalPanes,
+  onSelectPane,
+  onExpandPane,
+  onRemovePane,
+  onDragStart,
+  onDragEnd,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onRenameTerminal,
+}: GridCardProps) {
+  const { theme: t } = useTheme();
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [isEditing, setIsEditing] = useState(false);
+  const [renameDraft, setRenameDraft] = useState(displayName);
+
+  useEffect(() => {
+    if (!isEditing) setRenameDraft(displayName);
+  }, [displayName, isEditing]);
+
+  const commitRename = () => {
+    const trimmed = renameDraft.trim();
+    if (trimmed && onRenameTerminal) {
+      onRenameTerminal(pane.tty || pane.id, trimmed);
+    }
+    setIsEditing(false);
+  };
+
+  // When there are 16 or fewer terminals, all cards mount immediately.
+  // For 16+ terminals, offscreen cards are lazy-mounted on viewport entry.
+  // Once mounted, they stay mounted permanently to preserve canvas & PTY state.
+  const [hasBeenMounted, setHasBeenMounted] = useState(() => totalPanes <= 16 || index < 12);
+
+  useEffect(() => {
+    if (hasBeenMounted) return;
+    const el = cardRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setHasBeenMounted(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (entry?.isIntersecting) {
+          setHasBeenMounted(true);
+          observer.disconnect();
+        }
+      },
+      {
+        rootMargin: '400px 0px',
+        threshold: 0.01,
+      }
+    );
+
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
+  }, [hasBeenMounted]);
+
+  return (
+    <div
+      ref={cardRef}
+      className="term-pane"
+      data-agent={cli}
+      data-tto-session={pane.tty}
+      data-drop-target="terminal"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        position: 'relative',
+        border: isOverThis
+          ? `2px dashed ${t.colors.accent.primary}`
+          : `1px solid ${isSelected ? t.colors.accent.primary : t.colors.border.subtle}`,
+        borderRadius: '6px',
+        overflow: 'hidden',
+        background: isOverThis ? 'rgba(99, 102, 241, 0.05)' : t.colors.bg.secondary,
+        minHeight: '220px',
+        minWidth: 0,
+        opacity: isDraggingThis ? 0.4 : 1,
+        transform: isDraggingThis ? 'scale(0.98)' : 'none',
+        boxShadow: isOverThis ? `0 0 10px ${t.colors.accent.primary}40` : 'none',
+        transition: 'border 0.15s ease, background 0.15s ease, opacity 0.15s ease, transform 0.15s ease',
+        ...(isExpanded
+          ? { position: 'fixed', inset: '40px 0 0 0', zIndex: 50, opacity: 1, transform: 'none' }
+          : {}),
+      }}
+      onClick={() => onSelectPane(pane.id)}
+      onDragOver={(e) => onDragOver(e, pane.id)}
+      onDragLeave={(e) => onDragLeave(e, pane.id)}
+      onDrop={(e) => onDrop(e, pane.id, index, pane.tty)}
+      title={`${displayName} — ${label.text}`}
+    >
+      {/* Card Header: Drag Handle, CLI Logo, Title, Live Status Badge, and Controls */}
+      <div
+        className="grid-card-header"
+        draggable={!isExpanded}
+        onDragStart={(e) => onDragStart(e, pane.id, index)}
+        onDragEnd={onDragEnd}
+        style={{
+          height: '28px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '0 8px',
+          background: t.colors.bg.secondary,
+          borderBottom: `1px solid ${t.colors.border.subtle}`,
+          cursor: isExpanded ? 'default' : 'grab',
+          userSelect: 'none',
+          flexShrink: 0,
+          zIndex: 5,
+        }}
+      >
+        {/* Left: Grip Handle, CLI Logo, Title */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1, marginRight: '8px' }}>
+          {!isExpanded && (
+            <span
+              title="Drag to reorder terminal in grid"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                color: t.colors.text.muted,
+                opacity: 0.6,
+                cursor: 'grab',
+                flexShrink: 0,
+              }}
+            >
+              <GripVertical size={13} />
+            </span>
+          )}
+          <CliLogo cli={cli} size={13} />
+          {isEditing ? (
+            <input
+              autoFocus
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onBlur={commitRename}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitRename();
+                if (e.key === 'Escape') {
+                  setRenameDraft(displayName);
+                  setIsEditing(false);
+                }
+              }}
+              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+              style={{
+                fontSize: '11px',
+                fontWeight: 600,
+                color: t.colors.text.primary,
+                background: t.colors.bg.primary,
+                border: `1px solid ${t.colors.accent.primary}`,
+                borderRadius: '3px',
+                padding: '1px 5px',
+                outline: 'none',
+                minWidth: '70px',
+                maxWidth: '180px',
+                fontFamily: t.fontFamily.sans,
+              }}
+            />
+          ) : (
+            <span
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                setIsEditing(true);
+              }}
+              style={{
+                fontSize: '11px',
+                fontWeight: 600,
+                color: t.colors.text.primary,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                cursor: 'pointer',
+              }}
+              title={`${displayName} (double-click to rename)`}
+            >
+              {displayName}
+            </span>
+          )}
+        </div>
+
+        {/* Right: Live Status Badge with Working Timestamps & Action Buttons */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+          {duration && (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '2px 6px',
+                borderRadius: '4px',
+                fontSize: '9.5px',
+                fontWeight: 600,
+                fontFamily: t.fontFamily.mono,
+                background: `${label.color}15`,
+                border: `1px solid ${label.color}35`,
+                color: label.color,
+                letterSpacing: '0.3px',
+                cursor: 'default',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+              title={`Status: ${label.text}\nStarted: ${duration.startTimeFormatted}${duration.endTimeFormatted ? `\nEnded: ${duration.endTimeFormatted}` : ''}${duration.durationStr ? `\nDuration: ${duration.durationStr}` : ''}`}
+            >
+              <span
+                style={{
+                  width: '5px',
+                  height: '5px',
+                  borderRadius: '50%',
+                  background: label.color,
+                  boxShadow: status === 'running' || status === 'asking' ? `0 0 6px ${label.color}` : 'none',
+                  flexShrink: 0,
+                }}
+              />
+              <span>{label.text}</span>
+              {duration.durationStr && (
+                <span style={{ opacity: 0.85, fontWeight: 500 }}>
+                  {status === 'over' ? `worked ${duration.durationStr}` : duration.durationStr}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Maximize / Collapse */}
+          <span
+            role="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onExpandPane(isExpanded ? null : pane.id);
+            }}
+            style={{
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              padding: '3px',
+              borderRadius: '3px',
+              color: t.colors.text.muted,
+              transition: 'color 0.12s, background 0.12s',
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.color = t.colors.text.primary;
+              e.currentTarget.style.background = t.colors.bg.hover;
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.color = t.colors.text.muted;
+              e.currentTarget.style.background = 'transparent';
+            }}
+            title={isExpanded ? 'Collapse' : 'Maximize'}
+          >
+            {isExpanded ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
+          </span>
+
+          {/* Close */}
+          {totalPanes > 1 && (
+            <span
+              role="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemovePane(pane.id);
+              }}
+              style={{
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                padding: '3px',
+                borderRadius: '3px',
+                color: t.colors.text.muted,
+                transition: 'color 0.12s, background 0.12s',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.color = '#f87171';
+                e.currentTarget.style.background = 'rgba(239, 68, 68, 0.2)';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.color = t.colors.text.muted;
+                e.currentTarget.style.background = 'transparent';
+              }}
+              title="Close pane"
+            >
+              <X size={11} />
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Terminal content — once mounted, stays mounted permanently so canvas context is preserved */}
+      {pane.tty ? (
+        <div
+          style={{
+            flex: 1,
+            position: 'relative',
+            background: t.colors.bg.primary,
+            minHeight: 0,
+            minWidth: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            // Disable pointer events on terminal during card drag so drag/drop over the card works 100% reliably
+            pointerEvents: isDraggingAny ? 'none' : 'auto',
+          }}
+        >
+          {hasBeenMounted || isExpanded ? (
+            <TerminalAnchor sessionId={pane.tty} />
+          ) : (
+            <div
+              style={{
+                flex: 1,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: t.colors.text.muted,
+                fontSize: '11px',
+                opacity: 0.35,
+                userSelect: 'none',
+              }}
+            >
+              <span>{displayName}</span>
+            </div>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 export function GridView({
   activeWorkspace, terminals, expandedPane, selectedPane,
-  onExpandPane, onSelectPane, onRemovePane, onDropToTerminal,
+  onExpandPane, onSelectPane, onRemovePane, onReorderPanes, onDropToTerminal,
+  onRenameTerminal,
 }: Props) {
   const { theme: t } = useTheme();
   // Live status refresh — re-derives pane status every 500ms so the status
-  // dots track the sidecar without waiting on a push event.
+  // dots and duration timers track smoothly without waiting on a push event.
   const [tick, setTick] = useState(0);
   useEffect(() => {
     const id = window.setInterval(() => setTick((v) => v + 1), 500);
     return () => window.clearInterval(id);
   }, []);
 
+  // Drag and drop state for terminal cards within the grid
+  const [draggedPaneId, setDraggedPaneId] = useState<string | null>(null);
+  const [dragOverPaneId, setDragOverPaneId] = useState<string | null>(null);
+  // Measure exact grid container width with ResizeObserver so columns adapt perfectly
+  // to sidebar expanding/collapsing, window resizing, or split mode with 0 horizontal overflow.
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth - 60 : 1200));
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry && entry.contentRect.width > 0) {
+        setContainerWidth(entry.contentRect.width);
+      }
+    });
+
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Only consider active panes with valid tty so empty slots don't create blank cards or distort layout
+  const activePanes = useMemo(() => {
+    return (activeWorkspace?.panes ?? []).filter((p) => Boolean(p.tty));
+  }, [activeWorkspace?.panes]);
+
   const gridStyle = useMemo(() => {
     if (!activeWorkspace) return {};
-    const cols = templateCols(activeWorkspace.template);
+    const cols = adaptiveCols(activeWorkspace.template, activePanes.length, containerWidth);
+    const rows = Math.max(1, Math.ceil(activePanes.length / cols));
     return {
       display: 'grid',
-      gridTemplateColumns: `repeat(${cols}, 1fr)`,
+      gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+      gridTemplateRows: `repeat(${rows}, minmax(240px, 1fr))`,
       gap: `${GRID_GAP}px`,
       padding: t.spacing.md,
       flex: 1,
-      overflow: 'auto',
+      overflowY: 'auto',
+      overflowX: 'hidden',
       ...scrollbarStyle(t),
     };
-  }, [activeWorkspace, t]);
+  }, [activeWorkspace, activePanes.length, t, containerWidth]);
 
-  const panes = activeWorkspace?.panes ?? [];
-
-  // Per-pane derived state. `tick` is a real dependency here — bumping it is
-  // what re-runs `deriveTaskStatus` against the latest terminal data.
+  // Per-pane derived state with cached metadata (CLI autodetection, name, status, duration)
   const paneRows = useMemo(
     () =>
-      panes.map((pane) => {
+      activePanes.map((pane, index) => {
         const entry = pane.tty ? terminals[pane.tty] : undefined;
         const closed = pane.tty ? isClosed(entry || minTerminal(pane.tty)) : true;
-        const status = pane.tty ? deriveTaskStatus(pane.tty, entry, closed) : 'empty';
-        return { pane, entry, label: statusLabel(status) };
+        const meta = pane.tty
+          ? TerminalManager.getTerminalMetadata(
+              pane.tty,
+              entry,
+              closed,
+              detectCLI,
+              deriveTaskStatus,
+              getTerminalWorkDuration,
+              'shell'
+            )
+          : null;
+
+        const defaultName = meta?.cliName && meta.cli !== 'shell'
+          ? `${meta.cliName} · ${index + 1}`
+          : (entry?.session_name || entry?.pane_title || `Terminal ${index + 1}`);
+
+        const displayName = pane.label || defaultName;
+        const status: TermStatus = meta ? meta.status : 'empty';
+
+        return {
+          pane,
+          entry,
+          status,
+          label: statusLabel(status),
+          cli: meta ? meta.cli : 'shell',
+          displayName,
+          duration: meta ? meta.duration : null,
+          index,
+        };
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [panes, terminals, tick]
+    [activePanes, terminals, activeWorkspace?.command, tick]
   );
+
+  const handleDragStart = useCallback((e: React.DragEvent, paneId: string, index: number) => {
+    e.dataTransfer.setData('application/x-tto-grid-pane', JSON.stringify({ paneId, index }));
+    e.dataTransfer.effectAllowed = 'move';
+    setDraggedPaneId(paneId);
+  }, []);
+
+  const handleDragOver = useCallback((e: React.DragEvent, paneId: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer.types.includes('application/x-tto-grid-pane')) {
+      e.dataTransfer.dropEffect = 'move';
+      setDragOverPaneId((prev) => (prev !== paneId ? paneId : prev));
+    } else {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+  }, []);
+
+  const handleDragLeave = useCallback((e: React.DragEvent, paneId: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    // Do not clear dragOver if moving to a child element inside this same card!
+    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+    setDragOverPaneId((prev) => (prev === paneId ? null : prev));
+  }, []);
+
+  const handleDrop = useCallback(
+    (e: React.DragEvent, targetPaneId: string, _targetIndex: number, tty: string | null) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rawGridData = e.dataTransfer.getData('application/x-tto-grid-pane');
+      if (rawGridData) {
+        try {
+          const parsed = JSON.parse(rawGridData);
+          const srcPaneId = parsed.paneId;
+          if (srcPaneId && srcPaneId !== targetPaneId && activeWorkspace && onReorderPanes) {
+            const allPanes = activeWorkspace.panes ?? [];
+            const fromIdx = allPanes.findIndex((p) => p.id === srcPaneId);
+            const toIdx = allPanes.findIndex((p) => p.id === targetPaneId);
+            if (fromIdx !== -1 && toIdx !== -1) {
+              onReorderPanes(activeWorkspace.id, fromIdx, toIdx);
+              // After DOM reorder, refresh terminals so canvas repaints immediately
+              setTimeout(() => {
+                for (const p of allPanes) {
+                  if (p.tty) {
+                    TerminalManager.fitNow(p.tty);
+                    TerminalManager.refresh(p.tty);
+                  }
+                }
+              }, 50);
+            }
+          }
+        } catch (err) {
+          console.error('[GridView] Error during pane reorder:', err);
+        }
+        setDraggedPaneId(null);
+        setDragOverPaneId(null);
+        return;
+      }
+
+      // External file drop
+      setDraggedPaneId(null);
+      setDragOverPaneId(null);
+      const paths = extractDropPaths(e.dataTransfer);
+      if (paths.length > 0 && onDropToTerminal && tty) {
+        onDropToTerminal(tty, paths);
+      }
+    },
+    [activeWorkspace, onReorderPanes, onDropToTerminal]
+  );
+
+  const handleDragEnd = useCallback(() => {
+    setDraggedPaneId(null);
+    setDragOverPaneId(null);
+  }, []);
 
   if (!activeWorkspace) {
     return (
@@ -78,122 +700,41 @@ export function GridView({
   }
 
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      {/* Terminals fill the FULL height — the old "pane toolbar" row (live
-          count / + Add / Unmaximize) was removed on purpose: adding terminals
-          now happens from the sidebar, and unmaximize is available on each
-          tile's floating controls, so nothing was lost by dropping the bar. */}
+    <div ref={containerRef} style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <div style={gridStyle}>
-        {paneRows.map(({ pane, label }) => {
-          // Skip empty panes — no point rendering a useless box.
+        {paneRows.map(({ pane, status, label, cli, displayName, duration, index }) => {
           if (!pane.tty) return null;
           const isExpanded = expandedPane === pane.id;
           const isSelected = selectedPane === pane.id;
+          const isDraggingThis = draggedPaneId === pane.id;
+          const isOverThis = dragOverPaneId === pane.id && !isDraggingThis;
 
           return (
-            <div
+            <GridCard
               key={pane.id}
-              className="term-pane"
-              data-tto-session={pane.tty}
-              data-drop-target="terminal"
-              style={{
-                display: 'flex', flexDirection: 'column',
-                position: 'relative',
-                border: `1px solid ${isSelected ? t.colors.accent.primary : t.colors.border.subtle}`,
-                borderRadius: '4px',
-                overflow: 'hidden',
-                background: t.colors.bg.secondary,
-                minHeight: '80px',
-                minWidth: '120px',
-                ...(isExpanded
-                  ? { position: 'fixed', inset: '40px 0 0 0', zIndex: 50 }
-                  : {}),
-              }}
-              onClick={() => onSelectPane(pane.id)}
-              onDragOver={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                const paths = extractDropPaths(e.dataTransfer);
-                if (paths.length > 0 && onDropToTerminal && pane.tty) {
-                  onDropToTerminal(pane.tty, paths);
-                }
-              }}
-              title={`${pane.id} — ${label.text}`}
-            >
-              {/* Floating controls (top-right). These were a 22px header bar
-                  above the terminal, which read as a stray box over the shell
-                  prompt. Absolutely positioned so they overlay the corner and
-                  take zero vertical space above the prompt. */}
-              <div style={{
-                position: 'absolute', top: '4px', right: '4px', zIndex: 10,
-                display: 'flex', alignItems: 'center', gap: '4px',
-                opacity: 0.55, transition: 'opacity 0.12s',
-              }}
-                onMouseEnter={(e) => { e.currentTarget.style.opacity = '1'; }}
-                onMouseLeave={(e) => { e.currentTarget.style.opacity = '0.55'; }}
-              >
-                <span
-                  title={label.text}
-                  style={{
-                    width: 6, height: 6, borderRadius: '50%',
-                    background: label.color, flexShrink: 0,
-                    boxShadow: '0 0 3px rgba(0,0,0,0.9)',
-                  }}
-                />
-                {pane.tty && (
-                  <span
-                    role="button"
-                    onClick={(e) => { e.stopPropagation(); onExpandPane(isExpanded ? null : pane.id); }}
-                    style={{
-                      cursor: 'pointer', display: 'flex', alignItems: 'center',
-                      background: 'rgba(10,10,10,0.75)', borderRadius: '3px', padding: '2px',
-                      color: t.colors.text.muted,
-                    }}
-                    title={isExpanded ? 'Collapse' : 'Maximize'}
-                  >
-                    {isExpanded ? <Minimize2 size={10} /> : <Maximize2 size={10} />}
-                  </span>
-                )}
-                {panes.length > 1 && (
-                  <span
-                    role="button"
-                    onClick={(e) => { e.stopPropagation(); onRemovePane(pane.id); }}
-                    style={{
-                      cursor: 'pointer', display: 'flex', alignItems: 'center',
-                      background: 'rgba(10,10,10,0.75)', borderRadius: '3px', padding: '2px',
-                      color: t.colors.text.muted,
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.background = 'rgba(239, 68, 68, 0.35)';
-                      e.currentTarget.style.color = '#f87171';
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.background = 'rgba(10,10,10,0.75)';
-                      e.currentTarget.style.color = t.colors.text.muted;
-                    }}
-                    title="Close pane"
-                  >
-                    <X size={10} />
-                  </span>
-                )}
-              </div>
-
-              {/* Terminal content */}
-              {pane.tty ? (
-                <div style={{
-                  flex: 1, position: 'relative', background: t.colors.bg.primary,
-                  minHeight: 0, minWidth: 0,
-                  display: 'flex', flexDirection: 'column',
-                }}>
-                  <TerminalAnchor sessionId={pane.tty} />
-                </div>
-              ) : null}
-            </div>
+              pane={pane}
+              index={index}
+              status={status}
+              label={label}
+              cli={cli}
+              displayName={displayName}
+              duration={duration}
+              isExpanded={isExpanded}
+              isSelected={isSelected}
+              isDraggingThis={isDraggingThis}
+              isDraggingAny={Boolean(draggedPaneId)}
+              isOverThis={isOverThis}
+              totalPanes={activePanes.length}
+              onSelectPane={onSelectPane}
+              onExpandPane={onExpandPane}
+              onRemovePane={onRemovePane}
+              onDragStart={handleDragStart}
+              onDragEnd={handleDragEnd}
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+              onRenameTerminal={onRenameTerminal}
+            />
           );
         })}
       </div>

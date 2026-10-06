@@ -4,7 +4,10 @@ export class GenericShellAdapter implements ICLIAdapter {
   id = 'shell' as const;
   name = 'Generic Shell';
 
-  detect(_bufferLines: string[], _processCli?: string, _ttyAgent?: string): boolean {
+  private lastProcessCli?: string;
+
+  detect(_bufferLines: string[], processCli?: string, _ttyAgent?: string): boolean {
+    this.lastProcessCli = processCli;
     return true; // Fallback matches any terminal
   }
 
@@ -20,18 +23,27 @@ export class GenericShellAdapter implements ICLIAdapter {
       if (!error && /(error|failed|fatal|command not found|exit code [1-9])/i.test(line)) {
         error = line;
       }
-      if (!recentAction && line.startsWith('$') || line.startsWith('%')) {
+      if (!recentAction && (line.startsWith('$') || line.startsWith('%'))) {
         recentAction = `Executed: ${line.substring(1).trim()}`;
       }
     }
 
+    const p = (this.lastProcessCli || '').toLowerCase().trim();
+    const effectiveCli = p && p !== 'zsh' && p !== 'bash' && p !== 'sh' && p !== 'unknown'
+      ? p
+      : 'shell';
+
+    const cliName = effectiveCli === 'shell'
+      ? 'Shell'
+      : (effectiveCli.charAt(0).toUpperCase() + effectiveCli.slice(1));
+
     return {
       detected: true,
-      cli: 'shell',
-      cliName: 'Shell',
+      cli: effectiveCli,
+      cliName,
       state: error ? 'error' : (waitingForInput ? 'idle' : 'running'),
-      taskTitle: 'Interactive Shell',
-      currentActivity: waitingForInput ? 'Ready for command' : 'Running process',
+      taskTitle: effectiveCli === 'shell' ? 'Interactive Shell' : `${cliName} Session`,
+      currentActivity: waitingForInput ? 'Ready for command' : `Running ${cliName}`,
       recentAction,
       error,
       waitingForInput,

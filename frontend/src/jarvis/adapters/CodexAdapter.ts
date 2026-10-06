@@ -5,13 +5,16 @@ export class CodexAdapter implements ICLIAdapter {
   name = 'Codex';
 
   detect(bufferLines: string[], processCli?: string, ttyAgent?: string): boolean {
+    if (this.detectBuffer(bufferLines)) return true;
     const p = (processCli || '').toLowerCase();
     const a = (ttyAgent || '').toLowerCase();
-    if (p.includes('codex') || a.includes('codex')) return true;
+    return p.includes('codex') || a.includes('codex');
+  }
 
-    // Scan terminal buffer
+  detectBuffer(bufferLines: string[]): boolean {
+    if (!bufferLines || bufferLines.length === 0) return false;
     const text = bufferLines.join('\n');
-    return /codex|openai-codex|codex-cli/i.test(text);
+    return /\bcodex\b|openai-codex|codex-cli|\bopenai\s+codex\b/i.test(text);
   }
 
   parse(bufferLines: string[], _currentContext?: Partial<SessionContext>): CLIAdapterResult {

@@ -5,12 +5,16 @@ export class GeminiAdapter implements ICLIAdapter {
   name = 'Gemini CLI';
 
   detect(bufferLines: string[], processCli?: string, ttyAgent?: string): boolean {
+    if (this.detectBuffer(bufferLines)) return true;
     const p = (processCli || '').toLowerCase();
     const a = (ttyAgent || '').toLowerCase();
-    if (p.includes('gemini') || a.includes('gemini')) return true;
+    return p.includes('gemini') || a.includes('gemini');
+  }
 
+  detectBuffer(bufferLines: string[]): boolean {
+    if (!bufferLines || bufferLines.length === 0) return false;
     const text = bufferLines.join('\n');
-    return /gemini-cli|google-genai|gemini\s+model|antigravity-cli/i.test(text);
+    return /gemini-cli|google-genai|\bgemini\s+model\b|\bgemini\s+cli\b/i.test(text);
   }
 
   parse(bufferLines: string[], _currentContext?: Partial<SessionContext>): CLIAdapterResult {

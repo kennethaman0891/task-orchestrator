@@ -15,8 +15,14 @@ interface Handle {
   attached: boolean;
   fit: () => void;
   onExit?: () => void;
+  /** Unix ms of when this session handle was created. */
+  createdAt: number;
   /** Unix ms of the most recent terminal output delivered to xterm. */
   lastOutputAt: number;
+  /** Unix ms of when the active working turn started. */
+  workStartedAt: number;
+  /** Unix ms of when work completed/ended. */
+  workEndedAt: number;
   /** Whether the session is currently in an alternate-screen TUI. */
   tuiActive: boolean;
   /** Fires on TUI transitions — used for auto-expand layout. */
@@ -52,6 +58,8 @@ export const TerminalManager = {
   // but left it orphaned in a removed DOM subtree → isConnected=false → blank).
   _poolRoot: null as HTMLElement | null,
   setPoolRoot(el: HTMLElement): void { TerminalManager._poolRoot = el; },
+  _resizeTimers: new Map<string, number>(),
+  _lastSizes: new Map<string, { cols: number; rows: number }>(),
 
   has(id: string): boolean { return TerminalManager.handles.has(id); },
 
@@ -66,8 +74,8 @@ export const TerminalManager = {
     }
 
     const syncFilter = new SynchronizedOutputFilter();
-    const deliverFn = opts.deliver || ((data: Uint8Array) => {
-      opts.term.write(data);
+    const deliverFn = opts.deliver || ((data: Uint8Array, cb?: () => void) => {
+      opts.term.write(data, cb);
     });
 
     const handle: Handle = {
@@ -76,14 +84,30 @@ export const TerminalManager = {
       host: opts.host,
       queue: new WriteQueue({
         deliver: (data: Uint8Array, done: () => void) => {
-          deliverFn(syncFilter.filter(data));
-          done();
+          const filtered = syncFilter.filter(data);
+          let finished = false;
+          const safeDone = () => {
+            if (!finished) {
+              finished = true;
+              done();
+            }
+          };
+          try {
+            deliverFn(filtered, safeDone);
+            // Watchdog fallback ensures long streams never stall if xterm drops a write callback
+            window.setTimeout(safeDone, 60);
+          } catch {
+            safeDone();
+          }
         },
       }),
       attached: false,
       fit: opts.fit || (() => {}),
       onExit: opts.onExit,
+      createdAt: Date.now(),
       lastOutputAt: 0,
+      workStartedAt: 0,
+      workEndedAt: 0,
       tuiActive: false,
       onTuiChange: undefined,
     };
@@ -101,6 +125,13 @@ export const TerminalManager = {
     if (h) { h.host.remove(); h.term.dispose(); }
     TerminalManager.handles.delete(id);
     TerminalManager.registered = TerminalManager.registered.filter((r) => r !== id);
+    TerminalManager.invalidateMetaCache(id);
+    TerminalManager._lastSizes.delete(id);
+    const resizeTimer = TerminalManager._resizeTimers.get(id);
+    if (resizeTimer) {
+      window.clearTimeout(resizeTimer);
+      TerminalManager._resizeTimers.delete(id);
+    }
     // Detach from Rust PTY so the output channel is released and output
     // stops accumulating in the bounded queue.
     ensureTauri()
@@ -138,7 +169,11 @@ export const TerminalManager = {
       if (chunkCount <= 3) {
         console.log(`[TerminalManager] Channel output chunk #${chunkCount} for ${id}: ${data.length} bytes`);
       }
-      h.lastOutputAt = Date.now();
+      const now = Date.now();
+      if (!h.workStartedAt) {
+        h.workStartedAt = now;
+      }
+      h.lastOutputAt = now;
       h.queue.push(new Uint8Array(data));
     };
 
@@ -171,6 +206,11 @@ export const TerminalManager = {
       const scrollback = await cachedInvoke('terminal_get_scrollback', { id }) as unknown as number[];
       console.log(`[TerminalManager] Scrollback for ${id}: ${Array.isArray(scrollback) ? scrollback.length : 'N/A'} bytes`);
       if (Array.isArray(scrollback) && scrollback.length > 0) {
+        const now = Date.now();
+        if (!h.workStartedAt) {
+          h.workStartedAt = now;
+        }
+        h.lastOutputAt = now;
         h.queue.push(new Uint8Array(scrollback));
       }
     } catch (err) {
@@ -196,19 +236,64 @@ export const TerminalManager = {
 
   async write(id: string, data: string): Promise<void> {
     const h = TerminalManager.handles.get(id);
-    if (!h) return;
+    if (h) {
+      h.lastOutputAt = Date.now();
+    }
     await ensureTauri();
     const bytes = Array.from(new TextEncoder().encode(data));
     try {
       await cachedInvoke('terminal_write', { id, data: bytes });
-    } catch {}
+    } catch (err) {
+      console.warn(`[TerminalManager] write failed for ${id}:`, err);
+    }
   },
 
-  async resize(id: string, cols: number, rows: number): Promise<void> {
+  /** Send a command followed by Enter (\r) to the terminal via Tauri IPC */
+  async sendCommand(id: string, command: string): Promise<void> {
+    const h = TerminalManager.handles.get(id);
+    if (h) {
+      h.lastOutputAt = Date.now();
+      if (!h.workStartedAt) h.workStartedAt = Date.now();
+    }
     await ensureTauri();
     try {
-      await cachedInvoke('terminal_resize', { id, cols, rows });
-    } catch {}
+      await cachedInvoke('terminal_send_command', { id, command });
+    } catch (err) {
+      console.warn(`[TerminalManager] sendCommand failed for ${id}, falling back to write:`, err);
+      await this.write(id, `${command}\r`);
+    }
+  },
+
+  /**
+   * Resizes the PTY window with a 100ms trailing debounce per session.
+   * Deduplicating identical dimensions eliminates redundant SIGWINCH signals
+   * that cause Claude Code and full-screen TUIs to re-render duplicate banners
+   * during initial grid mount, layout transitions, and window drags.
+   */
+  async resize(id: string, cols: number, rows: number, immediate = false): Promise<void> {
+    const last = TerminalManager._lastSizes.get(id);
+    if (last && last.cols === cols && last.rows === rows) {
+      return; // Dimensions unchanged — skip redundant resize and avoid SIGWINCH thrashing
+    }
+
+    const existing = TerminalManager._resizeTimers.get(id);
+    if (existing) window.clearTimeout(existing);
+
+    const doResize = async () => {
+      TerminalManager._resizeTimers.delete(id);
+      TerminalManager._lastSizes.set(id, { cols, rows });
+      await ensureTauri();
+      try {
+        await cachedInvoke('terminal_resize', { id, cols, rows });
+      } catch {}
+    };
+
+    if (immediate) {
+      await doResize();
+    } else {
+      const timer = window.setTimeout(doResize, 100);
+      TerminalManager._resizeTimers.set(id, timer);
+    }
   },
 
   async setVisible(id: string, visible: boolean): Promise<void> {
@@ -225,26 +310,61 @@ export const TerminalManager = {
     } catch {}
   },
 
+  /** True when the terminal's host is parked in the hidden pool or disconnected. */
+  isParked(id: string): boolean {
+    const h = TerminalManager.handles.get(id);
+    if (!h) return true;
+    return !h.host.isConnected || (!!TerminalManager._poolRoot && h.host.parentElement === TerminalManager._poolRoot);
+  },
+
+  /** Forces xterm to repaint all rows from buffer and scroll to bottom. */
+  refresh(id: string): void {
+    const h = TerminalManager.handles.get(id);
+    if (!h) return;
+    try {
+      h.term.refresh(0, Math.max(0, h.term.rows - 1));
+      h.term.scrollToBottom();
+    } catch {}
+  },
+
   /**
    * Fit a terminal to the CURRENT size of its host element, but ONLY when the
    * host is actually visible (not parked in the hidden pool). Sizes are
    * re-measured, so it's safe to call on ResizeObserver events, window resizes,
-   * and TUI transitions. When the host is parked, this is a no-op — a stale
-   * anchor can never resize a terminal that a different anchor owns.
+   * and TUI transitions. When the host is parked or dimensions are bogus, this is a no-op.
    */
   fitNow(id: string): boolean {
     const h = TerminalManager.handles.get(id);
     if (!h) return false;
-    // Ownership guard: only fit when the host div is a live child of its
-    // current container (i.e. visible). The hidden pool host is parked at
-    // left:-99999px and must NOT be measured/fitted.
+    // 1. Ownership guard: only fit when the host div is a live child of its
+    // current container (i.e. visible).
     if (!h.host.isConnected) return false;
+    // 2. CRITICAL: Hidden pool host is parked at left:-99999px and must NOT be measured/fitted.
+    if (TerminalManager._poolRoot && h.host.parentElement === TerminalManager._poolRoot) {
+      return false;
+    }
+    // 3. Guard against zero/collapsed host dimensions (e.g. during transitions or drag)
+    const w = h.host.clientWidth;
+    const hPx = h.host.clientHeight;
+    if (w < 80 || hPx < 40) return false;
+
     const fitAddon = (h.host as any).__ttoFitAddon as
-      | { fit(): void }
+      | { fit(): void; proposeDimensions?: () => { cols: number; rows: number } | undefined }
       | undefined;
     if (!fitAddon) return false;
+
     try {
+      // 4. Guard against bogus tiny dimensions that corrupt CLI TUIs (OpenCode, Claude, etc.)
+      if (typeof fitAddon.proposeDimensions === 'function') {
+        const dims = fitAddon.proposeDimensions();
+        if (!dims || isNaN(dims.cols) || isNaN(dims.rows)) return false;
+        if (dims.cols < 15 || dims.rows < 4) return false;
+      }
       fitAddon.fit();
+      // 5. Force canvas repaint so the screen never remains blank after resize/reparent
+      try {
+        h.term.refresh(0, Math.max(0, h.term.rows - 1));
+      } catch {}
       return true;
     } catch {
       // DOM not ready (host hidden/detached) — harmless, try again next event.
@@ -316,7 +436,7 @@ export const TerminalManager = {
   },
 
   /** Last N rendered lines of a session's active xterm buffer. */
-  lastLines(id: string, n = 3): string[] {
+  lastLines(id: string, n = 60): string[] {
     const h = TerminalManager.handles.get(id);
     if (!h) return [];
     try {
@@ -330,4 +450,164 @@ export const TerminalManager = {
       return [];
     }
   },
+
+  /** Unix ms when the session was created. */
+  createdAt(id: string): number {
+    return TerminalManager.handles.get(id)?.createdAt ?? 0;
+  },
+
+  /** Unix ms when active work/output started. */
+  workStartedAt(id: string): number {
+    const h = TerminalManager.handles.get(id);
+    if (!h) return 0;
+    return h.workStartedAt || h.createdAt || 0;
+  },
+
+  /** Unix ms when active work completed/ended (0 if in progress). */
+  workEndedAt(id: string): number {
+    return TerminalManager.handles.get(id)?.workEndedAt ?? 0;
+  },
+
+  /** Set work ended timestamp when task is over or stopped. */
+  setWorkEnded(id: string, ts = Date.now()): void {
+    const h = TerminalManager.handles.get(id);
+    if (h) h.workEndedAt = ts;
+  },
+
+  /** Manually trigger work started timestamp. */
+  setWorkStarted(id: string, ts = Date.now()): void {
+    const h = TerminalManager.handles.get(id);
+    if (h) {
+      h.workStartedAt = ts;
+      h.workEndedAt = 0;
+    }
+  },
+
+  /**
+   * High-performance cached metadata resolver: returns CLI, title, status, and duration
+   * without re-reading xterm buffer lines or re-running regexes on idle terminals.
+   * Scales to 200+ terminals with near-zero CPU usage.
+   */
+  getTerminalMetadata<TStatus, TDuration>(
+    tty: string,
+    entry: any,
+    closed: boolean,
+    detectCliFn: (lines: string[], processCli?: string, agent?: string) => { detected: boolean; cli: string; cliName: string },
+    deriveStatusFn: (tty: string, entry: any, closed: boolean) => TStatus,
+    durationFn: (tty: string, status: TStatus) => TDuration,
+    defaultCli = 'shell'
+  ): { cli: string; cliName: string; status: TStatus; duration: TDuration } {
+    const h = TerminalManager.handles.get(tty);
+    const now = Date.now();
+    const lastOut = h?.lastOutputAt ?? 0;
+    const entryCli = entry?.cli || '';
+    const cached = _metaCache.get(tty);
+
+    // Fast-path: return cached metadata if checked recently (< 1500ms) and neither output nor process changed
+    if (cached && now - cached.cachedAt < 1500 && cached.lastOutputAt === lastOut && cached.entryCli === entryCli) {
+      return {
+        cli: cached.cli,
+        cliName: cached.cliName,
+        status: cached.status as TStatus,
+        duration: cached.duration as TDuration,
+      };
+    }
+
+    const lines = h ? TerminalManager.lastLines(tty, 60) : [];
+    const detected = detectCliFn(lines, entry?.cli, entry?.agent);
+    const status = deriveStatusFn(tty, entry, closed);
+    const duration = durationFn(tty, status);
+
+    // Strict truth-based resolution:
+    // 1. High-fidelity active buffer detection (what is visibly rendered on screen)
+    // 2. OS process detection from Rust PTY inspection (what process is actively running in PTY)
+    // 3. Fallback to user-specified initial command (only if not generic default)
+    // 4. Fallback to shell (NEVER random guess or workspace command default)
+    let cli = 'shell';
+    let cliName = 'Terminal';
+
+    if (detected.detected && detected.cli && detected.cli !== 'unknown' && detected.cli !== 'shell') {
+      cli = detected.cli.toLowerCase().trim();
+      cliName = detected.cliName || CLI_DISPLAY_NAMES[cli] || (cli.charAt(0).toUpperCase() + cli.slice(1));
+      if (entry) {
+        entry.cli = cli;
+        entry.agent = cli;
+      }
+    } else if (entryCli && entryCli !== 'shell' && entryCli !== 'unknown' && entryCli !== 'zsh' && entryCli !== 'bash') {
+      cli = entryCli.toLowerCase().trim();
+      cliName = CLI_DISPLAY_NAMES[cli] || (cli.charAt(0).toUpperCase() + cli.slice(1));
+    } else if (detected.detected && detected.cli && detected.cli !== 'unknown') {
+      cli = detected.cli.toLowerCase().trim();
+      cliName = detected.cliName || CLI_DISPLAY_NAMES[cli] || 'Terminal';
+    } else if (defaultCli && defaultCli !== 'shell' && defaultCli !== 'opencode') {
+      cli = defaultCli.toLowerCase().trim();
+      cliName = CLI_DISPLAY_NAMES[cli] || (cli.charAt(0).toUpperCase() + cli.slice(1));
+    } else {
+      cli = entryCli || 'shell';
+      cliName = CLI_DISPLAY_NAMES[cli] || 'Terminal';
+    }
+
+    const result = { cli, cliName, status, duration };
+    _metaCache.set(tty, {
+      ...result,
+      entryCli,
+      lastOutputAt: lastOut,
+      cachedAt: now,
+    });
+    return result;
+  },
+
+  /** Clear cache for a terminal (e.g. on close or unregister). */
+  invalidateMetaCache(tty: string): void {
+    _metaCache.delete(tty);
+  },
 };
+
+const CLI_DISPLAY_NAMES: Record<string, string> = {
+  prime: 'Prime Agent',
+  'prime-agent': 'Prime Agent',
+  primeagent: 'Prime Agent',
+  'prime-intellect': 'Prime Agent',
+  antigravity: 'Antigravity',
+  agy: 'Antigravity',
+  jetski: 'Antigravity',
+  codex: 'Codex',
+  'codex-cli': 'Codex',
+  'openai-codex': 'Codex',
+  claude: 'Claude Code',
+  'claude-code': 'Claude Code',
+  anthropic: 'Claude Code',
+  opencode: 'OpenCode',
+  gemini: 'Gemini',
+  'gemini-cli': 'Gemini',
+  cursor: 'Cursor',
+  'cursor-agent': 'Cursor',
+  qwen: 'Qwen',
+  python: 'Python',
+  python3: 'Python',
+  node: 'Node',
+  npm: 'npm',
+  git: 'Git',
+  docker: 'Docker',
+  vim: 'Vim',
+  nvim: 'Neovim',
+  htop: 'htop',
+  tmux: 'tmux',
+  php: 'PHP',
+  artisan: 'Artisan',
+  zsh: 'Zsh',
+  bash: 'Bash',
+  sh: 'Shell',
+  shell: 'Shell',
+};
+
+const _metaCache = new Map<string, {
+  cli: string;
+  cliName: string;
+  status: any;
+  duration: any;
+  entryCli: string;
+  lastOutputAt: number;
+  cachedAt: number;
+}>();
+

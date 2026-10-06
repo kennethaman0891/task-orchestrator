@@ -93,34 +93,39 @@ export default function App() {
     setTerminalNameDraft(currentLabel);
   }, []);
 
+  const handleRenameTerminalDirect = useCallback((idOrTty: string, newLabel: string) => {
+    const label = newLabel.trim();
+    if (!label) return;
+    setWorkspaces((prev) => {
+      const next = prev.map((w) => ({
+        ...w,
+        panes: w.panes.map((p) => (p.id === idOrTty || p.tty === idOrTty ? { ...p, label } : p)),
+        idePanes: w.idePanes?.map((p) => (p.id === idOrTty || p.tty === idOrTty ? { ...p, label } : p)),
+      }));
+      saveWorkspaces(next);
+      return next;
+    });
+    sessionContextStore.renameTerminal(idOrTty, label);
+    setNativeSessions((prev) =>
+      prev.map((s) => (s.id === idOrTty || s.tty === idOrTty ? { ...s, title: label } : s))
+    );
+    if (isTauri()) {
+      tauri.setTitle(idOrTty, label).catch(() => {});
+    }
+  }, []);
+
   const commitRenameTerminal = useCallback((tty: string) => {
     const label = terminalNameDraft.trim();
     if (label) {
-      setWorkspaces((prev) =>
-        prev.map((w) => ({
-          ...w,
-          panes: w.panes.map((p) => (p.tty === tty ? { ...p, label } : p)),
-        })));
-      sessionContextStore.renameTerminal(tty, label);
+      handleRenameTerminalDirect(tty, label);
     }
     setEditingTerminalId(null);
     setTerminalNameDraft('');
-  }, [terminalNameDraft]);
+  }, [terminalNameDraft, handleRenameTerminalDirect]);
 
   const cancelRenameTerminal = useCallback(() => {
     setEditingTerminalId(null);
     setTerminalNameDraft('');
-  }, []);
-
-  const handleRenameTerminalDirect = useCallback((tty: string, newLabel: string) => {
-    const label = newLabel.trim();
-    if (!label) return;
-    setWorkspaces((prev) =>
-      prev.map((w) => ({
-        ...w,
-        panes: w.panes.map((p) => (p.tty === tty ? { ...p, label } : p)),
-      })));
-    sessionContextStore.renameTerminal(tty, label);
   }, []);
 
   // ── Workspace-level UI state ──
@@ -464,6 +469,21 @@ export default function App() {
     if (tty && focusedTerminal === tty) setFocusedTerminal(null);
   }, [workspaces, focusedTerminal]);
 
+  // ── Reorder panes within grid via drag-and-drop ────────────────────
+  const handleReorderPanes = useCallback((workspaceId: string, fromIndex: number, toIndex: number) => {
+    if (fromIndex === toIndex) return;
+    setWorkspaces((prev) =>
+      prev.map((w) => {
+        if (w.id !== workspaceId) return w;
+        const newPanes = [...w.panes];
+        if (fromIndex < 0 || fromIndex >= newPanes.length || toIndex < 0 || toIndex >= newPanes.length) return w;
+        const [moved] = newPanes.splice(fromIndex, 1);
+        newPanes.splice(toIndex, 0, moved);
+        return { ...w, panes: newPanes };
+      })
+    );
+  }, []);
+
   // ── Close a terminal by tty (sidebar) — kills the PTY and drops its pane ──
   const handleCloseTerminal = useCallback((tty: string) => {
     const pane = workspaces
@@ -799,7 +819,7 @@ export default function App() {
               dropChips={dropChips}
               onDismissChip={handleDismissChip}
               onClearChips={handleClearChips}
-              onRenameTerminal={startRenameTerminal}
+              onRenameTerminal={handleRenameTerminalDirect}
             />
           )}
           {view === 'grid' && (
@@ -814,7 +834,9 @@ export default function App() {
               onToast={showToast}
               onOpenFile={handleOpenFile}
               onRemovePane={handleRemovePane}
+              onReorderPanes={handleReorderPanes}
               onDropToTerminal={handleDropToTerminal}
+              onRenameTerminal={handleRenameTerminalDirect}
             />
           )}
           {view === 'wizard' && (

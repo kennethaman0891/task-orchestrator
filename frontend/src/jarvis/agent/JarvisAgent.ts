@@ -153,7 +153,11 @@ export class JarvisAgent {
     }
 
     this.status = 'WORKING';
-    await TerminalManager.write(this.terminalId, `${cmd}\n`);
+    try {
+      await TerminalManager.sendCommand(this.terminalId, cmd);
+    } catch {
+      await TerminalManager.write(this.terminalId, `${cmd}\r`);
+    }
     this.lastAction = `Executed: ${cmd}`;
     this.addTimelineItem(`Ran command: ${cmd}`, 'action');
     eventBus.emit(
@@ -193,7 +197,11 @@ export class JarvisAgent {
     this.pendingApproval = undefined;
     this.status = 'WORKING';
     if (command) {
-      await TerminalManager.write(this.terminalId, `${command}\n`);
+      try {
+        await TerminalManager.sendCommand(this.terminalId, command);
+      } catch {
+        await TerminalManager.write(this.terminalId, `${command}\r`);
+      }
       this.addTimelineItem(`Approved & executed: ${command}`, 'action');
     }
     this.onChange?.();
@@ -228,9 +236,9 @@ export class JarvisAgent {
     let res: boolean;
     // If CLI is waiting for prompt, send a continuation prompt
     if (this.workingMemory.cli.toLowerCase().includes('claude') || this.workingMemory.cli.toLowerCase().includes('codex') || this.workingMemory.cli.toLowerCase().includes('opencode')) {
-      res = await this.sendInput('continue\n');
+      res = await this.sendInput('continue\r');
     } else {
-      res = await this.sendInput('\n');
+      res = await this.sendInput('\r');
     }
     this.onChange?.();
     return res;

@@ -3,13 +3,17 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 export type DetectedCLI =
+  | 'antigravity'
+  | 'agy'
+  | 'cursor'
   | 'codex'
   | 'claude'
   | 'gemini'
   | 'opencode'
   | 'qwen'
   | 'shell'
-  | 'unknown';
+  | 'unknown'
+  | string;
 
 export type TerminalState =
   | 'idle'
