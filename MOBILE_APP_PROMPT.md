@@ -1,4 +1,4 @@
-# TTO Mobile App — Google AI Studio / Gemini Prompt (v1)
+# Task Orchestrator Mobile App — Google AI Studio / Gemini Prompt (v1)
 
 > Paste the entire section between the `=== PROMPT START ===` and `=== PROMPT END ===`
 > markers into a fresh Google AI Studio conversation with Gemini 2.5 Pro (or another
@@ -10,7 +10,7 @@
 === PROMPT START ===
 
 You are a senior React Native / TypeScript engineer. I am going to ask you to build
-a production-grade mobile client for my existing remote-terminal system, TTO
+a production-grade mobile client for my existing remote-terminal system, Task Orchestrator
 (Terminal Task Orchestration). The desktop backend ALREADY EXISTS and is fully
 working — you are building ONLY the mobile client + a thin web fallback. Do not
 redesign the backend, do not invent a new protocol, and do not change anything the
@@ -18,7 +18,7 @@ attached spec defines. Follow the attached spec exactly.
 
 ## 1. SYSTEM CONTEXT (what already exists)
 
-- A desktop app "TTO" (Tauri/Rust) runs on the user's home PC. It runs real
+- A desktop app "Task Orchestrator" (Tauri/Rust) runs on the user's home PC. It runs real
   terminals, manages tasks/agents, and reads/writes files in a workspace.
 - The desktop keeps an OUTBOUND persistent WSS connection to a central gateway
   server (TypeScript/Node). Outbound means: no port forwarding, no static IP, no
@@ -186,10 +186,10 @@ Attach these exact files from the repo to the AI Studio conversation:
 2. Run `cd mobile && npm install` — fix any version issues the model may have
    left (models are commonly ~2 patch versions behind on Expo SDK).
 3. Smoke test against your LOCAL gateway first:
-   `cd gateway && TTO_GATEWAY_TLS_CERT= TTO_GATEWAY_TLS_KEY= npm start`
+   `cd gateway && Task Orchestrator_GATEWAY_TLS_CERT= Task Orchestrator_GATEWAY_TLS_KEY= npm start`
    then point the app at `http://<your-lan-ip>:8787` for dev.
 4. Then deploy the gateway to a public host (TLS + Postgres), set
-   `TTO_GATEWAY_PUBLIC_URL`, and test over cellular.
+   `Task Orchestrator_GATEWAY_PUBLIC_URL`, and test over cellular.
 
 ## Quick architecture recap (the part to mirror in your own words when prompting)
 

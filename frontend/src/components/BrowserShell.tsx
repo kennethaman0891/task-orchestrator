@@ -50,7 +50,7 @@ export function BrowserShell() {
   const editRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    document.title = targetUrl ? `TTO Browser — ${targetUrl}` : 'TTO Browser';
+    document.title = targetUrl ? `Task Orchestrator Browser — ${targetUrl}` : 'Task Orchestrator Browser';
   }, [targetUrl]);
 
   // (Re)create the child webview whenever the target URL changes — including
@@ -186,15 +186,15 @@ export function BrowserShell() {
             onClick={startEdit}
             title="Click to edit the address"
           >
-            {targetUrl ? `Browser — ${displayUrl}` : 'TTO Browser'}
+            {targetUrl ? `Browser — ${displayUrl}` : 'Task Orchestrator Browser'}
           </button>
         )}
         <button type="button" className="bshell-inspect" onClick={openInspect} title="Open Web Inspector for this page">
           Inspect
         </button>
         <div className="bshell-brand" data-tauri-drag-region>
-          <img src="/desktop-icon.png" alt="TTO" className="bshell-logo" draggable={false} />
-          <span className="bshell-word">TTO</span>
+          <img src="/desktop-icon.png" alt="Task Orchestrator" className="bshell-logo" draggable={false} />
+          <span className="bshell-word">Task Orchestrator</span>
         </div>
       </header>
       <div className="bshell-body">

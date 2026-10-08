@@ -330,3 +330,6 @@ export function launchCli(tty: string, command: string): Promise<{ ok: boolean }
     body: JSON.stringify({ command }),
   }).then((r) => handle(r));
 }
+
+// Export internal helpers for use by other modules (e.g., collab.ts)
+export { fetchWithTimeout, handle };

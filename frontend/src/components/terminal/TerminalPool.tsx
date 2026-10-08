@@ -101,7 +101,6 @@ export function TerminalPool({ sessionIds }: PoolProps) {
     (async () => {
       try {
         const { Terminal } = await import('@xterm/xterm');
-        const { CanvasAddon } = await import('@xterm/addon-canvas');
         const { Unicode11Addon } = await import('@xterm/addon-unicode11');
 
         let createdCount = 0;
@@ -139,6 +138,13 @@ export function TerminalPool({ sessionIds }: PoolProps) {
             cols: 80,
             rows: 25,
             theme: buildXtermTheme(t),
+            // TUI/Full-screen app support (Claude Code, vim, htop, etc.)
+            convertEol: true,
+            macOptionIsMeta: true,
+            minimumContrastRatio: 1,
+            disableStdin: false,
+            allowTransparency: true,
+            drawBoldTextInBrightColors: true,
           });
 
           const fitAddon = new FitAddon();
@@ -160,29 +166,8 @@ export function TerminalPool({ sessionIds }: PoolProps) {
 
           term.open(host);
 
-          // WebKit allows only 16-32 hardware canvas contexts per webview.
-          // Using CanvasAddon for the first 16 terminals, and xterm's lightweight
-          // native DOM renderer for the rest prevents GPU context crashes and memory exhaustion.
-          if (TerminalManager.handles.size < 16) {
-            try {
-              const canvasAddon = new CanvasAddon();
-              if (typeof (canvasAddon as any).onContextLoss === 'function') {
-                (canvasAddon as any).onContextLoss((e: any) => {
-                  console.warn(`[TerminalPool] Canvas context lost for ${sessionId}, disposing canvas addon`);
-                  e?.preventDefault?.();
-                  try { canvasAddon.dispose(); } catch {}
-                });
-              }
-              host.addEventListener('contextlost', (e: Event) => {
-                console.warn(`[TerminalPool] DOM canvas context lost for ${sessionId}, falling back`);
-                e.preventDefault();
-                try { canvasAddon.dispose(); } catch {}
-              }, { capture: true });
-              term.loadAddon(canvasAddon);
-            } catch (e) {
-              console.warn(`[TerminalPool] CanvasAddon failed for ${sessionId}, using DOM renderer:`, e);
-            }
-          }
+          // Use DOM renderer for all terminals to ensure proper ANSI color rendering.
+          // CanvasAddon has known issues with color rendering in some environments.
 
           // Unicode 11 addon for accurate glyph widths
           try {
@@ -267,6 +252,48 @@ export function TerminalPool({ sessionIds }: PoolProps) {
   // Expose TerminalManager globally for debugging
   useEffect(() => {
     (window as any).__ttoTerminalManager = TerminalManager;
+    // Per-terminal diagnostics for stuck-terminal investigations:
+    //   (window as any).__ttoDiag()
+    // returns queued bytes/chunks, last-output age, TUI alt-screen state,
+    // parked/connected/attached flags for every xterm handle.
+    (window as any).__ttoDiag = () => TerminalManager.diag();
+  }, []);
+
+  // ── Repaint nudge on return from background ─────────────────────────
+  // WebKit throttles rAF/canvas while the app is backgrounded (Space
+  // switch, Mission Control, another app on top). xterm's renderer layer
+  // can sit on a stale frame while its buffer keeps updating — the classic
+  // "OpenCode UI looks stuck" symptom. Nothing repaints on return unless
+  // the user switches terminals or resizes. On visibility/focus return we
+  // nudge every attached terminal: pure repaint (refresh + scrollToBottom)
+  // plus a guarded fit. Zero PTY impact — no write, no SIGWINCH.
+  useEffect(() => {
+    let lastNudgeAt = 0;
+    const nudge = (source: string) => {
+      const now = Date.now();
+      if (now - lastNudgeAt < 500) return; // coalesce focus+visibility bursts
+      lastNudgeAt = now;
+      // Guarded fit first (no-op when geometry unchanged → no SIGWINCH),
+      // then a pure-repaint nudge on every attached terminal.
+      for (const h of TerminalManager.all()) {
+        if (h.host.isConnected) TerminalManager.fitNow(h.sessionId);
+      }
+      const count = TerminalManager.nudgeAll();
+      if (count > 0) {
+        console.log(`[TerminalPool] repaint nudge (${source}): ${count} attached terminals refreshed`);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') nudge('visibilitychange');
+    };
+    const onFocus = () => nudge('window focus');
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   return (

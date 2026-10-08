@@ -1,4 +1,4 @@
-# tto-web — Security Review & Remediation
+# Task Orchestrator-web — Security Review & Remediation
 
 **Date:** 2026-08-25
 **Scope:** Full codebase at `~/tto-web` — FastAPI/WebSocket backend (`backend/`), WebSocket agent (`agent/`), remote-control layer (`backend/remote/` — Telegram + WhatsApp/OpenWA), and the Tauri v2 desktop app (`frontend/`, `frontend/src-tauri/`).
@@ -22,7 +22,7 @@ All changes are in Python (`backend/`) and were verified with `python -m py_comp
 
 | # | Severity | Issue | Fix | File |
 |---|----------|-------|-----|------|
-| 1 | **Critical** | CORS was `allow_origins=["*"]` on a server that executes commands → any website you visit could drive the API on `localhost:8765`. | Default to an explicit localhost/Tauri allowlist; added an Origin-guard middleware that rejects cross-origin **state-changing** requests. Override via `TTO_CORS_ORIGINS`. | `main.py` |
+| 1 | **Critical** | CORS was `allow_origins=["*"]` on a server that executes commands → any website you visit could drive the API on `localhost:8765`. | Default to an explicit localhost/Tauri allowlist; added an Origin-guard middleware that rejects cross-origin **state-changing** requests. Override via `Task Orchestrator_CORS_ORIGINS`. | `main.py` |
 | 2 | **High** | WebSocket endpoints (`/ws`, `/ws/term/{id}`, `/ws/command-relay`, `/ws/terminal/{tty}`) called `accept()` with no Origin check. WebSockets are **not** covered by CORS, so any page could open a socket and drive terminals. | Added `_ws_origin_ok()` guard to all four endpoints (same policy: reject disallowed Origin, allow missing Origin for native clients). | `main.py` |
 | 3 | **High** | AppleScript injection: `tty` was interpolated raw into `osascript` in `_find_window_by_tty` / `_find_tab_by_tty`. `tty` is client-influenced (the `/ws/terminal/{tty}` path). | Added `_valid_tty()` — rejects anything outside `[A-Za-z0-9/_.-]`, so quotes/newlines can't break out of the script. | `main.py` |
 | 4 | **High** | Shell injection: `cwd` was interpolated unquoted into `cd {cwd} && tmux …` run via AppleScript `do script`. | `shlex.quote(cwd)`. | `main.py` |
@@ -41,7 +41,7 @@ All changes are in Python (`backend/`) and were verified with `python -m py_comp
 The default allowlist is: `tauri://localhost`, `https://tauri.localhost`, `http://localhost:1420/1421`, `http://127.0.0.1:1420/1421`, `http://localhost:8765`, `http://127.0.0.1:8765`. This covers the production Tauri app, the Vite dev server (port 1421, confirmed from `vite.config`), and the dashboard served directly from the backend.
 
 - **Requests with no `Origin` header still pass** — that's deliberate, so the native Rust relay, the Python agent, and `curl` keep working.
-- If anything ever fails to connect, the escape hatch is one line: set `TTO_CORS_ORIGINS` to a comma-separated list of origins, or `TTO_CORS_ORIGINS=*` to restore the old permissive behavior.
+- If anything ever fails to connect, the escape hatch is one line: set `Task Orchestrator_CORS_ORIGINS` to a comma-separated list of origins, or `Task Orchestrator_CORS_ORIGINS=*` to restore the old permissive behavior.
 
 ### Classifier — what I intentionally did **not** change
 
@@ -57,7 +57,7 @@ The default allowlist is: `tauri://localhost`, `https://tauri.localhost`, `http:
 - **`OPENWA_WEBHOOK_SECRET` (line 6)** — currently a weak, guessable string (`tto-…-2026`). Replace with a long random value, e.g. `python3 -c "import secrets; print(secrets.token_urlsafe(32))"`, and set the same value in your OpenWA webhook config.
 - **`TELEGRAM_ALLOWED_USER_IDS` (line 15)** — your Telegram user ID (personal identifier). Fine to keep; just be aware it's PII if you ever share the file.
 
-These are only active when `TTO_TELEGRAM_ENABLED` / `OPENWA_ENABLED` are on — but rotate regardless if exposure is possible.
+These are only active when `Task Orchestrator_TELEGRAM_ENABLED` / `OPENWA_ENABLED` are on — but rotate regardless if exposure is possible.
 
 ---
 
@@ -83,7 +83,7 @@ These were flagged during review of `frontend/src-tauri/`. I did **not** change 
 - **`/api/shutdown` and the file read/write endpoints** are unauthenticated by design. They're now protected from cross-site browser abuse, but any local client can still call them. Acceptable for local-only; revisit if you expose the server.
 - **`/queue` / `/next` are unclassified** (see §1). Consider an opt-in "strict remote" mode that classifies queued descriptions if you ever share remote access.
 - **`/api/project/upload` reads the whole request body into memory before the 500 MB size check** — a large upload is a memory-pressure DoS. Low priority locally; stream-to-disk with a running cap if you harden it.
-- **Never set `TTO_HOST=0.0.0.0`** unless you intend LAN exposure — that turns every "local-only" assumption above into a network-facing one. The default (`127.0.0.1`) is correct.
+- **Never set `Task Orchestrator_HOST=0.0.0.0`** unless you intend LAN exposure — that turns every "local-only" assumption above into a network-facing one. The default (`127.0.0.1`) is correct.
 
 ---
 
@@ -101,7 +101,7 @@ All backend + agent Python files were compile-checked clean, and the new helpers
 
 ```
 # add your origin, or fully restore old behavior:
-export TTO_CORS_ORIGINS="*"
+export Task Orchestrator_CORS_ORIGINS="*"
 ```
 
 **Reverting** any single fix is localized — each change is a small, self-contained block with an explanatory comment starting near the cited line.

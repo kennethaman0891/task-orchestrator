@@ -88,7 +88,7 @@
 - User typing `/status` in WhatsApp
 - Showing terminal status reply
 - Quick shot of QR code for pairing
-**Voiceover/Text:** "Control tto remotely from your phone via WhatsApp or Telegram. Check status, run commands, get notifications — all from anywhere."
+**Voiceover/Text:** "Control Task Orchestrator remotely from your phone via WhatsApp or Telegram. Check status, run commands, get notifications — all from anywhere."
 
 ---
 
@@ -120,7 +120,7 @@
 - Website URL: github.com/kennethaman0891/tto
 - "Download for macOS & Windows" badge
 - Final shot of the app in use
-**Voiceover/Text:** " TTO — The terminal task orchestrator for modern AI-powered development. Download free at GitHub."
+**Voiceover/Text:** " Task Orchestrator — The terminal task orchestrator for modern AI-powered development. Download free at GitHub."
 
 ---
 

@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="frontend/public/desktop-icon.png" alt="tto icon" width="80" />
+<img src="frontend/public/desktop-icon.png" alt="Task Orchestrator icon" width="80" />
 
-# tto
+# Task Orchestrator
 
 ### Terminal Task Orchestrator
 
@@ -18,7 +18,7 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE-APACHE)
 [![License: GPL v3](https://img.shields.io/badge/License-GPL_v3-red.svg)](LICENSE-GPL-3.0)
 
-<img src="frontend/public/screenshots/hero_banner.png" alt="tto Terminal Task Orchestrator" width="600" />
+<img src="frontend/public/screenshots/hero_banner.png" alt="Task Orchestrator Terminal Task Orchestrator" width="600" />
 
 </div>
 
@@ -112,9 +112,9 @@ open /Applications/Task Orchestrator.app
 ---
 
 
-## 🔥 What is tto?
+## 🔥 What is Task Orchestrator?
 
-tto solves **one painful problem**: you have 30+ terminals open, each running an AI coding agent (opencode, Claude Code, Codex, Gemini CLI), and you can't remember which terminal is doing what.
+Task Orchestrator solves **one painful problem**: you have 30+ terminals open, each running an AI coding agent (opencode, Claude Code, Codex, Gemini CLI), and you can't remember which terminal is doing what.
 
 It gives you a **single native desktop window** that brings order to the chaos:
 
@@ -137,7 +137,7 @@ It gives you a **single native desktop window** that brings order to the chaos:
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
-│                       tto Desktop App                           │
+│                       Task Orchestrator Desktop App                           │
 │                                                                 │
 │   ┌──────────────────┐    ┌──────────────┐    ┌─────────────┐  │
 │   │  Terminal        │    │  Code        │    │  Workspace  │  │
@@ -228,9 +228,9 @@ It gives you a **single native desktop window** that brings order to the chaos:
 
 ### Remote Control (Optional)
 
-- Control tto from **WhatsApp** (via OpenWA) or **Telegram**.
+- Control Task Orchestrator from **WhatsApp** (via OpenWA) or **Telegram**.
 - Send terminal commands, check status, get task notifications.
-- All remote vars are optional — tto works perfectly with nothing set.
+- All remote vars are optional — Task Orchestrator works perfectly with nothing set.
 
 ---
 
@@ -387,19 +387,19 @@ All configuration is via environment variables. See [`.env.example`](.env.exampl
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `TTO_REMOTE_ENABLED` | `false` | Enable remote control subsystem |
+| `Task Orchestrator_REMOTE_ENABLED` | `false` | Enable remote control subsystem |
 | `OPENWA_ENABLED` | `false` | Enable WhatsApp transport |
-| `TTO_TELEGRAM_ENABLED` | `false` | Enable Telegram bot transport |
+| `Task Orchestrator_TELEGRAM_ENABLED` | `false` | Enable Telegram bot transport |
 | `OPENWA_BASE_URL` | `http://127.0.0.1:2785` | OpenWA service URL |
 | `OPENWA_API_KEY` | — | OpenWA authentication key |
 | `TELEGRAM_BOT_TOKEN` | — | Telegram bot token from @BotFather |
-| `TTO_REMOTE_RATE_LIMIT` | `30` | Max commands per sender per minute |
+| `Task Orchestrator_REMOTE_RATE_LIMIT` | `30` | Max commands per sender per minute |
 
 ---
 
 ## 🔒 Security
 
-tto executes shell commands by design — that's the product. Security measures focus on **containing** that power:
+Task Orchestrator executes shell commands by design — that's the product. Security measures focus on **containing** that power:
 
 - **CORS lockdown** — localhost/Tauri allowlist only (no `*`)
 - **WebSocket Origin guards** — rejects cross-origin socket connections

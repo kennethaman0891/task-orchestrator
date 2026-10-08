@@ -7,7 +7,7 @@
 'use client';
 
 import {
-  useCallback, useEffect, useMemo, useRef, useState,
+  useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense,
 } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
 import { isTauri, tauri, listenEvent } from '@/lib/tauri';
@@ -37,6 +37,16 @@ import { shellQuotePath } from '@/terminal/dropPaths';
 import { TerminalManager } from '@/terminal/TerminalManager';
 import { sessionContextStore } from '@/jarvis/contextStore';
 import { X } from 'lucide-react';
+// Developer City: lazy so the R3F/three payload only loads when the view opens.
+const CityView = lazy(() =>
+  import('@/city/CityView').then((m) => ({ default: m.CityView })),
+);
+// Collab: lazy so the collab payload only loads when the view opens.
+const ColabView = lazy(() =>
+  import('@/components/ColabView').then((m) => ({ default: m.CollabView })),
+);
+void ColabView; // suppress unused warning
+import type { Project } from '@/city/types';
 
 export default function App() {
   const { theme: t } = useTheme();
@@ -50,6 +60,8 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [focusedTerminal, setFocusedTerminal] = useState<string | null>(null);
   const [nativeSessions, setNativeSessions] = useState<NativeSessionEntry[]>([]);
+  // Collab: per-workspace active usernames (from sidecar presence)
+  const [collabActivity, setCollabActivity] = useState<Record<string, string[]>>({});
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
   // True ONLY once terminal_list returned a valid array. `[]` is a legitimate
   // answer ("no sessions exist"); a rejected invoke is not — we must never
@@ -280,6 +292,45 @@ export default function App() {
     })();
   }, []);
 
+  // ── Collab: fetch live presence from sidecar ──
+  useEffect(() => {
+    if (!isTauri()) return;
+    let cancelled = false;
+    const fetchPresence = async () => {
+      try {
+        const base = `http://127.0.0.1:${8765}`;
+        const res = await fetch(`${base}/api/collab/presence`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled) return;
+        // Build per-workspace activity map from presence
+        // For now, all online users are shown in all workspaces they have access to
+        // A more sophisticated version would check per-user allowed_workspaces
+        const activity: Record<string, string[]> = {};
+        for (const user of data.users || []) {
+          if (user.username !== 'owner') {
+            // Add to all workspaces for simplicity
+            for (const ws of workspaces) {
+              if (!activity[ws.id]) activity[ws.id] = [];
+              if (!activity[ws.id].includes(user.username)) {
+                activity[ws.id].push(user.username);
+              }
+            }
+          }
+        }
+        setCollabActivity(activity);
+      } catch {
+        // Silent - presence is optional
+      }
+    };
+    fetchPresence();
+    const interval = setInterval(fetchPresence, 10000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [isTauri(), workspaces]);
+
   // ── Unified terminals: merge Rust native sessions + sidecar data ──
   const unifiedTerminals: Record<string, UnifiedTerminal> = useMemo(() => {
     const map: Record<string, UnifiedTerminal> = {};
@@ -331,6 +382,8 @@ export default function App() {
 
     return map;
   }, [nativeSessions, sidecarTerminals]);
+
+
 
   // ── All session IDs for terminal pool (canonical key = Rust session ID) ──
   const allSessionIds = useMemo(() => {
@@ -418,6 +471,33 @@ export default function App() {
     setView('workspace');
   }, []);
 
+  // ── Developer City hand-offs ─────────────────────────────────────────────
+  const cityContinue = useCallback((proj: Project) => {
+    // Prefer an existing live session inside this project's folder.
+    const key = Object.keys(unifiedTerminals).find((k) => {
+      const e = unifiedTerminals[k];
+      const cwd = e.cwd || '';
+      return cwd !== '' && (e.is_live || e.session_id) &&
+        (cwd === proj.path || cwd.startsWith(proj.path + '/') || proj.path.startsWith(cwd));
+    });
+    if (key) {
+      setFocusedTerminal(key);
+      setView('workspace');
+      return;
+    }
+    // No session yet: open a fresh workspace pinned to the project path.
+    handleCreateWorkspace({ projectPath: proj.path, template: 1 });
+  }, [unifiedTerminals, handleCreateWorkspace]);
+
+  const cityNewSession = useCallback((proj: Project) => {
+    handleCreateWorkspace({ projectPath: proj.path, template: 1 });
+  }, [handleCreateWorkspace]);
+
+  const cityOpenTerminal = useCallback((terminalId: string) => {
+    setFocusedTerminal(terminalId);
+    setView('workspace');
+  }, []);
+
   const handleCloseWorkspace = useCallback((id: string) => {
     setWorkspaces((prev) => {
       const next = prev.filter((w) => w.id !== id);
@@ -428,6 +508,20 @@ export default function App() {
 
   const handleRenameWorkspace = useCallback((id: string, name: string) => {
     setWorkspaces((prev) => prev.map((w) => w.id === id ? { ...w, name } : w));
+  }, []);
+
+  // Upload / clear a workspace's icon (data URL). Mirrored onto the city
+  // building by useWorkspaceSync; persisted with the workspace list.
+  const handleSetWorkspaceLogo = useCallback((id: string, logo: string | null) => {
+    setWorkspaces((prev) =>
+      prev.map((w) => {
+        if (w.id !== id) return w;
+        const next = { ...w };
+        if (logo) next.logo = logo;
+        else delete next.logo;
+        return next;
+      }),
+    );
   }, []);
 
   const handleSetProjectPath = useCallback((id: string, path: string) => {
@@ -734,6 +828,7 @@ export default function App() {
             onSelectWorkspace={setActiveWsId}
             onRenameWorkspace={handleRenameWorkspace}
             onSetProjectPath={handleSetProjectPath}
+            onSetWorkspaceLogo={handleSetWorkspaceLogo}
             onCloseWorkspace={handleCloseWorkspace}
             onNewWorkspace={handleNewWorkspace}
             onAddTerminal={handleAddPane}
@@ -761,14 +856,29 @@ export default function App() {
             terminalNameDraft={terminalNameDraft}
             setTerminalNameDraft={setTerminalNameDraft}
             commitRenameTerminal={commitRenameTerminal}
+            collabActivity={collabActivity}
             onCancelRenameTerminal={cancelRenameTerminal}
           />
         
         <main style={{
           flex: 1, display: 'flex', flexDirection: 'column',
-          overflow: 'hidden', minWidth: 0,
+          overflow: 'hidden', minWidth: 0, position: 'relative',
         }}>
           <TerminalPool sessionIds={allSessionIds} />
+          {view === 'city' && (
+            <Suspense fallback={<div style={{ color: t.colors.text.muted, fontSize: 12, padding: 12 }}>Loading city…</div>}>
+              <CityView
+                terminals={unifiedTerminals}
+                onContinue={cityContinue}
+                onNewSession={cityNewSession}
+                onOpenTerminal={cityOpenTerminal}
+                onToggleSidebar={() => setSidebarOpen((o) => !o)}
+                workspaces={workspaces}
+                activeWorkspaceId={activeWsId}
+                onToast={showToast}
+              />
+            </Suspense>
+          )}
           {view === 'dashboard' && (
             <DashboardView
               activeWorkspace={activeWorkspace}
@@ -837,6 +947,7 @@ export default function App() {
               onReorderPanes={handleReorderPanes}
               onDropToTerminal={handleDropToTerminal}
               onRenameTerminal={handleRenameTerminalDirect}
+              onAddPane={handleAddPane}
             />
           )}
           {view === 'wizard' && (
@@ -876,6 +987,11 @@ export default function App() {
           )}
           {view === 'devices' && (
             <DevicesView onToast={showToast} />
+          )}
+          {view === 'colab' && (
+            <Suspense fallback={<div style={{ color: t.colors.text.muted, fontSize: 12, padding: 12 }}>Loading Colab…</div>}>
+              <ColabView workspaces={workspaces} />
+            </Suspense>
           )}
           {view === 'django-reviewer' && (
             <DjangoView />

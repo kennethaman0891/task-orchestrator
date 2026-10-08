@@ -113,7 +113,7 @@ class JarvisManager {
       for (const id in data) {
         const item = data[id];
         const agent = this.getAgent(id);
-        agent.status = item.status || 'OBSERVING';
+        agent.status = item.status || 'UNASSIGNED';
         agent.permissions = new Set(item.permissions || ['OBSERVE', 'READ', 'EXECUTE', 'CONTROL']);
         if (item.task) agent.workingMemory.task = item.task;
       }

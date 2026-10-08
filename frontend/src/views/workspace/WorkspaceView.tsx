@@ -8,8 +8,9 @@ import type { Workspace } from '@/lib/workspace';
 import { TerminalAnchor } from '@/components/terminal/TerminalPool';
 import { isClosed, termName, formatUptime } from '@/lib/format';
 import { deriveTaskStatus, statusLabel, minTerminal } from '@/lib/status';
-import { TerminalSquare, Plus, X, Pencil } from 'lucide-react';
+import { TerminalSquare, Plus, X, Pencil, MessageSquare } from 'lucide-react';
 import { DropChipStrip, type DropChip } from '@/components/DroppedFileChip';
+import { AgentChatPanel, isAgentCli } from '@/components/terminal/AgentChatPanel';
 import { extractDropPaths } from '@/terminal/dropPaths';
 import { CliLogo } from '@/lib/cliLogos';
 
@@ -53,6 +54,17 @@ export function WorkspaceView({
   const [renameDraft, setRenameDraft] = useState('');
   // Which tab the pointer is over — reveals rename/close actions
   const [hoveredTty, setHoveredTty] = useState<string | null>(null);
+  // Agent chat panel (sits alongside the terminal when an agent CLI is open)
+  const [chatOpen, setChatOpen] = useState<boolean>(() => {
+    try { return localStorage.getItem('tto-chat-open') === '1'; } catch { return false; }
+  });
+  const toggleChat = () => {
+    setChatOpen((prev) => {
+      const next = !prev;
+      try { localStorage.setItem('tto-chat-open', next ? '1' : '0'); } catch { /* noop */ }
+      return next;
+    });
+  };
 
   // Poll status every 500ms so status dots stay current
   useEffect(() => {
@@ -99,9 +111,79 @@ export function WorkspaceView({
   const focusedUptime = focusedEntry?.registered_at
     ? formatUptime(Math.max(0, Date.now() / 1000 - focusedEntry.registered_at))
     : '';
+  const agentDetected = isAgentCli(focusedEntry);
+  const focusedPane = terminalList.find((x) => x.tty === focusedTerminal);
+  const focusedLabel = focusedTerminal
+    ? displayLabel(focusedEntry, focusedPane?.paneLabel)
+    : '';
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      {/* ── Terminal card header: live label + agent chat toggle + New terminal (+) ── */}
+      {focusedTerminal && (
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: '8px',
+          height: '28px', padding: '0 10px', flexShrink: 0,
+          background: t.colors.bg.tertiary,
+          borderBottom: `1px solid ${t.colors.border.subtle}`,
+          fontSize: '11px',
+        }}>
+          <span style={{
+            width: 6, height: 6, borderRadius: '50%', flexShrink: 0,
+            background: focusedStatus ? focusedStatus.color : t.colors.text.muted,
+          }} />
+          {focusedCli && <CliLogo cli={focusedCli} size={12} />}
+          <span style={{
+            fontWeight: 600, color: t.colors.text.primary,
+            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0,
+          }} title={focusedLabel}>
+            {focusedLabel || focusedTerminal}
+          </span>
+          {focusedUptime && (
+            <span style={{ fontFamily: t.fontFamily.mono, color: t.colors.text.muted, opacity: 0.7, flexShrink: 0 }}>
+              {focusedUptime} up
+            </span>
+          )}
+          <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+            {agentDetected && (
+              <button
+                onClick={toggleChat}
+                title={chatOpen ? 'Hide agent chat panel' : 'Show agent chat panel'}
+                style={{
+                  width: '22px', height: '22px', borderRadius: '4px',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  background: chatOpen ? t.colors.bg.elevated : 'transparent',
+                  border: `1px solid ${chatOpen ? t.colors.accent.primary : 'transparent'}`,
+                  color: chatOpen ? t.colors.accent.primary : t.colors.text.muted,
+                  cursor: 'pointer', padding: 0,
+                }}
+                onMouseEnter={(e) => { if (!chatOpen) { e.currentTarget.style.color = t.colors.text.primary; } }}
+                onMouseLeave={(e) => { if (!chatOpen) { e.currentTarget.style.color = t.colors.text.muted; } }}
+              >
+                <MessageSquare size={12} />
+              </button>
+            )}
+            <button
+              onClick={onAddPane}
+              title="New terminal"
+              style={{
+                width: '22px', height: '22px', borderRadius: '4px',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                background: 'transparent', border: 'none',
+                color: t.colors.text.muted, cursor: 'pointer', padding: 0,
+              }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = t.colors.bg.elevated; e.currentTarget.style.color = t.colors.accent.primary; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = t.colors.text.muted; }}
+            >
+              <Plus size={12} />
+            </button>
+          </span>
+        </div>
+      )}
+
+      {/* ── Terminal area + agent chat panel, side by side ── */}
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'row', minHeight: 0, minWidth: 0 }}>
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
       {/* ── Terminal area ── */}
       {focusedTerminal ? (
         <div
@@ -205,6 +287,17 @@ export function WorkspaceView({
           </span>
         </div>
       )}
+
+      </div>
+      {/* ── Agent chat panel alongside the terminal ── */}
+      {agentDetected && chatOpen && focusedTerminal && focusedEntry && (
+        <AgentChatPanel
+          sessionId={focusedTerminal}
+          entry={focusedEntry}
+          onClose={toggleChat}
+        />
+      )}
+      </div>
 
       {/* ── Terminal tab strip ── */}
       <div style={{

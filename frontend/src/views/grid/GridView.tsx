@@ -4,7 +4,7 @@ import { useMemo, useState, useEffect, useCallback, useRef } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
 import { scrollbarStyle } from '@/lib/theme';
 import type { UnifiedTerminal } from '@/types';
-import type { Workspace, TemplateKey, Pane } from '@/lib/workspace';
+import type { Workspace, Pane } from '@/lib/workspace';
 import { GRID_GAP } from '@/lib/workspace';
 import { TerminalAnchor } from '@/components/terminal/TerminalPool';
 import { isClosed } from '@/lib/format';
@@ -12,7 +12,8 @@ import { deriveTaskStatus, statusLabel, minTerminal, getTerminalWorkDuration, ty
 import { TerminalManager } from '@/terminal/TerminalManager';
 import { detectCLI } from '@/jarvis/adapters';
 import { CliLogo } from '@/lib/cliLogos';
-import { Maximize2, Minimize2, X, GripVertical, Plus } from 'lucide-react';
+import { AgentChatPanel, isAgentCli } from '@/components/terminal/AgentChatPanel';
+import {Maximize2, Minimize2, X, GripVertical, Plus, MessageSquare} from 'lucide-react';
 import { extractDropPaths } from '@/terminal/dropPaths';
 
 interface Props {
@@ -69,85 +70,6 @@ function computeGridDimensions(paneCount: number, availableWidth: number, availa
   return { cols, rows };
 }
 
-// ── EmptyGridSlot Component ──────────────────────────────────────────
-// Represents an unoccupied cell in the single-screen grid.
-// Supports native drag-and-drop so cards can be placed in empty spaces,
-// as well as one-click terminal creation via the "+" action.
-interface EmptyGridSlotProps {
-  slotIndex: number;
-  isOver: boolean;
-  isDraggingAny: boolean;
-  onDragOver: (e: React.DragEvent, slotIndex: number) => void;
-  onDragLeave: (e: React.DragEvent, slotIndex: number) => void;
-  onDrop: (e: React.DragEvent, slotIndex: number) => void;
-  onAddPane?: () => void;
-}
-
-function EmptyGridSlot({
-  slotIndex,
-  isOver,
-  isDraggingAny,
-  onDragOver,
-  onDragLeave,
-  onDrop,
-  onAddPane,
-}: EmptyGridSlotProps) {
-  const { theme: t } = useTheme();
-
-  return (
-    <div
-      onDragOver={(e) => onDragOver(e, slotIndex)}
-      onDragEnter={(e) => onDragOver(e, slotIndex)}
-      onDragLeave={(e) => onDragLeave(e, slotIndex)}
-      onDrop={(e) => onDrop(e, slotIndex)}
-      onClick={() => onAddPane?.()}
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        border: `1.5px dashed ${isOver ? t.colors.accent.primary : (isDraggingAny ? `${t.colors.accent.primary}80` : t.colors.border.subtle)}`,
-        borderRadius: t.borderRadius.md,
-        backgroundColor: isOver
-          ? t.colors.accent.light
-          : (isDraggingAny ? `${t.colors.accent.primary}0a` : 'rgba(255, 255, 255, 0.015)'),
-        height: '100%',
-        minHeight: 0,
-        minWidth: 0,
-        cursor: 'pointer',
-        transition: 'all 0.15s ease',
-        userSelect: 'none',
-        gap: 8,
-      }}
-      title="Click to add terminal or drop card here"
-    >
-      <div
-        style={{
-          width: 32,
-          height: 32,
-          borderRadius: '50%',
-          backgroundColor: isOver ? t.colors.accent.primary : t.colors.bg.tertiary,
-          color: isOver ? '#ffffff' : t.colors.text.muted,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          transition: 'all 0.15s ease',
-        }}
-      >
-        <Plus size={16} />
-      </div>
-      <div
-        style={{
-          fontSize: '11px',
-          color: isOver ? t.colors.accent.primary : t.colors.text.muted,
-          fontWeight: 500,
-        }}
-      >
-        {isOver ? 'Drop card here' : (isDraggingAny ? 'Move card to this slot' : 'Add Terminal')}
-      </div>
-    </div>
-  );
-}
 
 // ── Virtualized GridCard Component ─────────────────────────────────────
 // Lazy-mounts TerminalAnchor when the card first enters the viewport (+ 400px margin)
@@ -176,6 +98,10 @@ interface GridCardProps {
   onDragLeave: (e: React.DragEvent, paneId: string) => void;
   onDrop: (e: React.DragEvent, targetPaneId: string, targetIndex: number, tty: string | null) => void;
   onRenameTerminal?: (idOrTty: string, newLabel: string) => void;
+  /** Live sidecar entry for this pane's terminal — drives the agent chat panel. */
+  entry?: UnifiedTerminal;
+  /** Spawn a new terminal in the workspace (the card-header Plus button). */
+  onAddPane?: () => void;
 }
 
 function GridCard({
@@ -201,6 +127,8 @@ function GridCard({
   onDragLeave,
   onDrop,
   onRenameTerminal,
+  entry,
+  onAddPane,
 }: GridCardProps) {
   const { theme: t } = useTheme();
   const cardRef = useRef<HTMLDivElement>(null);
@@ -210,6 +138,32 @@ function GridCard({
   useEffect(() => {
     if (!isEditing) setRenameDraft(displayName);
   }, [displayName, isEditing]);
+
+  // Agent chat panel — per-pane open state, persisted in localStorage keyed by tty.
+  // The panel is bound to THIS terminal's tty, i.e. the same live session.
+  const [chatOpen, setChatOpen] = useState<boolean>(() => {
+    if (!pane.tty) return false;
+    try {
+      const open = JSON.parse(localStorage.getItem('tto-grid-chat-open') || '[]') as string[];
+      return open.includes(pane.tty);
+    } catch {
+      return false;
+    }
+  });
+  const toggleChat = () => {
+    setChatOpen((prev) => {
+      const next = !prev;
+      if (pane.tty) {
+        try {
+          const cur = JSON.parse(localStorage.getItem('tto-grid-chat-open') || '[]') as string[];
+          const arr = next ? (cur.includes(pane.tty) ? cur : [...cur, pane.tty]) : cur.filter((x) => x !== pane.tty);
+          localStorage.setItem('tto-grid-chat-open', JSON.stringify(arr));
+        } catch { /* noop */ }
+      }
+      return next;
+    });
+  };
+  const agentDetected = isAgentCli(entry);
 
   const commitRename = () => {
     const trimmed = renameDraft.trim();
@@ -416,6 +370,67 @@ function GridCard({
             </div>
           )}
 
+          {/* New terminal (+) — matches the workspace card header */}
+          {onAddPane && (
+            <span
+              role="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onAddPane();
+              }}
+              style={{
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                padding: '3px',
+                borderRadius: '3px',
+                color: t.colors.text.muted,
+                transition: 'color 0.12s, background 0.12s',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.color = t.colors.accent.primary;
+                e.currentTarget.style.background = t.colors.bg.hover;
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.color = t.colors.text.muted;
+                e.currentTarget.style.background = 'transparent';
+              }}
+              title="New terminal"
+            >
+              <Plus size={11} />
+            </span>
+          )}
+
+          {/* Agent chat — bound to THIS terminal's live session */}
+          {agentDetected && (
+            <span
+              role="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleChat();
+              }}
+              style={{
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                padding: '3px',
+                borderRadius: '3px',
+                color: chatOpen ? t.colors.accent.primary : t.colors.text.muted,
+                background: chatOpen ? t.colors.bg.hover : 'transparent',
+                transition: 'color 0.12s, background 0.12s',
+              }}
+              onMouseEnter={(e) => {
+                if (!chatOpen) e.currentTarget.style.color = t.colors.text.primary;
+              }}
+              onMouseLeave={(e) => {
+                if (!chatOpen) e.currentTarget.style.color = t.colors.text.muted;
+              }}
+              title={chatOpen ? 'Hide agent chat' : "Chat with this terminal's live agent session (same session)"}
+            >
+              <MessageSquare size={11} />
+            </span>
+          )}
+
           {/* Maximize / Collapse */}
           <span
             role="button"
@@ -480,6 +495,7 @@ function GridCard({
 
       {/* Terminal content — once mounted, stays mounted permanently so canvas context is preserved */}
       {pane.tty ? (
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'row', minHeight: 0, minWidth: 0 }}>
         <div
           style={{
             flex: 1,
@@ -512,6 +528,15 @@ function GridCard({
             </div>
           )}
         </div>
+        {agentDetected && chatOpen && entry && (
+          <AgentChatPanel
+            sessionId={pane.tty}
+            entry={entry}
+            onClose={toggleChat}
+            width={280}
+          />
+        )}
+        </div>
       ) : null}
     </div>
   );
@@ -520,7 +545,7 @@ function GridCard({
 export function GridView({
   activeWorkspace, terminals, expandedPane, selectedPane,
   onExpandPane, onSelectPane, onRemovePane, onReorderPanes, onDropToTerminal,
-  onRenameTerminal,
+  onRenameTerminal, onAddPane,
 }: Props) {
   const { theme: t } = useTheme();
   // Live status refresh — re-derives pane status every 500ms so the status
@@ -561,7 +586,8 @@ export function GridView({
 
   const gridStyle = useMemo(() => {
     if (!activeWorkspace) return {};
-    const cols = adaptiveCols(activeWorkspace.template, activePanes.length, containerWidth);
+    const viewH = typeof window !== 'undefined' ? window.innerHeight : 0;
+    const cols = computeGridDimensions(activePanes.length, containerWidth, viewH).cols;
     const rows = Math.max(1, Math.ceil(activePanes.length / cols));
     return {
       display: 'grid',
@@ -702,7 +728,7 @@ export function GridView({
   return (
     <div ref={containerRef} style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <div style={gridStyle}>
-        {paneRows.map(({ pane, status, label, cli, displayName, duration, index }) => {
+        {paneRows.map(({ pane, status, label, cli, displayName, duration, index, entry }) => {
           if (!pane.tty) return null;
           const isExpanded = expandedPane === pane.id;
           const isSelected = selectedPane === pane.id;
@@ -734,6 +760,8 @@ export function GridView({
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
               onRenameTerminal={onRenameTerminal}
+              entry={entry}
+              onAddPane={onAddPane}
             />
           );
         })}

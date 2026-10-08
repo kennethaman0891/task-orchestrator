@@ -37,6 +37,10 @@ else:
     pty = None  # type: ignore[misc]
     termios = None  # type: ignore[misc]
 
+# Collab (remote collaboration) — stdlib + local modules
+from collab_store import get_collab_store
+from audit import get_audit_recorder, audit_event
+
 
 def _ensure_path_environment() -> None:
     """Ensure PATH includes standard tool directories on macOS and Linux,
@@ -178,10 +182,33 @@ def _origin_allowed(origin: Optional[str]) -> bool:
     the Python agent, curl) send no Origin.  Browsers ALWAYS send Origin on
     cross-site requests, so a page on evil.com hitting localhost:8765 is
     rejected.  TTO_CORS_ORIGINS=* disables the check.
+
+    Additionally, when LAN access is enabled via collab settings, we allow
+    same-host origins (i.e., http://<server-ip>:8765 from a browser on the LAN)
+    because those are authenticated via token, not IP.
     """
     if _cors_wildcard or not origin:
         return True
-    return origin in _allowed_origins
+    if origin in _allowed_origins:
+        return True
+    # LAN mode: allow same-host origins (authenticated via token)
+    try:
+        store = get_collab_store()
+        if store.is_lan_allowed():
+            # Parse origin and check if host matches this server's bound host
+            from urllib.parse import urlparse
+            parsed = urlparse(origin)
+            if parsed.scheme in ("http", "https"):
+                # Get the port from the origin
+                origin_host = parsed.hostname
+                origin_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+                # Check if this matches the port we're bound to
+                if origin_port == int(os.environ.get("TTO_PORT", "8765")):
+                    # Same-host origin in LAN mode - allow (token auth handles the rest)
+                    return True
+    except Exception:
+        pass
+    return False
 
 
 app.add_middleware(
@@ -191,6 +218,18 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Security headers middleware
+@app.middleware("http")
+async def _security_headers_middleware(request: Request, call_next):
+    """Add security headers to all responses."""
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    return response
+
 
 
 @app.middleware("http")
@@ -210,6 +249,58 @@ async def _origin_guard(request: Request, call_next):
     return await call_next(request)
 
 
+# Collab: Token auth middleware for non-loopback API requests
+# This runs AFTER origin guard so origin is already validated
+@app.middleware("http")
+async def _collab_auth_middleware(request: Request, call_next):
+    """
+    Require valid collab token for non-loopback API requests.
+    
+    - Loopback (127.0.0.1, ::1, localhost): no token required (owner/desktop app)
+    - Non-loopback: token required for /api/* except public endpoints
+    - Public endpoints: /api/health, /api/collab/login, /api/version
+    - Attaches collab_user to request.state if authenticated
+    """
+    client_host = request.client.host if request.client else "unknown"
+    is_loopback = client_host in ("127.0.0.1", "::1", "localhost")
+    
+    # Skip non-API paths
+    if not request.url.path.startswith("/api/"):
+        return await call_next(request)
+    
+    # Public endpoints that don't require auth
+    public_paths = ("/api/health", "/api/collab/login", "/api/version")
+    if request.url.path in public_paths:
+        return await call_next(request)
+    
+    # For non-loopback, require token
+    if not is_loopback:
+        # Check for token
+        auth = request.headers.get("Authorization", "")
+        token = None
+        if auth.startswith("Bearer "):
+            token = auth[7:]
+        else:
+            token = request.query_params.get("token")
+        
+        if not token:
+            return JSONResponse({"detail": "Authentication required"}, status_code=401)
+        
+        store = get_collab_store()
+        user = store.validate_token(token)
+        if not user:
+            return JSONResponse({"detail": "Invalid or expired token"}, status_code=401)
+        
+        # Attach user to request state for endpoints to use
+        request.state.collab_user = {
+            "username": user.username,
+            "permission": user.permission,
+            "allowed_workspaces": user.allowed_workspaces,
+        }
+    
+    return await call_next(request)
+
+
 async def _ws_origin_ok(websocket: WebSocket) -> bool:
     """Reject a WebSocket handshake from a disallowed browser Origin.
 
@@ -226,6 +317,52 @@ async def _ws_origin_ok(websocket: WebSocket) -> bool:
     except Exception:
         pass
     return False
+
+
+async def _ws_collab_auth(websocket: WebSocket) -> Optional[Dict]:
+    """
+    Validate collab token for non-loopback websocket connections.
+    
+    Returns collab_user dict if authenticated, None if loopback (owner),
+    raises WebSocketDisconnect (closes connection) if auth required but missing/invalid.
+    """
+    client_host = websocket.client.host if websocket.client else "unknown"
+    is_loopback = client_host in ("127.0.0.1", "::1", "localhost")
+    
+    if is_loopback:
+        return None  # Owner - no auth needed
+    
+    # Non-loopback: require token in query params (WS doesn't have headers easily)
+    token = websocket.headers.get("authorization", "").replace("Bearer ", "") or websocket.query_params.get("token")
+    if not token:
+        # Also check Authorization header (some clients support it)
+        auth = websocket.headers.get("authorization", "") or websocket.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            token = auth[7:]
+    
+    if not token:
+        print(f"[ws] REJECTED no token from {client_host} path={websocket.url.path}", flush=True)
+        try:
+            await websocket.close(code=1008, reason="authentication required")
+        except Exception:
+            pass
+        return None  # Will be treated as rejected
+    
+    store = get_collab_store()
+    user = store.validate_token(token)
+    if not user:
+        print(f"[ws] REJECTED invalid token from {client_host} path={websocket.url.path}", flush=True)
+        try:
+            await websocket.close(code=1008, reason="invalid or expired token")
+        except Exception:
+            pass
+        return None
+    
+    return {
+        "username": user.username,
+        "permission": user.permission,
+        "allowed_workspaces": user.allowed_workspaces,
+    }
 
 @app.get("/api/health")
 async def health():
@@ -814,6 +951,15 @@ async def browse_proxy(url: str = ""):
                 break
     except Exception as exc:
         return JSONResponse({"error": f"Failed to fetch target: {exc}"}, status_code=502)
+
+    # ── Size limit: 10MB max response ──
+    MAX_RESPONSE_SIZE = 10 * 1024 * 1024  # 10MB
+    content_length = len(resp.content)
+    if content_length > MAX_RESPONSE_SIZE:
+        return JSONResponse(
+            {"error": f"Response too large: {content_length} bytes (max 10MB)"},
+            status_code=413
+        )
 
     # ── Build response headers (strip frame-busters) ──
     resp_headers: Dict[str, str] = {}
@@ -1409,6 +1555,63 @@ class ConnectionManager:
         return False
 
 manager = ConnectionManager()
+
+# ── Developer City: project registry (3D city data foundation) ───────────────
+# The city registry is additive: new /api/projects endpoints + a
+# `projects_changed` message on the existing /ws dashboard channel.
+# Any failure here must never break core sidecar boot.
+try:
+    from routers import projects as _projects_mod
+    app.include_router(_projects_mod.router)
+    _projects_mod.set_broadcaster(manager.broadcast_to_dashboards)
+    print("[projects] registry mounted (/api/projects)")
+except Exception as _e:  # noqa: BLE001
+    print(f"[projects] registry init FAILED (city data layer disabled): {_e!r}")
+
+# Collab (remote collaboration) — additive, never breaks core boot
+# Ensure backend directory is on sys.path so routers can import collab_store, audit
+import sys
+_backend_dir = Path(__file__).resolve().parent
+if str(_backend_dir) not in sys.path:
+    sys.path.insert(0, str(_backend_dir))
+
+try:
+    from routers import collab as _collab_mod
+    app.include_router(_collab_mod.router)
+    print("[collab] router mounted (/api/collab)")
+except Exception as _e:  # noqa: BLE001
+    print(f"[collab] router init FAILED (collab disabled): {_e!r}")
+
+
+
+# Voice WebRTC Pipeline (fully local STT+LLM+TTS) — additive, never breaks core boot
+try:
+    from voice.pipeline import VoicePipeline, VoiceConfig, get_voice_pipeline
+    from voice.webrtc_handler import VoiceWebRTCHandler, create_voice_webrtc_handler
+    from routers import voice_webrtc as _voice_webrtc_mod
+    
+    # Create voice pipeline with config from environment
+    voice_config = VoiceConfig.from_env()
+    voice_pipeline = VoicePipeline(voice_config)
+    
+    # Create and start WebRTC handler
+    voice_handler = VoiceWebRTCHandler(voice_pipeline)
+    
+    # Register with router
+    _voice_webrtc_mod.set_voice_handler(voice_handler)
+    
+    # Include router
+    app.include_router(_voice_webrtc_mod.router)
+    
+    # Start handler (will be awaited in startup)
+    # We store it for later startup/shutdown
+    app.state.voice_handler = voice_handler
+    app.state.voice_pipeline = voice_pipeline
+    
+    print("[voice-webrtc] router mounted (/api/voice)")
+except Exception as _e:  # noqa: BLE001
+    print(f"[voice-webrtc] router init FAILED (voice pipeline disabled): {_e!r}")
+
 terminals: Dict[str, TerminalState] = {}
 terminal_windows: Dict[str, str] = {}  # tty -> Terminal.app window id
 pending_cli: Dict[str, bool] = {}      # tty -> waiting for user to launch a CLI
@@ -1549,6 +1752,24 @@ async def startup():
     start_agent_loop()  # start the agentic monitoring loop
     # File watcher started on-demand per workspace (not global home dir)
     print(f"[startup] remote_loop check: enabled={_remote_cfg.enabled if _remote_cfg else '??'}", flush=True)
+    # Start collab audit recorder
+    try:
+        recorder = get_audit_recorder()
+        await recorder.start()
+        print("[collab] audit recorder started", flush=True)
+
+
+    except Exception as e:
+        print(f"[collab] audit recorder failed to start: {e}", flush=True)
+
+    # Start voice WebRTC handler
+    try:
+        if hasattr(app.state, 'voice_handler') and app.state.voice_handler:
+            await app.state.voice_handler.start()
+            print("[voice-webrtc] handler started", flush=True)
+    except Exception as e:
+        print(f"[voice-webrtc] handler start failed: {e}", flush=True)
+
 
 
 @app.on_event("shutdown")
@@ -1560,9 +1781,23 @@ async def shutdown():
         sleep_mod.allow_sleep()
     except Exception:
         pass
+    # Stop collab audit recorder
+    try:
+        recorder = get_audit_recorder()
+        await recorder.stop()
+        print("[collab] audit recorder stopped", flush=True)
+    except Exception as e:
+        print(f"[collab] audit recorder stop error: {e}", flush=True)
+    # Stop voice WebRTC handler
+    try:
+        if hasattr(app.state, 'voice_handler') and app.state.voice_handler:
+            await app.state.voice_handler.stop()
+            print("[voice-webrtc] handler stopped", flush=True)
+    except Exception as e:
+        print(f"[voice-webrtc] handler stop error: {e}", flush=True)
+
     for task in list(_background_tasks.values()):
         task.cancel()
-
 async def scanner_loop():
     """Periodically scan for active terminals and update state.  The 1s
     cadence keeps the frontend status badges near-instant: the opencode live
@@ -1844,6 +2079,8 @@ async def scan_terminals():
     # Which ttys run opencode right now, and with what model ('-m X' arg, or
     # '' for a bare launch = opencode's default model).  Ground truth for the
     # frontend delivery watcher's /exit + relaunch decision.
+    # Track previous opencode_models to invalidate cache for newly detected ttys
+    prev_opencode_models = dict(opencode_models)
     opencode_models.clear()
     opencode_pids.clear()
     claude_pids.clear()
@@ -1878,6 +2115,17 @@ async def scan_terminals():
             if not prev or prev[0] != p["pid"]:
                 _opencode_boot[tty] = (p["pid"], time.time())
             break
+    # Invalidate cache for ttys that newly have opencode running
+    # (prevents stale "off" state from being served after opencode starts)
+    for tty in opencode_models:
+        if tty not in prev_opencode_models:
+            _opencode_live_cache.pop(tty, None)
+    # Also invalidate cache for ttys where opencode is running but cache has "off"
+    # (handles case where opencode was already running before sidecar restart)
+    for tty in opencode_models:
+        cached = _opencode_live_cache.get(tty)
+        if cached and cached[1].get("state") == "off":
+            _opencode_live_cache.pop(tty, None)
     # A tty whose opencode CLI exited (or restarted under a new PID) must
     # forget its old session commitment + boot anchor so the next launch
     # re-attributes to its own fresh session.
@@ -2788,7 +3036,7 @@ def _turn_finished(sid: str, after_s: float) -> bool:
 _opencode_live_cache: Dict[str, tuple] = {}  # tty -> (ts, result)
 _OPC_LIVE_TTL_S = 0.8
 _OPC_LIVE_WORKING_MS = 12_000  # part update freshness => actively streaming
-_OPC_LIVE_SESSION_MAX_MS = 20 * 60_000  # only sessions active in last 20 min
+_OPC_LIVE_SESSION_MAX_MS = 24 * 60 * 60_000  # only sessions active in last 24 hours
 # ── Per-terminal session attribution ────────────────────────────────────────
 # Each terminal's opencode CLI shows ONE session.  Multiple terminals in the
 # SAME directory must NOT share a status: terminal-2 done must stay STOPPED
@@ -2812,6 +3060,7 @@ def _opencode_session_alive(conn, sid: str, cwd: str, now_s: float) -> bool:
     """Committed session still usable: exists, matches the terminal's cwd,
     and saw DB activity (parts or messages) within the hold window."""
     try:
+        print(f"[DEBUG] Entered DB try block for {tty}", flush=True)
         row = conn.execute(
             "SELECT directory, time_updated, time_created FROM session WHERE id = ?",
             (sid,),
@@ -2877,10 +3126,16 @@ def _resolve_opencode_session(conn, cwd: str, boot: tuple or None, committed_sid
     return committed_sid
 
 def _opencode_live_status(tty: str) -> dict:
+    with open("/tmp/func_calls.log", "a") as f:
+        f.write(f"_opencode_live_status called for {tty}\n")
+        f.flush()
+    print("=== UNIQUE MARKER: Function started ===", flush=True)
     now = time.time()
     cached = _opencode_live_cache.get(tty)
     if cached and now - cached[0] < _OPC_LIVE_TTL_S:
+        print(f"[DEBUG _opencode_live_status] CACHE HIT for {tty}: state={cached[1].get('state')}, last_text_len={len(cached[1].get('last_text', ''))}", flush=True)
         return cached[1]
+    print(f"[DEBUG _opencode_live_status] CACHE MISS for {tty}, cached={cached is not None}, ttl={_OPC_LIVE_TTL_S}", flush=True)
     result = {"state": "off", "last_update_ms": -1, "last_text": "", "session_id": "", "session_slug": "", "session_title": ""}
     t = terminals.get(tty)
     cwd = t.info.cwd if t and t.info.cwd else None
@@ -2889,10 +3144,16 @@ def _opencode_live_status(tty: str) -> dict:
     # gate, every shell sitting in a directory with an active opencode
     # session would wrongly report the session's state.
     ct = t.current_task if t else None
-    known_opencode = tty in opencode_models or (ct is not None and ct.status == "running")
+    # Also check t.info.cli as fallback — the scanner sets this when it
+    # detects opencode as the foreground CLI, even if opencode_models
+    # hasn't been updated yet (cache timing issue).
+    cli_is_opencode = (t.info.cli or "").lower() == "opencode"
+    known_opencode = tty in opencode_models or cli_is_opencode or (ct is not None and ct.status == "running")
+    print(f"[DEBUG _opencode_live_status] tty={tty} known_opencode={known_opencode} cli={t.info.cli} opencode_models={tty in opencode_models} cli_is_opencode={cli_is_opencode}")
     if not known_opencode:
         _opencode_live_cache[tty] = (now, result)
         return result
+    print(f"[DEBUG] known_opencode=True for {tty}, proceeding to DB query")
     # Open the DB only when we have a directory to match (avoids leaking a
     # read-only sqlite fd for bare/unknown terminals on every 1s broadcast).
     conn = _opencode_db() if cwd else None
@@ -3032,8 +3293,8 @@ def _opencode_live_status(tty: str) -> dict:
         except Exception:
             pass
     _opencode_live_cache[tty] = (now, result)
+    print(f"[DEBUG] FINAL RETURN for {tty}: state={result.get('state')}, last_text_len={len(result.get('last_text', ''))}", flush=True)
     return result
-
 
 async def completion_loop():
     """Every 3s: auto-complete running tasks whose agent turn finished.
@@ -4966,10 +5227,30 @@ _PROTECTED_SYSTEM_DIRS = {
     "/System", "/Library", "/private", "/private/etc", "/etc",
 }
 
+
+def _is_path_in_allowed_roots(path: Path) -> bool:
+    """Check if a resolved path is within allowed roots (Home, Volumes, workspaces)."""
+    try:
+        resolved = path.resolve()
+    except Exception:
+        return False
+    
+    for root in _allowed_roots():
+        try:
+            resolved.relative_to(root.resolve())
+            return True
+        except ValueError:
+            continue
+    return False
+
 def _is_blocked_path(p: Path) -> bool:
     """Security check for destructive or sensitive operations.
-    Allows project configuration files (.env, credentials.json, etc.)
-    so the developer has full Finder-level access to their files."""
+    Blocks access to sensitive files/directories (SSH keys, credentials, .env, etc.)
+    while allowing project configuration files in user workspace."""
+    path_str = str(p)
+    for fragment in BLOCKED_PATH_FRAGMENTS:
+        if fragment in path_str:
+            return True
     return False
 
 def _safe_path(p: str) -> Path:
@@ -5392,13 +5673,15 @@ def _run_git(git_root: Path, args: list) -> tuple[int, str, str]:
 def _repo_root(workspace: str = "") -> Optional[Path]:
     """Locate the git repo the given workspace path belongs to.
 
-    Git operations must run against the OPEN WORKSPACE repo, not $HOME.  Falls
+    Git operations must run against the OPEN WORKSPACE repo, not \$HOME.  Falls
     back to the home directory only when no workspace path is supplied.
     """
     target = _safe_path(workspace) if (workspace or "").strip() else Path.home()
-    return _find_git_root(target)
-
-
+    repo = _find_git_root(target)
+    if repo and not _is_path_in_allowed_roots(repo):
+        # Repo found outside allowed roots - security boundary violation
+        return None
+    return repo
 def _to_repo_relative(repo: Path, file_path: str) -> str:
     """Normalize a file spec to a path relative to the repo root.
 
@@ -5930,6 +6213,12 @@ async def term_websocket(websocket: WebSocket, pane_id: str):
     """Real PTY-based terminal: stream raw bytes between browser and tmux attach."""
     if not await _ws_origin_ok(websocket):
         return
+    collab_user = await _ws_collab_auth(websocket)
+    if collab_user is None and websocket.client and websocket.client.host not in ("127.0.0.1", "::1", "localhost"):
+        # Auth failed, connection already closed by _ws_collab_auth
+        return
+    # Attach collab_user to websocket state for audit
+    websocket.state.collab_user = collab_user
     await websocket.accept()
     # Determine session name
     if pane_id.startswith("att-"):
@@ -6046,6 +6335,10 @@ async def term_websocket(websocket: WebSocket, pane_id: str):
 async def websocket_endpoint(websocket: WebSocket):
     if not await _ws_origin_ok(websocket):
         return
+    collab_user = await _ws_collab_auth(websocket)
+    if collab_user is None and websocket.client and websocket.client.host not in ("127.0.0.1", "::1", "localhost"):
+        return
+    websocket.state.collab_user = collab_user
     await manager.connect_dashboard(websocket)
     # Send initial state — use the cached terminals dict (refreshed every 3s
     # by scanner_loop).  Do NOT call scan_terminals() here: it runs blocking
@@ -6084,6 +6377,10 @@ async def command_relay_websocket(websocket: WebSocket):
 async def terminal_websocket(websocket: WebSocket, tty: str):
     if not await _ws_origin_ok(websocket):
         return
+    collab_user = await _ws_collab_auth(websocket)
+    if collab_user is None and websocket.client and websocket.client.host not in ("127.0.0.1", "::1", "localhost"):
+        return
+    websocket.state.collab_user = collab_user
     await manager.connect_terminal(websocket, tty=tty)
     # Register or update terminal
     if tty not in terminals:

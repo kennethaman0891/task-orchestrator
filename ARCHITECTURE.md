@@ -1,6 +1,6 @@
-# TTO (Terminal Task Orchestrator) — System Architecture
+# Task Orchestrator (Terminal Task Orchestrator) — System Architecture
 
-Comprehensive architecture documentation for **TTO (Terminal Task Orchestrator)**, generated and verified with [Archify](https://github.com/tt-a1i/archify).
+Comprehensive architecture documentation for **Task Orchestrator (Terminal Task Orchestrator)**, generated and verified with [Archify](https://github.com/tt-a1i/archify).
 
 ---
 
@@ -59,7 +59,7 @@ open ARCHITECTURE.html
 | **Tauri v2 Desktop** | Security / Host | Native Rust host application managing window lifecycle, IPC channel dispatch, and system permissions | [`frontend/src-tauri/src/lib.rs:60-130`](file:///Users/kennethaman/tto-golden/frontend/src-tauri/src/lib.rs#L60-L130) |
 | **Native PTY Engine** | Backend | Cross-platform pseudo-terminal abstraction (`portable-pty`), session scheduling, and master/slave descriptors | [`frontend/src-tauri/src/terminal/manager.rs:20-80`](file:///Users/kennethaman/tto-golden/frontend/src-tauri/src/terminal/manager.rs#L20-L80) |
 | **Agent Subprocesses** | Execution | Autonomous CLI coding agents (OpenCode, Claude Code, Codex, Aider) executing inside dedicated PTY/tmux sessions | — |
-| **TTO Gateway** | Cloud | Node.js outbound WebSocket relay for zero-port-forwarding remote pairing with mobile/web clients | — |
+| **Task Orchestrator Gateway** | Cloud | Node.js outbound WebSocket relay for zero-port-forwarding remote pairing with mobile/web clients | — |
 
 ---
 

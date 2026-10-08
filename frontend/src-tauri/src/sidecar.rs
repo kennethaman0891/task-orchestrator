@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::fs;
 
 /// The port the sidecar is actually serving on. Normally 8765; when something
 /// else refuses to vacate the port, the sidecar falls back to 8766 and this
@@ -347,6 +348,21 @@ fn bundled_backend_base() -> Option<PathBuf> {
 /// Start the Python backend if it isn't running.
 /// Returns `Some(child)` when we spawned it (the caller should kill it on app
 /// exit), `None` when it was already running or spawn failed.
+/// Reads TTO_HOST from collab settings if LAN access is enabled.
+/// Returns Some("0.0.0.0") if LAN mode is on, otherwise None (defaults to 127.0.0.1).
+fn collab_ttos_host() -> Option<String> {
+    let home = crate::home_dir();
+    let settings_path = home.join(".local/share/tto/collab/settings.json");
+    if let Ok(content) = fs::read_to_string(&settings_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
+            if val.get("lan_enabled").and_then(|v| v.as_bool()).unwrap_or(false) {
+                return Some("0.0.0.0".to_string());
+            }
+        }
+    }
+    None
+}
+
 pub fn spawn_if_needed() -> Option<Child> {
     // Reset the fallback: a port override from a previous run must never
     // leak into this launch (state lives only for this process).
@@ -388,13 +404,26 @@ pub fn spawn_if_needed() -> Option<Child> {
     // Locate the Python interpreter. Strategy (in priority order):
     //  1. TTO_PYTHON env var (allows forcing a specific interpreter)
     //  2. Bundled venv/bin/python3 inside the .app (for fully self-contained builds)
-    //  3. python3 on PATH (most Macs have this via Homebrew or Xcode CLT)
+    //  3. User venv at ~/.local/share/tto/python (deps guaranteed; app launched
+    //     from Finder has a minimal PATH and the system python3 may lack
+    //     fastapi/httpx/uvicorn — see the 836k-line retry log from when
+    //     /usr/bin/python3 (CLT, no packages) was silently chosen)
+    //  4. python3 on PATH (most Macs have this via Homebrew or Xcode CLT)
     let bundled_python = backend_base.join("python/bin/python3");
+    let user_venv_python = home.join(".local/share/tto/python/bin/python3");
     let system_python = std::env::var("TTO_PYTHON").ok().map(PathBuf::from);
     let python = system_python
         .or_else(|| {
             if bundled_python.exists() {
                 Some(bundled_python)
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            if user_venv_python.exists() {
+                log(&format!("using user venv interpreter: {}", user_venv_python.display()));
+                Some(user_venv_python)
             } else {
                 None
             }
@@ -433,10 +462,16 @@ pub fn spawn_if_needed() -> Option<Child> {
         port: &str,
         log_file: std::fs::File,
     ) -> Option<Child> {
-        let mut child = match Command::new(python)
+        let tto_host = collab_ttos_host();
+        let mut binding = Command::new(python);
+        let mut cmd = binding
             .arg(script)
             .current_dir(backend_dir)
-            .env("TTO_PORT", port)
+            .env("TTO_PORT", port);
+        if let Some(host) = tto_host {
+            cmd = cmd.env("TTO_HOST", host);
+        }
+        let mut child = match cmd
             .stdout(Stdio::from(
                 log_file
                     .try_clone()
@@ -519,6 +554,18 @@ pub fn stop(child: &mut Child) {
         let _ = child.kill();
     }
     let _ = child.wait();
+}
+
+/// Force restart the sidecar by killing any existing process and spawning fresh.
+/// Used when collab LAN toggle changes (TTO_HOST needs to change).
+pub fn restart_sidecar() -> Option<Child> {
+    // Kill any existing sidecar on the current port
+    kill_stale_sidecars();
+    // Reset cooldown so we can spawn immediately
+    SIDECAR_LAST_SPAWNED.store(0, Ordering::Relaxed);
+    SIDECAR_FIRST_SEEN.store(0, Ordering::Relaxed);
+    // Spawn fresh with new TTO_HOST from collab settings
+    spawn_if_needed()
 }
 
 /// Kill any orphaned sidecar processes from a previous crashed run.

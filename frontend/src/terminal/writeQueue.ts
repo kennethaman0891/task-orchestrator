@@ -39,6 +39,11 @@ export class WriteQueue {
   /** Total chunks handed to the renderer (diagnostics). */
   flushed = 0;
 
+  /** Live queue depth (diagnostics — exposed for window.__ttoDiag()). */
+  stats(): { chunks: number; bytes: number } {
+    return { chunks: this.pending.length, bytes: this.pendingBytes };
+  }
+
   constructor(opts: WriteQueueOptions) {
     this.deliver = opts.deliver;
     this.onStall = opts.onStall;

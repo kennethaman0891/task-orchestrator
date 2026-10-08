@@ -268,6 +268,16 @@ pub async fn sidecar_port() -> u16 {
     crate::sidecar::SIDECAR_PORT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Restart the sidecar to pick up new TTO_HOST (e.g. after collab LAN toggle).
+/// Kills existing sidecar, clears cooldown, spawns fresh with updated env.
+#[tauri::command]
+pub async fn collab_restart_sidecar() -> Result<bool, String> {
+    match crate::sidecar::restart_sidecar() {
+        Some(_) => Ok(true),
+        None => Err("Failed to restart sidecar".to_string()),
+    }
+}
+
 /// Open the Web Inspector for the invoking window's webview (release builds
 /// too — the `devtools` cargo feature is enabled). Used by the browser
 /// pop-out's Inspect button so users can debug remote pages.

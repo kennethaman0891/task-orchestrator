@@ -103,7 +103,7 @@ The app already had FileBrowser/workspace/kanban/planner views; then a VS Code-s
 1. **No formatter or linter anywhere:** no `.eslintrc*`, `eslint.config.*`, `.prettierrc*`, `.editorconfig`, `pyproject.toml`/`ruff.toml`/`.flake8`, no rustfmt config beyond defaults. Nothing *enforces* clean formatting, so each feature shipped its own style. CI runs **build only** — it cannot catch unformatted/messy code.
 2. **No frontend tests** and one network-dependent backend test file. The 90-endpoint FastAPI monolith is effectively untested.
 3. **No pre-commit / husky / githooks**, so whitespace, secrets, and junk creep into commits (see the `dmg_temp` symlink, which should have been caught by a simple path check).
-4. Naming/UI drift (observed): the brand appears as "tto", "tto — Terminal Task Orchestrator", "tto IDE", "TTO IDE", and "Terminal Task Orchestrator" in different bars/screens; version hard-coded in several places (`v2.3.0` in `App.tsx` header, `tauri.conf.json`, `backend/version.json`).
+4. Naming/UI drift (observed): the brand appears as "tto", "tto — Terminal Task Orchestrator", "tto IDE", "Task Orchestrator IDE", and "Terminal Task Orchestrator" in different bars/screens; version hard-coded in several places (`v2.3.0` in `App.tsx` header, `tauri.conf.json`, `backend/version.json`).
 
 ---
 

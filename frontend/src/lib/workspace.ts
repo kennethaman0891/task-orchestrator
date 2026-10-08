@@ -19,6 +19,9 @@ export interface Workspace {
   idePanes?: Pane[];
   projectPath?: string;
   command?: string;
+  /** Optional user-uploaded favicon/logo (a data URL). Shown in the sidebar
+   *  and mirrored onto this workspace's city building. */
+  logo?: string;
   autoExpandTui?: boolean;
   layoutMode?: GridMode;
   gridFocusMode?: boolean;
@@ -27,7 +30,7 @@ export interface Workspace {
   skipWelcomeBanner?: boolean;
 }
 
-export type View = 'workspace' | 'grid' | 'dashboard' | 'ide' | 'kanban' | 'cards' | 'planner' | 'agent' | 'devices' | 'django-reviewer' | 'wizard';
+export type View = 'workspace' | 'city' | 'colab' | 'grid' | 'dashboard' | 'ide' | 'kanban' | 'cards' | 'planner' | 'agent' | 'devices' | 'django-reviewer' | 'wizard';
 
 export type GridMode = 'auto' | 'grid' | 'compact' | 'large';
 

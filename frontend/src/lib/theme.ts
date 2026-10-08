@@ -236,6 +236,9 @@ export const cardBase = (t: Theme): CSSProperties => ({
   padding: t.spacing.lg,
 });
 
+// Alias for backward compatibility
+export const cardStyle = cardBase;
+
 // ── Panel ─────────────────────────────────────────────────────────────
 
 export const panelBase = (t: Theme): CSSProperties => ({

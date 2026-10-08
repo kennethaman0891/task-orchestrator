@@ -1,4 +1,4 @@
-# tto — Terminal Task Orchestrator
+# Task Orchestrator — Terminal Task Orchestrator
 ## Complete Instruction Guide (v2.4.0: Tauri 2 Native Desktop)
 
 ---
@@ -55,7 +55,7 @@ runs them all in parallel, live.
 
 ## 1. What Is This?
 
-tto solves exactly one problem: you have 30+ terminals open, each running an AI
+Task Orchestrator solves exactly one problem: you have 30+ terminals open, each running an AI
 agent (opencode, Claude Code, Codex, Gemini CLI, etc.), and you can't remember
 which terminal is doing what.
 
@@ -89,7 +89,7 @@ React) that:
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
-│              TTO DESKTOP APP (Tauri 2 + React 19)             │
+│              Task Orchestrator DESKTOP APP (Tauri 2 + React 19)             │
 │   Workspace grid · Kanban · Cards · Table · Editor · Sidebar  │
 │   Vite dev server :1420  (proxies /api + /ws → :8765)         │
 └───────┬──────────────────────────────┬────────────────────────┘
@@ -282,7 +282,7 @@ npm run tauri dev    # or: npm run tauri build  →  .app/.dmg in src-tauri/targ
   proportional drag-to-resize, and TUI auto-expand (fullscreen CLI mode).
 - **IDE** — VS Code-like layout: activity bar (Explorer / Search / Git /
   Settings), resizable sidebar with file tree, tabbed editor (CodeMirror 6),
-  breadcrumbs, welcome page with TTO logo, "Send to Terminal" panel, and
+  breadcrumbs, welcome page with Task Orchestrator logo, "Send to Terminal" panel, and
   status bar (file info, dirty indicator, encoding).
 - **Kanban (Orchestrator)** — a ChatGPT-style orchestrator: type one goal,
   pick a workspace, and it splits the goal into sub-tasks across the
@@ -349,7 +349,7 @@ via CSS variables, saved to localStorage.
 
 ## 5.5 IDE View (VS Code Layout)
 
-A full IDE experience within TTO:
+A full IDE experience within Task Orchestrator:
 
 - **Activity Bar**: Explorer (file tree), Search (full-text), Git (source
   control), Settings (editor preferences).
@@ -357,7 +357,7 @@ A full IDE experience within TTO:
   path, with expand/collapse, loading indicators, and file type icons.
 - **Tabbed Editor**: CodeMirror 6 with syntax highlighting, line numbers,
   word wrap, minimap toggle, tab size, and font size settings.
-- **Welcome Page**: TTO logo with floating animation, keyboard shortcuts.
+- **Welcome Page**: Task Orchestrator logo with floating animation, keyboard shortcuts.
 - **Send to Terminal**: select a terminal and file from the sidebar, click
   Send to paste file content into the terminal's PTY.
 - **Breadcrumbs**: file path segments above the editor.
@@ -410,10 +410,10 @@ path is automatically escaped and injected into the PTY.
 
 ## 5.10 Remote Control (WhatsApp via OpenWA) — optional
 
-A thin, optional subsystem (`backend/remote/`) lets you control TTO from your
+A thin, optional subsystem (`backend/remote/`) lets you control Task Orchestrator from your
 phone through WhatsApp. It talks to the EXTERNAL OpenWA service (port 2785)
 via REST + webhook — never bundled, never forked. When disabled or offline,
-TTO is completely unaffected.
+Task Orchestrator is completely unaffected.
 
 - **Commands:** `/status /terminals /terminal <id> /logs <id> /run <id> <cmd>
   /input <id> <text> /queue <id> <task> /next <id> /pause <id> /resume <id>
@@ -687,7 +687,7 @@ npm run tauri build  # rebuild the desktop app with the new UI
 | 2.1.0 | 2026-08-16 | Kanban becomes the **Orchestrator**: ChatGPT-style chat that splits one goal into per-terminal sub-tasks with live progress, per-workspace isolation (`workspace_id`-filtered runs), task **auto-completion** via opencode's `step-finish/stop` DB marker, Task Center model pinning with CLI restart, CLI recovery on broken models, workspace-scoped clear, `tto` one-word launcher, mobile-responsive chat UI |
 | 2.2.0 | 2026-08-16 | **Remote Control (WhatsApp via OpenWA)**: optional `backend/remote/` subsystem (parser, auth/allowlist, rate limit, safety classification, expiring confirmations, formatter, service bridge, OpenWA client, webhook, notifications), `/api/remote/*` routes, Rust relay `raw_input`/`restart`/`close` by tty, Remote Control panel in the header, `scripts/start-openwa.sh` etc., `.env` support, stdlib test suite, `docs/remote-control.md` |
 | 2.4.0 | 2026-09-13 | **Grid Focus Mode** (hide sidebar, zoom grid; toggle via button or Ctrl+Shift+F, exit with Esc), **CLI Logo Brand Icons** (replace traffic lights with branded SVG/png for opencode/claude/codex/gemini/vim/nvim/htop/tmux/python/node/npm/git/docker/zsh/bash + letter badges for others), **Live Sound Wave Equalizer** (Web Audio API analyser with rAF loop, mirrored frequency-driven bars, CSS fallback), **Async WebSocket connection** (wsBaseAsync resolves live port before connecting), **Foreground CLI detection** (backend + Rust detect any running CLI — vim, htop, git, tmux, node, etc. — not just AI agents), **Gateway URL validation** (reject empty/scheme-only URLs in Rust) |
-| 2.3.0 | 2026-08-29 | **IDE View** (VS Code layout: activity bar, file explorer sidebar, tabbed CodeMirror editor, breadcrumbs, welcome page with TTO logo, Send-to-Terminal panel, resizable sidebar, status bar), **Workspace two-panel layout** (SplitView: terminal + control panel), **UI Inspector** (`⌘+Shift+A`), **Command Palette** (`⌘+P`), **File Drag & Drop** onto terminals, **Floating colorful wire connections** in Task Center (8-color palette, animated flowing particles, click-to-connect endpoints), **Attractive sidebar redesign** (gradient background, glowing live dots, hover animations, active state with accent border), improved **CEO Scheduler dispatch** with Tauri PTY support, keyboard shortcuts table, `ide-send-file` Tauri fallback for native sessions |
+| 2.3.0 | 2026-08-29 | **IDE View** (VS Code layout: activity bar, file explorer sidebar, tabbed CodeMirror editor, breadcrumbs, welcome page with Task Orchestrator logo, Send-to-Terminal panel, resizable sidebar, status bar), **Workspace two-panel layout** (SplitView: terminal + control panel), **UI Inspector** (`⌘+Shift+A`), **Command Palette** (`⌘+P`), **File Drag & Drop** onto terminals, **Floating colorful wire connections** in Task Center (8-color palette, animated flowing particles, click-to-connect endpoints), **Attractive sidebar redesign** (gradient background, glowing live dots, hover animations, active state with accent border), improved **CEO Scheduler dispatch** with Tauri PTY support, keyboard shortcuts table, `ide-send-file` Tauri fallback for native sessions |
 
 ---
 

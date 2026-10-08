@@ -81,7 +81,7 @@ async def globally_block_unauthorized_users(interaction: discord.Interaction) ->
 - **Impact:**
   Any local process can issue `POST /api/run` with `{"command": "..."}` to execute commands via `bash -lc`, or open `/ws/term/{pane_id}` and write arbitrary input directly to the terminal PTY master file descriptor.
 - **Remediation:**
-  Generate a random session token (e.g., UUID or `secrets.token_urlsafe(32)`) when the desktop app boots, pass it to the Python sidecar via an environment variable or flag, and require it via an `X-TTO-Token` header on all HTTP requests and as a query parameter / initial frame on WebSocket connections.
+  Generate a random session token (e.g., UUID or `secrets.token_urlsafe(32)`) when the desktop app boots, pass it to the Python sidecar via an environment variable or flag, and require it via an `X-Task Orchestrator-Token` header on all HTTP requests and as a query parameter / initial frame on WebSocket connections.
 
 ---
 
@@ -200,7 +200,7 @@ async def globally_block_unauthorized_users(interaction: discord.Interaction) ->
 - **Severity:** 🟡 Medium (CWE-732)
 - **Files:** [`.env`](file:///Users/kennethaman/tto-golden/.env), [`backend/.env`](file:///Users/kennethaman/tto-golden/backend/.env)
 - **Description:**
-  Both `.env` files contain active API secrets (`TELEGRAM_BOT_TOKEN`, `OPENWA_WEBHOOK_SECRET`, `TTO_GROQ_API_KEY`) and are set to permissions `0644` (`-rw-r--r--`).
+  Both `.env` files contain active API secrets (`TELEGRAM_BOT_TOKEN`, `OPENWA_WEBHOOK_SECRET`, `Task Orchestrator_GROQ_API_KEY`) and are set to permissions `0644` (`-rw-r--r--`).
 - **Remediation:**
   Restrict permissions to the file owner:
   ```bash

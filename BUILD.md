@@ -1,6 +1,6 @@
-# tto — Build Guide
+# Task Orchestrator — Build Guide
 
-This document explains how to build tto for all platforms.
+This document explains how to build Task Orchestrator for all platforms.
 
 ## Prerequisites
 

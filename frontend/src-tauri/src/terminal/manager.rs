@@ -292,9 +292,13 @@ impl TerminalManager {
             let session_clone = session.clone();
             let id_clone = id.to_string();
             tokio::spawn(async move {
-                // Allow a safe 300ms for zsh login profile (.zshrc) and initial fit to settle
-                tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-                if let Err(e) = session_clone.send_command(&cmd) {
+                // Allow a safe 1500ms for zsh login profile (.zshrc) and initial fit to settle
+                // Increased to ensure PATH, shell init, and prompt are ready before
+                // launching TUI apps like claude, codex, etc.
+                tokio::time::sleep(tokio::time::Duration::from_millis(1500)).await;
+                // Use newline instead of carriage return for better compatibility
+                let cmd_with_nl = format!("\n{}\n", cmd);
+                if let Err(e) = session_clone.write(cmd_with_nl.as_bytes()) {
                     eprintln!("[MANAGER] attach() failed to inject pending command for {}: {}", id_clone, e);
                 } else {
                     eprintln!("[MANAGER] attach() injected pending command '{}' into {}", cmd, id_clone);

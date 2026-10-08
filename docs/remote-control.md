@@ -1,14 +1,14 @@
-# TTO Remote Control (WhatsApp via OpenWA)
+# Task Orchestrator Remote Control (WhatsApp via OpenWA)
 
-Control your TTO workstation from your phone through WhatsApp. TTO runs a thin,
+Control your Task Orchestrator workstation from your phone through WhatsApp. Task Orchestrator runs a thin,
 optional remote subsystem (`backend/remote/`) that talks to the **external**
 [OpenWA](https://github.com/rmyndharis/OpenWA) service. OpenWA is never bundled
-or forked — TTO just uses its REST API + webhook. When OpenWA is offline or the
-subsystem is disabled, **TTO works exactly as before**.
+or forked — Task Orchestrator just uses its REST API + webhook. When OpenWA is offline or the
+subsystem is disabled, **Task Orchestrator works exactly as before**.
 
 ```
-Phone → WhatsApp → OpenWA (:2785) → webhook → TTO remote subsystem (:8765)
-                                         → existing TTO pipelines (tasks/input)
+Phone → WhatsApp → OpenWA (:2785) → webhook → Task Orchestrator remote subsystem (:8765)
+                                         → existing Task Orchestrator pipelines (tasks/input)
 ```
 
 ---
@@ -21,8 +21,8 @@ Phone → WhatsApp → OpenWA (:2785) → webhook → TTO remote subsystem (:876
   - `auth.py` — webhook secret, sender allowlist, rate limiting
   - `safety.py` — shell command classification (safe / dangerous / blocked)
   - `confirmations.py` — sender-bound, expiring confirmation tokens
-  - `service.py` — executes commands against the EXISTING TTO APIs via a bridge
-  - `formatter.py` — TTO state → concise WhatsApp messages
+  - `service.py` — executes commands against the EXISTING Task Orchestrator APIs via a bridge
+  - `formatter.py` — Task Orchestrator state → concise WhatsApp messages
   - `openwa_client.py` — OpenWA HTTP client (retries, timeouts)
   - `webhook.py` — FastAPI router `/api/remote/*`
   - `notify.py` — proactive notifications (dedup + cooldown)
@@ -36,8 +36,8 @@ Phone → WhatsApp → OpenWA (:2785) → webhook → TTO remote subsystem (:876
   and actions; never secrets.
 
 ```
-WhatsApp ──► parser ──► service ──► bridge ──► existing TTO pipelines
-REST client ──► /api/remote/* ──► service ──► existing TTO pipelines
+WhatsApp ──► parser ──► service ──► bridge ──► existing Task Orchestrator pipelines
+REST client ──► /api/remote/* ──► service ──► existing Task Orchestrator pipelines
 ```
 
 ---
@@ -56,15 +56,15 @@ Or use the helper scripts:
 ```bash
 ./scripts/start-openwa.sh            # start (installs deps on first run)
 ./scripts/stop-openwa.sh             # stop
-./scripts/check-openwa.sh            # OpenWA + TTO remote status
+./scripts/check-openwa.sh            # OpenWA + Task Orchestrator remote status
 ```
 
 ## 3. OpenWA configuration
 
-- Default port **2785** (no conflict with TTO's **8765**).
+- Default port **2785** (no conflict with Task Orchestrator's **8765**).
 - **Important:** OpenWA's SSRF guard blocks webhooks to internal hosts by
   default. Add this to OpenWA's own `.env` (`~/OpenWA/.env`) so it may deliver
-  events to the local TTO sidecar:
+  events to the local Task Orchestrator sidecar:
 
   ```
   SSRF_ALLOWED_HOSTS=127.0.0.1
@@ -72,30 +72,30 @@ Or use the helper scripts:
 
   Then restart OpenWA. (This is the documented escape hatch — prefer it over
   `WEBHOOK_SSRF_PROTECT=false`, which disables SSRF protection wholesale.)
-- The session and webhook are created automatically by TTO's connect flow — you
+- The session and webhook are created automatically by Task Orchestrator's connect flow — you
   only need the API key.
-- Generate an API key for TTO (OpenWA settings) → `OPENWA_API_KEY`.
+- Generate an API key for Task Orchestrator (OpenWA settings) → `OPENWA_API_KEY`.
 
 ## 4. WhatsApp QR pairing
 
-1. Set `TTO_REMOTE_ENABLED=true`, `OPENWA_API_KEY`, `OPENWA_WEBHOOK_SECRET` and
+1. Set `Task Orchestrator_REMOTE_ENABLED=true`, `OPENWA_API_KEY`, `OPENWA_WEBHOOK_SECRET` and
    your allowlist in `~/tto-web/.env`, then restart the sidecar (`tto`).
 2. In the app, open the 🛰️ Remote Control panel → **Connect WhatsApp**.
-   TTO creates/ensures the `tto-remote` session, starts QR login, **registers
+   Task Orchestrator creates/ensures the `tto-remote` session, starts QR login, **registers
    the webhook**, and shows the QR (`POST /api/remote/connect`).
 3. WhatsApp → Linked Devices → Link a Device → scan the QR.
 4. The panel flips to `paired`; commands now work.
 
-**How you message TTO (single-phone setup):** TTO is a linked device of YOUR
+**How you message Task Orchestrator (single-phone setup):** Task Orchestrator is a linked device of YOUR
 WhatsApp account, so there is no separate bot number. Open the **"Message
 yourself"** chat (the chat with your own number at the top of your chat list)
 and type commands there — `/status`, `/terminals`, `/queue 7 <task>`, etc.
 
 Self-chat sends arrive at OpenWA as `message.sent` (the account's own outgoing
 messages), so the webhook subscribes to `message.received` **and**
-`message.sent`. TTO only acts on `message.sent` when the body is a real
+`message.sent`. Task Orchestrator only acts on `message.sent` when the body is a real
 command AND the message is self-addressed (`from == to == chatId`) — replies
-TTO itself sends never loop back, and a stray command typed into a friend's
+Task Orchestrator itself sends never loop back, and a stray command typed into a friend's
 chat is ignored (never acted on, never replied to there).
 
    If you prefer manual control: `POST /api/sessions` `{name: "tto-remote"}`,
@@ -109,20 +109,20 @@ or `~/tto-web/backend/.env` when it starts):
 
 | Variable | Meaning |
 |---|---|
-| `TTO_REMOTE_ENABLED` | master switch (also `OPENWA_ENABLED`) |
+| `Task Orchestrator_REMOTE_ENABLED` | master switch (also `OPENWA_ENABLED`) |
 | `OPENWA_BASE_URL` | default `http://127.0.0.1:2785` |
 | `OPENWA_API_KEY` | OpenWA REST API key |
 | `OPENWA_SESSION_ID` | WhatsApp session to use |
 | `OPENWA_WEBHOOK_SECRET` | secret for webhook auth |
 | `OPENWA_ALLOWED_CHAT_IDS` | authorized chats (comma/space list) |
 | `OPENWA_ALLOWED_PHONE_NUMBERS` | authorized phone numbers |
-| `TTO_REMOTE_RATE_LIMIT` | commands per sender per minute (default 30) |
-| `TTO_REMOTE_CONFIRM_TTL` | confirmation expiry seconds (default 60) |
-| `TTO_REMOTE_LOGS_MAX` / `TTO_REMOTE_LOGS_DEFAULT` | log line caps |
-| `TTO_REMOTE_NOTIFY_*` | per-category notification toggles |
-| `TTO_REMOTE_NOTIFY_MIN_INTERVAL` | cooldown per category (default 30s) |
-| `TTO_REMOTE_AUDIT_LOG` | optional audit log path |
-| `TTO_TELEGRAM_ENABLED` | Telegram bot switch |
+| `Task Orchestrator_REMOTE_RATE_LIMIT` | commands per sender per minute (default 30) |
+| `Task Orchestrator_REMOTE_CONFIRM_TTL` | confirmation expiry seconds (default 60) |
+| `Task Orchestrator_REMOTE_LOGS_MAX` / `Task Orchestrator_REMOTE_LOGS_DEFAULT` | log line caps |
+| `Task Orchestrator_REMOTE_NOTIFY_*` | per-category notification toggles |
+| `Task Orchestrator_REMOTE_NOTIFY_MIN_INTERVAL` | cooldown per category (default 30s) |
+| `Task Orchestrator_REMOTE_AUDIT_LOG` | optional audit log path |
+| `Task Orchestrator_TELEGRAM_ENABLED` | Telegram bot switch |
 | `TELEGRAM_BOT_TOKEN` | token from @BotFather |
 | `TELEGRAM_ALLOWED_USER_IDS` | authorized Telegram user ids |
 | `TELEGRAM_POLL_INTERVAL` | long-poll interval (default 1s) |
@@ -131,7 +131,7 @@ Secrets are never logged, never returned by the status API, never shown in the U
 
 ## 6. Webhook setup
 
-TTO's connect flow registers it for you, but the manual equivalent is OpenWA's
+Task Orchestrator's connect flow registers it for you, but the manual equivalent is OpenWA's
 real per-session endpoint:
 
 ```
@@ -142,7 +142,7 @@ POST /api/sessions/{sessionId}/webhooks
 ```
 
 OpenWA then signs every delivery with `X-OpenWA-Signature: sha256=<hex
-HMAC-SHA256 of the exact raw body>` using that secret; TTO verifies the
+HMAC-SHA256 of the exact raw body>` using that secret; Task Orchestrator verifies the
 signature (a plain `X-Webhook-Secret` header is also accepted). Unauthenticated
 webhooks are rejected. The delivered body is OpenWA's standard envelope:
 `{event, timestamp, sessionId, idempotencyKey, deliveryId, data}` where `data`
@@ -156,19 +156,19 @@ than the allowlist alone.
 
 ## 7. Allowed senders
 
-Without an allowlist the subsystem **fails closed** — nobody can control TTO.
+Without an allowlist the subsystem **fails closed** — nobody can control Task Orchestrator.
 Authorized = chat id **or** phone number in the list.
 
 ## 8. Telegram bot (alternative transport — no second SIM)
 
-WhatsApp has no Telegram-style bots on one number, so TTO also ships a real
+WhatsApp has no Telegram-style bots on one number, so Task Orchestrator also ships a real
 Telegram bot that reuses the **entire** command engine (parser → safety →
 confirmations → service → formatter) — only the transport differs:
 
 1. Create a bot with **@BotFather** and copy the token.
 2. Put it in `~/tto-web/.env`:
    ```
-   TTO_TELEGRAM_ENABLED=true
+   Task Orchestrator_TELEGRAM_ENABLED=true
    TELEGRAM_BOT_TOKEN=123456:ABC...
    TELEGRAM_ALLOWED_USER_IDS=
    ```
@@ -184,7 +184,7 @@ advertises its command palette (`/help /status /terminals /terminal /logs
 the first allowed user id as well.
 
 The bot long-polls `api.telegram.org` (works on localhost — no public webhook
-URL needed) and never crashes TTO when Telegram is offline.
+URL needed) and never crashes Task Orchestrator when Telegram is offline.
 
 ## 9. Commands
 
@@ -218,7 +218,7 @@ never bypasses validation or authorization.
 ## 9. Confirmation system
 
 `/kill`, `/stop`, `/restart`, `/pause`, `/resume`, `/shutdown`, and dangerous
-shell commands (`rm file`, `kill …`, `git clean …`) never run immediately. TTO
+shell commands (`rm file`, `kill …`, `git clean …`) never run immediately. Task Orchestrator
 replies with `CONFIRM <TOKEN>` instructions; only the **same sender** can
 confirm, within the TTL (default 60 s), and tokens are single-use. `CANCEL`
 clears pending confirmations. Blocked commands (`rm -rf /`, `sudo`, `reboot`,
@@ -250,14 +250,14 @@ spammed.
 
 | Symptom | Fix |
 |---|---|
-| Panel shows "Disabled" | Set `TTO_REMOTE_ENABLED=true` (and `OPENWA_ENABLED=true`) in `~/tto-web/.env`, restart sidecar (`tto`) |
+| Panel shows "Disabled" | Set `Task Orchestrator_REMOTE_ENABLED=true` (and `OPENWA_ENABLED=true`) in `~/tto-web/.env`, restart sidecar (`tto`) |
 | "OpenWA unreachable" | `./scripts/check-openwa.sh`; is `npm run start:dev` up on :2785? |
 | Webhook 403 | Wrong/missing secret in OpenWA webhook registration |
 | Webhook registration fails `400 Destination address is not allowed` | OpenWA's SSRF guard — set `SSRF_ALLOWED_HOSTS=127.0.0.1` in `~/OpenWA/.env` and restart OpenWA |
 | "sender not allowed" | Add the chat id / phone to the allowlist |
 | Commands say "Terminal #N does not exist" | The id is the position in `/terminals` (1-based) |
 | No notifications | Toggles off, no allowed chat configured, or cooldown active |
-| Bot silent (Telegram) | `TTO_TELEGRAM_ENABLED` + valid `TELEGRAM_BOT_TOKEN` set, sidecar restarted; send `/start` first to get your user id |
+| Bot silent (Telegram) | `Task Orchestrator_TELEGRAM_ENABLED` + valid `TELEGRAM_BOT_TOKEN` set, sidecar restarted; send `/start` first to get your user id |
 
 ## 14. Testing
 
@@ -279,7 +279,7 @@ flow). No real WhatsApp messages or Telegram API calls are ever made.
 # Terminal 1 — OpenWA
 cd ~/openwa && npm run start:dev
 
-# Terminal 2 — TTO sidecar (loads ~/.env)
+# Terminal 2 — Task Orchestrator sidecar (loads ~/.env)
 cd ~/tto-web/backend && ~/tto-web/venv/bin/python main.py
 
 # Terminal 3 — desktop app

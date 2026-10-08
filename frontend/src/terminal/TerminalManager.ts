@@ -201,7 +201,18 @@ export const TerminalManager = {
       return;
     }
 
-    // Replay scrollback so the terminal shows full history
+    // Replay scrollback so the terminal shows full history.
+    // GUARD: if the session is in a TUI alternate screen (OpenCode/Claude/
+    // vim), replaying stale MAIN-screen scrollback over the live TUI is the
+    // classic cause of a "stuck"/corrupt-looking screen — the TUI only
+    // repaints on its own events, so the stale frame can persist indefinitely.
+    // TUIs manage their own screen; skip the replay when the alt buffer is
+    // active (checked both from the renderer and from Rust-tracked meta).
+    let tuiAlt = false;
+    try { tuiAlt = h.term.buffer.active !== h.term.buffer.normal; } catch {}
+    if (tuiAlt || TerminalManager.isTui(id)) {
+      console.log(`[TerminalManager] skipping scrollback replay for ${id}: TUI alt-screen active`);
+    } else {
     try {
       const scrollback = await cachedInvoke('terminal_get_scrollback', { id }) as unknown as number[];
       console.log(`[TerminalManager] Scrollback for ${id}: ${Array.isArray(scrollback) ? scrollback.length : 'N/A'} bytes`);
@@ -216,6 +227,7 @@ export const TerminalManager = {
     } catch (err) {
       console.warn(`[TerminalManager] Scrollback failed for ${id}:`, err);
     }
+    } // end TUI alt-screen replay guard
   },
 
   /** Legacy attach (kept for API compat) */
@@ -232,6 +244,39 @@ export const TerminalManager = {
 
   all(): Handle[] {
     return Array.from(TerminalManager.handles.values());
+  },
+
+  /**
+   * Per-session diagnostics for "stuck terminal" investigations. Exposed on
+   * window as __ttoDiag(). Shows whether the renderer is connected/parked,
+   * write-queue depth, last output age, TUI alt-screen state, and whether
+   * the PTY channel is attached.
+   */
+  diag(): Array<{
+    id: string;
+    attached: boolean;
+    parked: boolean;
+    hostConnected: boolean;
+    queuedBytes: number;
+    queueChunks: number;
+    lastOutputAgoMs: number;
+    tuiActive: boolean;
+    cols: number;
+    rows: number;
+  }> {
+    const now = Date.now();
+    return TerminalManager.all().map((h) => ({
+      id: h.sessionId,
+      attached: h.attached,
+      parked: TerminalManager.isParked(h.sessionId),
+      hostConnected: h.host.isConnected,
+      queuedBytes: h.queue.stats().bytes,
+      queueChunks: h.queue.stats().chunks,
+      lastOutputAgoMs: h.lastOutputAt ? now - h.lastOutputAt : -1,
+      tuiActive: h.tuiActive,
+      cols: h.term.cols,
+      rows: h.term.rows,
+    }));
   },
 
   async write(id: string, data: string): Promise<void> {
@@ -325,6 +370,37 @@ export const TerminalManager = {
       h.term.refresh(0, Math.max(0, h.term.rows - 1));
       h.term.scrollToBottom();
     } catch {}
+  },
+
+  /**
+   * Repaint-only nudge: force xterm to re-render its full buffer and snap to
+   * the bottom WITHOUT touching the PTY (no SIGWINCH, no write). Used to fix
+   * "stuck" TUI frames (OpenCode/Claude) after the app was backgrounded —
+   * WebKit throttles canvas/rAF while backgrounded, so the renderer layer can
+   * sit on a stale frame while the buffer kept updating.
+   */
+  nudge(id: string): void {
+    const h = TerminalManager.handles.get(id);
+    if (!h) return;
+    if (!h.host.isConnected) return; // parked — nothing to repaint
+    try {
+      h.term.refresh(0, Math.max(0, h.term.rows - 1));
+      h.term.scrollToBottom();
+    } catch {}
+  },
+
+  /** Nudge every attached (non-parked) terminal. Safe: pure repaint. */
+  nudgeAll(): number {
+    let n = 0;
+    for (const h of TerminalManager.handles.values()) {
+      if (!h.host.isConnected) continue;
+      try {
+        h.term.refresh(0, Math.max(0, h.term.rows - 1));
+        h.term.scrollToBottom();
+      } catch {}
+      n++;
+    }
+    return n;
   },
 
   /**
