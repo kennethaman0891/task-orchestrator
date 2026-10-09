@@ -50,9 +50,13 @@ for item in "$TAURI/resources/"*; do
   [ -f "$item" ] && cp "$item" "$BUNDLE_RESOURCES/" && cp "$item" "$APP_RESOURCES/"
 done
 
-# 5. Re-sign (cp breaks the ad-hoc signature).
+# 5. Re-sign both internal bundle and /Applications bundles
 echo "── codesign ──"
+codesign --force --deep --sign - "$BUNDLE_APP"
 codesign --force --deep --sign - "$APP"
+rm -rf "/Applications/tto.app"
+cp -R "$APP" "/Applications/tto.app"
+codesign --force --deep --sign - "/Applications/tto.app"
 
 # 6. Restart: kill old app + sidecar, relaunch fresh.
 #    Sidecar is killed BY PORT (not process-name) so orphaned sidecars with the
