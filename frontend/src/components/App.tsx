@@ -553,12 +553,21 @@ export default function App() {
       .find((p) => p.id === paneId);
     if (!pane) return;
     const tty = pane.tty;
-    // Drop the pane from every workspace's layout.
-    setWorkspaces((prev) =>
-      prev.map((w) =>
-        w.panes.some((p) => p.id === paneId)
-          ? { ...w, panes: w.panes.filter((p) => p.id !== paneId) }
-          : w));
+    // Drop the pane from workspace layout or convert to empty slot if within template
+    setWorkspaces((prev) => {
+      const next = prev.map((w) => {
+        if (!w.panes.some((p) => p.id === paneId)) return w;
+        if (w.panes.length > (w.template || 2)) {
+          return { ...w, panes: w.panes.filter((p) => p.id !== paneId) };
+        }
+        return {
+          ...w,
+          panes: w.panes.map((p) => (p.id === paneId ? { ...p, tty: null } : p)),
+        };
+      });
+      saveWorkspaces(next);
+      return next;
+    });
     if (tty && isTauri()) {
       // terminal_close kills the PTY process and makes Rust drop the
       // session. Without it the session stays in the Rust registry and
@@ -574,19 +583,23 @@ export default function App() {
     if (tty && focusedTerminal === tty) setFocusedTerminal(null);
   }, [workspaces, focusedTerminal]);
 
-  // ── Reorder panes within grid via drag-and-drop ────────────────────
+  // ── Reorder / Swap panes within grid via drag-and-drop ──────────────
   const handleReorderPanes = useCallback((workspaceId: string, fromIndex: number, toIndex: number) => {
     if (fromIndex === toIndex) return;
-    setWorkspaces((prev) =>
-      prev.map((w) => {
+    setWorkspaces((prev) => {
+      const next = prev.map((w) => {
         if (w.id !== workspaceId) return w;
         const newPanes = [...w.panes];
         if (fromIndex < 0 || fromIndex >= newPanes.length || toIndex < 0 || toIndex >= newPanes.length) return w;
-        const [moved] = newPanes.splice(fromIndex, 1);
-        newPanes.splice(toIndex, 0, moved);
+        // True slot swap: target slot takes source pane, source slot takes target pane (even if empty)
+        const temp = newPanes[fromIndex];
+        newPanes[fromIndex] = newPanes[toIndex];
+        newPanes[toIndex] = temp;
         return { ...w, panes: newPanes };
-      })
-    );
+      });
+      saveWorkspaces(next);
+      return next;
+    });
   }, []);
 
   // ── Close a terminal by tty (sidebar) — kills the PTY and drops its pane ──
@@ -613,15 +626,43 @@ export default function App() {
   // Spawns a fresh Rust PTY for the active workspace and links it to a new
   // pane. The pane is claimed in `bootCreated` up front so the boot effect
   // does not ALSO spawn a second PTY for it (which would double-create).
-  const handleAddPane = useCallback(async () => {
+  const handleAddPane = useCallback(async (targetSlotIndex?: number) => {
     const ws = activeWorkspace;
     if (!ws || !isTauri()) return;
-    const paneId = `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    let paneId: string;
+    if (typeof targetSlotIndex === 'number') {
+      if (ws.panes[targetSlotIndex] && !ws.panes[targetSlotIndex].tty) {
+        paneId = ws.panes[targetSlotIndex].id;
+      } else {
+        paneId = `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        setWorkspaces((prev) => {
+          const next = prev.map((w) => {
+            if (w.id !== ws.id) return w;
+            const newPanes = [...w.panes];
+            while (newPanes.length < targetSlotIndex) {
+              newPanes.push({ id: `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, tty: null });
+            }
+            if (targetSlotIndex < newPanes.length) {
+              newPanes[targetSlotIndex] = { id: paneId, tty: null };
+            } else {
+              newPanes.push({ id: paneId, tty: null });
+            }
+            return { ...w, panes: newPanes };
+          });
+          saveWorkspaces(next);
+          return next;
+        });
+      }
+    } else {
+      paneId = `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      setWorkspaces((prev) => {
+        const next = prev.map((w) =>
+          w.id === ws.id ? { ...w, panes: [...w.panes, { id: paneId, tty: null }] } : w);
+        saveWorkspaces(next);
+        return next;
+      });
+    }
     bootCreated.current.add(paneId);
-    // Insert the pane (tty:null) into the active workspace's layout.
-    setWorkspaces((prev) =>
-      prev.map((w) =>
-        w.id === ws.id ? { ...w, panes: [...w.panes, { id: paneId, tty: null }] } : w));
     try {
       const rawCmd = ws.command?.trim() || '';
       const cleanCmd = ['zsh', 'zshl', '/bin/zsh', 'bash', 'sh', 'exec zsh'].includes(rawCmd) ? undefined : (rawCmd || undefined);
@@ -631,11 +672,14 @@ export default function App() {
                   (created as { tty?: string })?.tty;
       if (!sid) return;
       // Link the spawned session to the pane and focus it.
-      setWorkspaces((prev) =>
-        prev.map((w) =>
+      setWorkspaces((prev) => {
+        const next = prev.map((w) =>
           w.id === ws.id
             ? { ...w, panes: w.panes.map((pp) => (pp.id === paneId ? { ...pp, tty: sid } : pp)) }
-            : w));
+            : w);
+        saveWorkspaces(next);
+        return next;
+      });
       setFocusedTerminal(sid);
       // Re-fetch so the new session shows up in the pool.
       const refreshed = await tauri.list();

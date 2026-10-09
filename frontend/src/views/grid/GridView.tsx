@@ -30,7 +30,7 @@ interface Props {
   onReorderPanes?: (workspaceId: string, fromIndex: number, toIndex: number) => void;
   onDropToTerminal?: (sessionId: string, paths: string[]) => void;
   onRenameTerminal?: (idOrTty: string, newLabel: string) => void;
-  onAddPane?: () => void;
+  onAddPane?: (targetSlotIndex?: number) => void;
   onSetPaneSizeMode?: (paneId: string, mode: GridMode) => void;
 }
 
@@ -95,16 +95,147 @@ interface GridCardProps {
   onRemovePane: (paneId: string) => void;
   onDragStart: (e: React.DragEvent, paneId: string, index: number) => void;
   onDragEnd: () => void;
-  onDragOver: (e: React.DragEvent, paneId: string) => void;
-  onDragLeave: (e: React.DragEvent, paneId: string) => void;
-  onDrop: (e: React.DragEvent, targetPaneId: string, targetIndex: number, tty: string | null) => void;
+  onDragOver: (e: React.DragEvent, slotIndex: number) => void;
+  onDragLeave: (e: React.DragEvent, slotIndex: number) => void;
+  onDrop: (e: React.DragEvent, targetSlotIndex: number, tty: string | null) => void;
   onRenameTerminal?: (idOrTty: string, newLabel: string) => void;
   /** Live sidecar entry for this pane's terminal — drives the agent chat panel. */
   entry?: UnifiedTerminal;
-  /** Spawn a new terminal in the workspace (the card-header Plus button). */
-  onAddPane?: () => void;
+  /** Spawn a new terminal in the workspace. */
+  onAddPane?: (targetSlotIndex?: number) => void;
   cols: number;
   onSetPaneSizeMode?: (paneId: string, mode: GridMode) => void;
+}
+
+// ── Interactive Empty Grid Slot Component ─────────────────────────────
+// Renders unfilled slots in the workspace template. Accepts dropped terminals
+// (moving or swapping them into this slot) and provides a 1-click '+ Add Terminal' button.
+interface EmptyGridSlotProps {
+  slotIndex: number;
+  isDraggingAny: boolean;
+  isOverThis: boolean;
+  onDragOver: (e: React.DragEvent, slotIndex: number) => void;
+  onDragLeave: (e: React.DragEvent, slotIndex: number) => void;
+  onDrop: (e: React.DragEvent, targetSlotIndex: number, tty: string | null) => void;
+  onAddPane?: (targetSlotIndex?: number) => void;
+}
+
+function EmptyGridSlot({
+  slotIndex,
+  isDraggingAny,
+  isOverThis,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onAddPane,
+}: EmptyGridSlotProps) {
+  const { theme: t } = useTheme();
+
+  return (
+    <div
+      className="empty-grid-slot"
+      data-slot-index={slotIndex}
+      onDragOver={(e) => onDragOver(e, slotIndex)}
+      onDragLeave={(e) => onDragLeave(e, slotIndex)}
+      onDrop={(e) => onDrop(e, slotIndex, null)}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        border: isOverThis
+          ? `2px dashed ${t.colors.accent.primary}`
+          : `1px dashed ${t.colors.border.subtle}`,
+        borderRadius: '6px',
+        background: isOverThis
+          ? `${t.colors.accent.primary}12`
+          : 'rgba(255, 255, 255, 0.02)',
+        minHeight: '240px',
+        height: '100%',
+        minWidth: 0,
+        boxShadow: isOverThis ? `0 0 14px ${t.colors.accent.primary}40` : 'none',
+        transition: 'all 0.15s ease',
+        cursor: isDraggingAny ? 'copy' : 'default',
+        padding: '16px',
+        textAlign: 'center',
+        userSelect: 'none',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: '8px',
+          opacity: isOverThis ? 1 : 0.65,
+          transition: 'opacity 0.15s ease',
+        }}
+      >
+        <span
+          style={{
+            fontSize: '11px',
+            fontWeight: 600,
+            color: isOverThis ? t.colors.accent.primary : t.colors.text.muted,
+            letterSpacing: '0.5px',
+            textTransform: 'uppercase',
+          }}
+        >
+          {isOverThis ? 'Drop to place terminal here' : `Slot ${slotIndex + 1} · Empty`}
+        </span>
+
+        {onAddPane && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onAddPane(slotIndex);
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '6px 14px',
+              borderRadius: '5px',
+              fontSize: '11px',
+              fontWeight: 600,
+              fontFamily: t.fontFamily.sans,
+              background: isOverThis ? t.colors.accent.primary : `${t.colors.accent.primary}20`,
+              border: `1px solid ${t.colors.accent.primary}`,
+              color: isOverThis ? '#ffffff' : t.colors.accent.primary,
+              cursor: 'pointer',
+              transition: 'all 0.15s ease',
+              marginTop: '4px',
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.background = t.colors.accent.primary;
+              e.currentTarget.style.color = '#ffffff';
+            }}
+            onMouseLeave={(e) => {
+              if (!isOverThis) {
+                e.currentTarget.style.background = `${t.colors.accent.primary}20`;
+                e.currentTarget.style.color = t.colors.accent.primary;
+              }
+            }}
+            title={`Launch a new terminal in Slot ${slotIndex + 1}`}
+          >
+            <Plus size={13} />
+            <span>Add Terminal</span>
+          </button>
+        )}
+
+        <span
+          style={{
+            fontSize: '10px',
+            color: t.colors.text.muted,
+            opacity: 0.7,
+            marginTop: '2px',
+          }}
+        >
+          {isOverThis ? 'Release to place terminal into this slot' : 'Drag terminal here to place in this slot'}
+        </span>
+      </div>
+    </div>
+  );
 }
 
 function GridCard({
@@ -146,11 +277,11 @@ function GridCard({
     setDropdownOpen(false);
     onSetPaneSizeMode?.(pane.id, mode);
     setTimeout(() => {
-      if (pane.tty) {
-        TerminalManager.fitNow(pane.tty);
-        TerminalManager.refresh(pane.tty);
+      for (const [tty] of TerminalManager.handles) {
+        TerminalManager.fitNow(tty);
+        TerminalManager.refresh(tty);
       }
-    }, 60);
+    }, 80);
   };
 
   useEffect(() => {
@@ -249,15 +380,20 @@ function GridCard({
         ...(isExpanded
           ? { inset: '40px 0 0 0', zIndex: 50 }
           : paneMode === 'compact'
-          ? { height: '260px', minHeight: '260px', maxHeight: '260px', alignSelf: 'start' }
+          ? { height: '240px', minHeight: '240px', maxHeight: '240px', alignSelf: 'start' }
           : paneMode === 'large'
-          ? { gridColumn: cols >= 2 ? 'span 2' : 'span 1', minHeight: '520px', height: '520px' }
-          : { minHeight: '220px', height: '100%' }),
+          ? {
+              gridColumn: cols >= 3 ? 'span 2' : 'span 1',
+              gridRow: 'span 2',
+              minHeight: '490px',
+              height: '100%',
+            }
+          : { minHeight: '240px', height: '100%' }),
       }}
       onClick={() => onSelectPane(pane.id)}
-      onDragOver={(e) => onDragOver(e, pane.id)}
-      onDragLeave={(e) => onDragLeave(e, pane.id)}
-      onDrop={(e) => onDrop(e, pane.id, index, pane.tty)}
+      onDragOver={(e) => onDragOver(e, index)}
+      onDragLeave={(e) => onDragLeave(e, index)}
+      onDrop={(e) => onDrop(e, index, pane.tty)}
       title={`${displayName} — ${label.text}`}
     >
       {/* Card Header: Drag Handle, CLI Logo, Title, Live Status Badge, and Controls */}
@@ -695,9 +831,12 @@ export function GridView({
     return () => window.clearInterval(id);
   }, []);
 
-  // Drag and drop state for terminal cards within the grid
+  // WebKit-proof drag tracking: in-memory ref guarantees 100% reliable source identification
+  // even if WKWebView strips custom MIME types or blocks getData during dragover.
+  const draggedSlotRef = useRef<{ paneId: string; slotIndex: number } | null>(null);
   const [draggedPaneId, setDraggedPaneId] = useState<string | null>(null);
-  const [dragOverPaneId, setDragOverPaneId] = useState<string | null>(null);
+  const [dragOverSlotIndex, setDragOverSlotIndex] = useState<number | null>(null);
+
   // Measure exact grid container width with ResizeObserver so columns adapt perfectly
   // to sidebar expanding/collapsing, window resizing, or split mode with 0 horizontal overflow.
   const containerRef = useRef<HTMLDivElement>(null);
@@ -718,18 +857,50 @@ export function GridView({
     return () => ro.disconnect();
   }, []);
 
-  // Only consider active panes with valid tty so empty slots don't create blank cards or distort layout
-  const activePanes = useMemo(() => {
-    return (activeWorkspace?.panes ?? []).filter((p) => Boolean(p.tty));
-  }, [activeWorkspace?.panes]);
+  // Compute total template slots: at least the workspace template count, and at least existing panes length
+  const templateCount = activeWorkspace?.template ?? 4;
+  const rawPanes = useMemo(() => activeWorkspace?.panes ?? [], [activeWorkspace?.panes]);
+  const totalSlots = Math.max(templateCount, rawPanes.length);
+
+  // Derive slot items: filled pane or interactive empty slot placeholder
+  const slotItems = useMemo(() => {
+    const items: Array<{
+      slotIndex: number;
+      pane: Pane;
+      isFilled: boolean;
+    }> = [];
+
+    for (let i = 0; i < totalSlots; i++) {
+      const p = rawPanes[i];
+      if (p && p.tty) {
+        items.push({ slotIndex: i, pane: p, isFilled: true });
+      } else {
+        items.push({
+          slotIndex: i,
+          pane: p || {
+            id: `empty-slot-${activeWorkspace?.id ?? 'ws'}-${i}`,
+            tty: null,
+            label: `Slot ${i + 1}`,
+            sizeMode: 'auto',
+          },
+          isFilled: false,
+        });
+      }
+    }
+    return items;
+  }, [totalSlots, rawPanes, activeWorkspace?.id]);
+
+  const filledCount = useMemo(() => {
+    return slotItems.filter((s) => s.isFilled).length;
+  }, [slotItems]);
 
   const hasCustomSizes = useMemo(() => {
-    return activePanes.some((p) => p.sizeMode && p.sizeMode !== 'auto');
-  }, [activePanes]);
+    return slotItems.some((s) => s.isFilled && s.pane.sizeMode && s.pane.sizeMode !== 'auto');
+  }, [slotItems]);
 
   const viewH = typeof window !== 'undefined' ? window.innerHeight : 0;
-  const cols = computeGridDimensions(activePanes.length, containerWidth, viewH).cols;
-  const rows = Math.max(1, Math.ceil(activePanes.length / cols));
+  const cols = computeGridDimensions(totalSlots, containerWidth, viewH).cols;
+  const rows = Math.max(1, Math.ceil(totalSlots / cols));
 
   const gridStyle = useMemo(() => {
     if (!activeWorkspace) return {};
@@ -738,6 +909,7 @@ export function GridView({
       gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
       gridTemplateRows: hasCustomSizes ? undefined : `repeat(${rows}, minmax(240px, 1fr))`,
       gridAutoRows: hasCustomSizes ? 'minmax(240px, auto)' : undefined,
+      gridAutoFlow: hasCustomSizes ? 'dense' : undefined,
       alignContent: hasCustomSizes ? 'start' : 'stretch',
       alignItems: hasCustomSizes ? 'start' : 'stretch',
       gap: `${GRID_GAP}px`,
@@ -749,10 +921,23 @@ export function GridView({
     };
   }, [activeWorkspace, t, cols, rows, hasCustomSizes]);
 
-  // Per-pane derived state with cached metadata (CLI autodetection, name, status, duration)
-  const paneRows = useMemo(
+  // Derived state with cached metadata (CLI autodetection, name, status, duration)
+  const slotRows = useMemo(
     () =>
-      activePanes.map((pane, index) => {
+      slotItems.map(({ slotIndex, pane, isFilled }) => {
+        if (!isFilled || !pane.tty) {
+          return {
+            slotIndex,
+            pane,
+            isFilled: false,
+            entry: undefined,
+            status: 'empty' as TermStatus,
+            label: statusLabel('empty'),
+            cli: 'shell',
+            displayName: pane.label || `Slot ${slotIndex + 1}`,
+            duration: null,
+          };
+        }
         const entry = pane.tty ? terminals[pane.tty] : undefined;
         const closed = pane.tty ? isClosed(entry || minTerminal(pane.tty)) : true;
         const meta = pane.tty
@@ -768,89 +953,108 @@ export function GridView({
           : null;
 
         const defaultName = meta?.cliName && meta.cli !== 'shell'
-          ? `${meta.cliName} · ${index + 1}`
-          : (entry?.session_name || entry?.pane_title || `Terminal ${index + 1}`);
+          ? `${meta.cliName} · ${slotIndex + 1}`
+          : (entry?.session_name || entry?.pane_title || `Terminal ${slotIndex + 1}`);
 
         const displayName = pane.label || defaultName;
         const status: TermStatus = meta ? meta.status : 'empty';
 
         return {
+          slotIndex,
           pane,
+          isFilled: true,
           entry,
           status,
           label: statusLabel(status),
           cli: meta ? meta.cli : 'shell',
           displayName,
           duration: meta ? meta.duration : null,
-          index,
         };
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activePanes, terminals, activeWorkspace?.command, tick]
+    [slotItems, terminals, activeWorkspace?.command, tick]
   );
 
-  const handleDragStart = useCallback((e: React.DragEvent, paneId: string, index: number) => {
-    e.dataTransfer.setData('application/x-tto-grid-pane', JSON.stringify({ paneId, index }));
-    e.dataTransfer.effectAllowed = 'move';
+  const handleDragStart = useCallback((e: React.DragEvent, paneId: string, slotIndex: number) => {
+    draggedSlotRef.current = { paneId, slotIndex };
     setDraggedPaneId(paneId);
-  }, []);
-
-  const handleDragOver = useCallback((e: React.DragEvent, paneId: string) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.dataTransfer.types.includes('application/x-tto-grid-pane')) {
-      e.dataTransfer.dropEffect = 'move';
-      setDragOverPaneId((prev) => (prev !== paneId ? paneId : prev));
-    } else {
-      e.dataTransfer.dropEffect = 'copy';
+    try {
+      e.dataTransfer.setData('text/plain', paneId);
+      e.dataTransfer.setData('application/x-tto-grid-pane', JSON.stringify({ paneId, slotIndex }));
+    } catch {
+      // Safari / WKWebView may occasionally throw on custom MIME; text/plain is safe
     }
+    e.dataTransfer.effectAllowed = 'move';
   }, []);
 
-  const handleDragLeave = useCallback((e: React.DragEvent, paneId: string) => {
+  const handleDragOver = useCallback((e: React.DragEvent, slotIndex: number) => {
     e.preventDefault();
     e.stopPropagation();
-    // Do not clear dragOver if moving to a child element inside this same card!
+    e.dataTransfer.dropEffect = 'move';
+    setDragOverSlotIndex((prev) => (prev !== slotIndex ? slotIndex : prev));
+  }, []);
+
+  const handleDragLeave = useCallback((e: React.DragEvent, slotIndex: number) => {
+    e.preventDefault();
+    e.stopPropagation();
     if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-    setDragOverPaneId((prev) => (prev === paneId ? null : prev));
+    setDragOverSlotIndex((prev) => (prev === slotIndex ? null : prev));
   }, []);
 
   const handleDrop = useCallback(
-    (e: React.DragEvent, targetPaneId: string, _targetIndex: number, tty: string | null) => {
+    (e: React.DragEvent, targetSlotIndex: number, tty: string | null) => {
       e.preventDefault();
       e.stopPropagation();
+
+      const currentDragged = draggedSlotRef.current;
+      if (currentDragged) {
+        const fromIdx = currentDragged.slotIndex;
+        const toIdx = targetSlotIndex;
+        if (fromIdx !== toIdx && activeWorkspace && onReorderPanes) {
+          onReorderPanes(activeWorkspace.id, fromIdx, toIdx);
+          // After DOM reorder, refresh terminals so canvas repaints immediately
+          setTimeout(() => {
+            for (const [t] of TerminalManager.handles) {
+              TerminalManager.fitNow(t);
+              TerminalManager.refresh(t);
+            }
+          }, 80);
+        }
+        draggedSlotRef.current = null;
+        setDraggedPaneId(null);
+        setDragOverSlotIndex(null);
+        return;
+      }
+
+      // Fallback: check dataTransfer if ref was somehow cleared
       const rawGridData = e.dataTransfer.getData('application/x-tto-grid-pane');
       if (rawGridData) {
         try {
           const parsed = JSON.parse(rawGridData);
-          const srcPaneId = parsed.paneId;
-          if (srcPaneId && srcPaneId !== targetPaneId && activeWorkspace && onReorderPanes) {
-            const allPanes = activeWorkspace.panes ?? [];
-            const fromIdx = allPanes.findIndex((p) => p.id === srcPaneId);
-            const toIdx = allPanes.findIndex((p) => p.id === targetPaneId);
-            if (fromIdx !== -1 && toIdx !== -1) {
-              onReorderPanes(activeWorkspace.id, fromIdx, toIdx);
-              // After DOM reorder, refresh terminals so canvas repaints immediately
-              setTimeout(() => {
-                for (const p of allPanes) {
-                  if (p.tty) {
-                    TerminalManager.fitNow(p.tty);
-                    TerminalManager.refresh(p.tty);
-                  }
-                }
-              }, 50);
-            }
+          const fromIdx = parsed.slotIndex;
+          const toIdx = targetSlotIndex;
+          if (typeof fromIdx === 'number' && fromIdx !== toIdx && activeWorkspace && onReorderPanes) {
+            onReorderPanes(activeWorkspace.id, fromIdx, toIdx);
+            setTimeout(() => {
+              for (const [t] of TerminalManager.handles) {
+                TerminalManager.fitNow(t);
+                TerminalManager.refresh(t);
+              }
+            }, 80);
           }
         } catch (err) {
           console.error('[GridView] Error during pane reorder:', err);
         }
+        draggedSlotRef.current = null;
         setDraggedPaneId(null);
-        setDragOverPaneId(null);
+        setDragOverSlotIndex(null);
         return;
       }
 
       // External file drop
+      draggedSlotRef.current = null;
       setDraggedPaneId(null);
-      setDragOverPaneId(null);
+      setDragOverSlotIndex(null);
       const paths = extractDropPaths(e.dataTransfer);
       if (paths.length > 0 && onDropToTerminal && tty) {
         onDropToTerminal(tty, paths);
@@ -860,8 +1064,9 @@ export function GridView({
   );
 
   const handleDragEnd = useCallback(() => {
+    draggedSlotRef.current = null;
     setDraggedPaneId(null);
-    setDragOverPaneId(null);
+    setDragOverSlotIndex(null);
   }, []);
 
   if (!activeWorkspace) {
@@ -875,18 +1080,33 @@ export function GridView({
   return (
     <div ref={containerRef} style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <div style={gridStyle}>
-        {paneRows.map(({ pane, status, label, cli, displayName, duration, index, entry }) => {
-          if (!pane.tty) return null;
+        {slotRows.map(({ slotIndex, pane, isFilled, status, label, cli, displayName, duration, entry }) => {
+          if (!isFilled || !pane.tty) {
+            const isOverThis = dragOverSlotIndex === slotIndex;
+            return (
+              <EmptyGridSlot
+                key={pane.id}
+                slotIndex={slotIndex}
+                isDraggingAny={Boolean(draggedPaneId)}
+                isOverThis={isOverThis}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                onAddPane={onAddPane}
+              />
+            );
+          }
+
           const isExpanded = expandedPane === pane.id;
           const isSelected = selectedPane === pane.id;
           const isDraggingThis = draggedPaneId === pane.id;
-          const isOverThis = dragOverPaneId === pane.id && !isDraggingThis;
+          const isOverThis = dragOverSlotIndex === slotIndex && !isDraggingThis;
 
           return (
             <GridCard
               key={pane.id}
               pane={pane}
-              index={index}
+              index={slotIndex}
               status={status}
               label={label}
               cli={cli}
@@ -897,7 +1117,7 @@ export function GridView({
               isDraggingThis={isDraggingThis}
               isDraggingAny={Boolean(draggedPaneId)}
               isOverThis={isOverThis}
-              totalPanes={activePanes.length}
+              totalPanes={filledCount}
               onSelectPane={onSelectPane}
               onExpandPane={onExpandPane}
               onRemovePane={onRemovePane}
