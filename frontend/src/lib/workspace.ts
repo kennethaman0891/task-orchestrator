@@ -8,6 +8,7 @@ export interface Pane {
   id: string;
   tty: string | null;
   label?: string;
+  sizeMode?: GridMode;
 }
 
 export interface Workspace {

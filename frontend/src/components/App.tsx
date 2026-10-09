@@ -13,7 +13,7 @@ import { useTheme } from '@/contexts/ThemeContext';
 import { isTauri, tauri, listenEvent } from '@/lib/tauri';
 import {
   loadWorkspaces, saveWorkspaces, loadActiveWsId, saveActiveWsId,
-  newWorkspace, type Workspace, type View, type Pane, type TemplateKey,
+  newWorkspace, type Workspace, type View, type Pane, type TemplateKey, type GridMode,
 } from '@/lib/workspace';
 import { TerminalPool } from '@/components/terminal/TerminalPool';
 import { FileEditorPopup } from '@/components/editor/FileEditorPopup';
@@ -124,6 +124,17 @@ export default function App() {
     if (isTauri()) {
       tauri.setTitle(idOrTty, label).catch(() => {});
     }
+  }, []);
+
+  const handleSetPaneSizeMode = useCallback((paneId: string, sizeMode: GridMode) => {
+    setWorkspaces((prev) => {
+      const next = prev.map((w) => ({
+        ...w,
+        panes: w.panes.map((p) => (p.id === paneId ? { ...p, sizeMode } : p)),
+      }));
+      saveWorkspaces(next);
+      return next;
+    });
   }, []);
 
   const commitRenameTerminal = useCallback((tty: string) => {
@@ -948,6 +959,7 @@ export default function App() {
               onDropToTerminal={handleDropToTerminal}
               onRenameTerminal={handleRenameTerminalDirect}
               onAddPane={handleAddPane}
+              onSetPaneSizeMode={handleSetPaneSizeMode}
             />
           )}
           {view === 'wizard' && (

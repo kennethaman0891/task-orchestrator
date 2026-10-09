@@ -4,8 +4,8 @@ import { useMemo, useState, useEffect, useCallback, useRef } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
 import { scrollbarStyle } from '@/lib/theme';
 import type { UnifiedTerminal } from '@/types';
-import type { Workspace, Pane } from '@/lib/workspace';
-import { GRID_GAP } from '@/lib/workspace';
+import type { Workspace, Pane, GridMode } from '@/lib/workspace';
+import { GRID_GAP, GRID_MODES } from '@/lib/workspace';
 import { TerminalAnchor } from '@/components/terminal/TerminalPool';
 import { isClosed } from '@/lib/format';
 import { deriveTaskStatus, statusLabel, minTerminal, getTerminalWorkDuration, type TermStatus } from '@/lib/status';
@@ -13,7 +13,7 @@ import { TerminalManager } from '@/terminal/TerminalManager';
 import { detectCLI } from '@/jarvis/adapters';
 import { CliLogo } from '@/lib/cliLogos';
 import { AgentChatPanel, isAgentCli } from '@/components/terminal/AgentChatPanel';
-import {Maximize2, Minimize2, X, GripVertical, Plus, MessageSquare} from 'lucide-react';
+import { Maximize2, Minimize2, X, GripVertical, Plus, MessageSquare, ChevronDown } from 'lucide-react';
 import { extractDropPaths } from '@/terminal/dropPaths';
 
 interface Props {
@@ -31,6 +31,7 @@ interface Props {
   onDropToTerminal?: (sessionId: string, paths: string[]) => void;
   onRenameTerminal?: (idOrTty: string, newLabel: string) => void;
   onAddPane?: () => void;
+  onSetPaneSizeMode?: (paneId: string, mode: GridMode) => void;
 }
 
 /**
@@ -102,6 +103,8 @@ interface GridCardProps {
   entry?: UnifiedTerminal;
   /** Spawn a new terminal in the workspace (the card-header Plus button). */
   onAddPane?: () => void;
+  cols: number;
+  onSetPaneSizeMode?: (paneId: string, mode: GridMode) => void;
 }
 
 function GridCard({
@@ -129,11 +132,26 @@ function GridCard({
   onRenameTerminal,
   entry,
   onAddPane,
+  cols,
+  onSetPaneSizeMode,
 }: GridCardProps) {
   const { theme: t } = useTheme();
   const cardRef = useRef<HTMLDivElement>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [renameDraft, setRenameDraft] = useState(displayName);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const paneMode: GridMode = pane.sizeMode || 'auto';
+
+  const handleModeSelect = (mode: GridMode) => {
+    setDropdownOpen(false);
+    onSetPaneSizeMode?.(pane.id, mode);
+    setTimeout(() => {
+      if (pane.tty) {
+        TerminalManager.fitNow(pane.tty);
+        TerminalManager.refresh(pane.tty);
+      }
+    }, 60);
+  };
 
   useEffect(() => {
     if (!isEditing) setRenameDraft(displayName);
@@ -216,22 +234,25 @@ function GridCard({
       style={{
         display: 'flex',
         flexDirection: 'column',
-        position: 'relative',
         border: isOverThis
           ? `2px dashed ${t.colors.accent.primary}`
           : `1px solid ${isSelected ? t.colors.accent.primary : t.colors.border.subtle}`,
         borderRadius: '6px',
         overflow: 'hidden',
         background: isOverThis ? 'rgba(99, 102, 241, 0.05)' : t.colors.bg.secondary,
-        minHeight: '220px',
         minWidth: 0,
-        opacity: isDraggingThis ? 0.4 : 1,
-        transform: isDraggingThis ? 'scale(0.98)' : 'none',
         boxShadow: isOverThis ? `0 0 10px ${t.colors.accent.primary}40` : 'none',
         transition: 'border 0.15s ease, background 0.15s ease, opacity 0.15s ease, transform 0.15s ease',
+        position: isExpanded ? 'fixed' : 'relative',
+        opacity: isExpanded ? 1 : isDraggingThis ? 0.4 : 1,
+        transform: isExpanded ? 'none' : isDraggingThis ? 'scale(0.98)' : 'none',
         ...(isExpanded
-          ? { position: 'fixed', inset: '40px 0 0 0', zIndex: 50, opacity: 1, transform: 'none' }
-          : {}),
+          ? { inset: '40px 0 0 0', zIndex: 50 }
+          : paneMode === 'compact'
+          ? { height: '260px', minHeight: '260px', maxHeight: '260px', alignSelf: 'start' }
+          : paneMode === 'large'
+          ? { gridColumn: cols >= 2 ? 'span 2' : 'span 1', minHeight: '520px', height: '520px' }
+          : { minHeight: '220px', height: '100%' }),
       }}
       onClick={() => onSelectPane(pane.id)}
       onDragOver={(e) => onDragOver(e, pane.id)}
@@ -369,6 +390,124 @@ function GridCard({
               )}
             </div>
           )}
+
+          {/* Sizing Mode Dropdown: Auto / Compact / Large / Grid */}
+          <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setDropdownOpen((prev) => !prev);
+              }}
+              title={`Card sizing: ${paneMode.toUpperCase()}`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '3px',
+                padding: '2px 7px',
+                borderRadius: '4px',
+                fontSize: '10px',
+                fontWeight: 600,
+                fontFamily: t.fontFamily.sans,
+                background: paneMode !== 'auto' ? `${t.colors.accent.primary}22` : 'rgba(255, 255, 255, 0.06)',
+                border: `1px solid ${paneMode !== 'auto' ? t.colors.accent.primary : t.colors.border.subtle}`,
+                color: paneMode !== 'auto' ? t.colors.accent.primary : t.colors.text.secondary,
+                cursor: 'pointer',
+                transition: 'all 0.15s ease',
+                textTransform: 'capitalize',
+                userSelect: 'none',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.borderColor = t.colors.accent.primary;
+                e.currentTarget.style.color = t.colors.text.primary;
+              }}
+              onMouseLeave={(e) => {
+                if (paneMode === 'auto') {
+                  e.currentTarget.style.borderColor = t.colors.border.subtle;
+                  e.currentTarget.style.color = t.colors.text.secondary;
+                }
+              }}
+            >
+              <span>{paneMode}</span>
+              <ChevronDown size={10} style={{ opacity: 0.8 }} />
+            </button>
+
+            {dropdownOpen && (
+              <>
+                <div
+                  style={{
+                    position: 'fixed',
+                    inset: 0,
+                    zIndex: 998,
+                    cursor: 'default',
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setDropdownOpen(false);
+                  }}
+                />
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: '26px',
+                    right: 0,
+                    zIndex: 999,
+                    minWidth: '150px',
+                    padding: '4px',
+                    borderRadius: '6px',
+                    background: t.colors.bg.elevated || '#1c1d22',
+                    border: `1px solid ${t.colors.border.primary}`,
+                    boxShadow: '0 4px 14px rgba(0,0,0,0.5)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '2px',
+                  }}
+                >
+                  {GRID_MODES.map((m) => {
+                    const isSelected = paneMode === m.key;
+                    return (
+                      <button
+                        key={m.key}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleModeSelect(m.key);
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          width: '100%',
+                          padding: '6px 8px',
+                          borderRadius: '4px',
+                          border: 'none',
+                          background: isSelected ? `${t.colors.accent.primary}25` : 'transparent',
+                          color: isSelected ? t.colors.accent.primary : t.colors.text.primary,
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                          fontSize: '11px',
+                          transition: 'background 0.12s ease',
+                        }}
+                        onMouseEnter={(e) => {
+                          if (!isSelected) e.currentTarget.style.background = t.colors.bg.hover;
+                        }}
+                        onMouseLeave={(e) => {
+                          if (!isSelected) e.currentTarget.style.background = 'transparent';
+                        }}
+                        title={m.hint}
+                      >
+                        <div style={{ display: 'flex', flexDirection: 'column' }}>
+                          <span style={{ fontWeight: isSelected ? 700 : 500 }}>{m.label}</span>
+                          <span style={{ fontSize: '9px', opacity: 0.6, color: t.colors.text.muted }}>{m.hint}</span>
+                        </div>
+                        {isSelected && <span style={{ marginLeft: '6px', fontWeight: 'bold' }}>✓</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
 
           {/* New terminal (+) — matches the workspace card header */}
           {onAddPane && (
@@ -545,7 +684,7 @@ function GridCard({
 export function GridView({
   activeWorkspace, terminals, expandedPane, selectedPane,
   onExpandPane, onSelectPane, onRemovePane, onReorderPanes, onDropToTerminal,
-  onRenameTerminal, onAddPane,
+  onRenameTerminal, onAddPane, onSetPaneSizeMode,
 }: Props) {
   const { theme: t } = useTheme();
   // Live status refresh — re-derives pane status every 500ms so the status
@@ -584,15 +723,23 @@ export function GridView({
     return (activeWorkspace?.panes ?? []).filter((p) => Boolean(p.tty));
   }, [activeWorkspace?.panes]);
 
+  const hasCustomSizes = useMemo(() => {
+    return activePanes.some((p) => p.sizeMode && p.sizeMode !== 'auto');
+  }, [activePanes]);
+
+  const viewH = typeof window !== 'undefined' ? window.innerHeight : 0;
+  const cols = computeGridDimensions(activePanes.length, containerWidth, viewH).cols;
+  const rows = Math.max(1, Math.ceil(activePanes.length / cols));
+
   const gridStyle = useMemo(() => {
     if (!activeWorkspace) return {};
-    const viewH = typeof window !== 'undefined' ? window.innerHeight : 0;
-    const cols = computeGridDimensions(activePanes.length, containerWidth, viewH).cols;
-    const rows = Math.max(1, Math.ceil(activePanes.length / cols));
     return {
       display: 'grid',
       gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-      gridTemplateRows: `repeat(${rows}, minmax(240px, 1fr))`,
+      gridTemplateRows: hasCustomSizes ? undefined : `repeat(${rows}, minmax(240px, 1fr))`,
+      gridAutoRows: hasCustomSizes ? 'minmax(240px, auto)' : undefined,
+      alignContent: hasCustomSizes ? 'start' : 'stretch',
+      alignItems: hasCustomSizes ? 'start' : 'stretch',
       gap: `${GRID_GAP}px`,
       padding: t.spacing.md,
       flex: 1,
@@ -600,7 +747,7 @@ export function GridView({
       overflowX: 'hidden',
       ...scrollbarStyle(t),
     };
-  }, [activeWorkspace, activePanes.length, t, containerWidth]);
+  }, [activeWorkspace, t, cols, rows, hasCustomSizes]);
 
   // Per-pane derived state with cached metadata (CLI autodetection, name, status, duration)
   const paneRows = useMemo(
@@ -762,6 +909,8 @@ export function GridView({
               onRenameTerminal={onRenameTerminal}
               entry={entry}
               onAddPane={onAddPane}
+              cols={cols}
+              onSetPaneSizeMode={onSetPaneSizeMode}
             />
           );
         })}
