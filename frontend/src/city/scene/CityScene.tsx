@@ -13,6 +13,7 @@ import { CityNature } from './CityNature';
 import { CityVehicles } from './CityVehicles';
 import { CityBirds } from './CityBirds';
 import { CityAtmosphere } from './CityAtmosphere';
+import { CitySky } from './CitySky';
 
 import { ProjectBuilding } from './ProjectBuilding';
 import { CameraRig, buildingFocusTarget, interiorTarget } from './CameraRig';
@@ -86,24 +87,7 @@ export function CityScene() {
 
       <hemisphereLight args={[mood.hemiSky, mood.hemiGround, mood.hemiIntensity]} />
       <ambientLight intensity={mood.ambient} />
-      <directionalLight
-        position={mood.sunPos}
-        intensity={mood.sunIntensity}
-        color={mood.sun}
-        castShadow
-        shadow-mapSize-width={1024}
-        shadow-mapSize-height={1024}
-        shadow-camera-left={-70}
-        shadow-camera-right={70}
-        shadow-camera-top={70}
-        shadow-camera-bottom={-70}
-      />
-      <pointLight
-        position={[0, 40, 0]}
-        intensity={cityMood === 'day' ? 0.12 : 0.35}
-        color={cityMood === 'day' ? '#fff2c4' : '#8ab4ff'}
-        distance={140}
-      />
+      <CitySky />
 
       <CityGrid projects={visible} groundColor={groundColor} />
       <CityRoads />

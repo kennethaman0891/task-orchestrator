@@ -50,6 +50,17 @@ export interface BuildingConfig {
    *  6 sign/logo plate background   7 trim (roof cap, antenna)
    */
   palette?: (string | null)[];
+  /** Custom 3D model generated automatically from a user-uploaded image */
+  customModel3d?: CustomModel3dConfig | null;
+}
+
+export interface CustomModel3dConfig {
+  enabled: boolean;
+  imageUrl: string;
+  depth?: number;            // 0.2 to 2.0 (default 0.8)
+  placement?: 'rooftop' | 'facade' | 'plaza'; // default 'rooftop'
+  spinSpeed?: number;        // 0 = static, 1 = normal, 2 = fast
+  scale?: number;            // 0.5 to 2.5 (default 1.0)
 }
 
 /** One floor = one level inside the building, rooms are its zones. */

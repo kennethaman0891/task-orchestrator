@@ -14,6 +14,7 @@ import { projectDisplayName, type AgentBot, type Project } from '@/city/types';
 import { InteriorFloor } from './Interior';
 import { useCityStore } from '@/city/store';
 import { PlazaBots } from './Bots';
+import { BuildingCustomModel } from './BuildingCustomModel';
 
 export interface ProjectBuildingProps {
   project: Project;
@@ -190,6 +191,7 @@ export function ProjectBuilding({
   onPointerDown, onDoubleClick,
 }: ProjectBuildingProps) {
   const openContextMenu = useCityStore((s) => s.openContextMenu);
+  const cityMood = useCityStore((s) => s.cityMood);
 
   const handleContextMenu = (e: any) => {
     const ne = e.nativeEvent ?? e;
@@ -247,6 +249,14 @@ export function ProjectBuilding({
       </mesh>
       <WindowInstances spec={spec} glass={mats.glass} />
       <RoofFeature spec={spec} accent={mats.accent} trim={mats.trim} />
+      {b.customModel3d?.enabled && b.customModel3d?.imageUrl && (
+        <BuildingCustomModel
+          config={b.customModel3d}
+          spec={spec}
+          accentColor={accent}
+          isNight={cityMood === 'night'}
+        />
+      )}
       {sign && (
         <mesh position={[0, spec.height * 0.55, spec.depth / 2 + 0.08]} frustumCulled={false}>
           <planeGeometry args={[Math.min(2.4, spec.width * 0.5), Math.min(2.4, spec.width * 0.5)]} />

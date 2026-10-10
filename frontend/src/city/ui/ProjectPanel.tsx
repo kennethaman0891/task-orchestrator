@@ -169,6 +169,21 @@ export function ProjectPanel({
         </div>
       )}
 
+      {p.building.customModel3d?.enabled && (
+        <div style={{ marginTop: 8, padding: '5px 8px', borderRadius: 6, background: 'rgba(59, 130, 246, 0.12)', border: '1px solid rgba(59, 130, 246, 0.3)', display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ fontSize: 13 }}>🏛️</span>
+          <div style={{ flex: 1, fontSize: 11, color: '#93c5fd' }}>
+            Custom 3D Model: <strong style={{ textTransform: 'capitalize' }}>{p.building.customModel3d.placement || 'rooftop'}</strong>
+          </div>
+          <button
+            onClick={() => onEditBuilding(p)}
+            style={{ background: 'transparent', border: 'none', color: '#60a5fa', fontSize: 10, cursor: 'pointer', textDecoration: 'underline', padding: 0 }}
+          >
+            Configure
+          </button>
+        </div>
+      )}
+
       <div style={{ marginTop: 10, fontWeight: 600, fontSize: 11, letterSpacing: 1, color: t.colors.text.muted }}>
         ACTIVE AGENTS ({mine.length})
       </div>

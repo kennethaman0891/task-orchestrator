@@ -65,6 +65,7 @@ def default_building(p_type: str) -> Dict[str, Any]:
         "scale": 1.0,
         "rotation": 0.0,
         "themeIndex": 0,
+        "customModel3d": None,
     }
 
 
