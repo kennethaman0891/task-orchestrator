@@ -319,77 +319,43 @@ function GridCard({
     if (trimmed && onRenameTerminal) {
       onRenameTerminal(pane.tty || pane.id, trimmed);
     }
-    setIsEditing(false);
-  };
-
-  // When there are 16 or fewer terminals, all cards mount immediately.
-  // For 16+ terminals, offscreen cards are lazy-mounted on viewport entry.
-  // Once mounted, they stay mounted permanently to preserve canvas & PTY state.
-  const [hasBeenMounted, setHasBeenMounted] = useState(() => totalPanes <= 16 || index < 12);
-
-  useEffect(() => {
-    if (hasBeenMounted) return;
-    const el = cardRef.current;
-    if (!el || typeof IntersectionObserver === 'undefined') {
-      setHasBeenMounted(true);
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (entry?.isIntersecting) {
-          setHasBeenMounted(true);
-          observer.disconnect();
-        }
-      },
-      {
-        rootMargin: '400px 0px',
-        threshold: 0.01,
-      }
-    );
-
-    observer.observe(el);
-    return () => {
-      observer.disconnect();
+      setIsEditing(false);
     };
-  }, [hasBeenMounted]);
 
-  return (
-    <div
-      ref={cardRef}
-      className="term-pane"
-      data-agent={cli}
-      data-tto-session={pane.tty}
-      data-drop-target="terminal"
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        border: isOverThis
-          ? `2px dashed ${t.colors.accent.primary}`
-          : `1px solid ${isSelected ? t.colors.accent.primary : t.colors.border.subtle}`,
-        borderRadius: '6px',
-        overflow: 'hidden',
-        background: isOverThis ? 'rgba(99, 102, 241, 0.05)' : t.colors.bg.secondary,
-        minWidth: 0,
-        boxShadow: isOverThis ? `0 0 10px ${t.colors.accent.primary}40` : 'none',
-        transition: 'border 0.15s ease, background 0.15s ease, opacity 0.15s ease, transform 0.15s ease',
-        position: isExpanded ? 'fixed' : 'relative',
-        opacity: isExpanded ? 1 : isDraggingThis ? 0.4 : 1,
-        transform: isExpanded ? 'none' : isDraggingThis ? 'scale(0.98)' : 'none',
-        ...(isExpanded
-          ? { inset: '40px 0 0 0', zIndex: 50 }
-          : paneMode === 'compact'
-          ? { height: '240px', minHeight: '240px', maxHeight: '240px', alignSelf: 'start' }
-          : paneMode === 'large'
-          ? {
-              gridColumn: cols >= 3 ? 'span 2' : 'span 1',
-              gridRow: 'span 2',
-              minHeight: '490px',
-              height: '100%',
-            }
-          : { minHeight: '240px', height: '100%' }),
-      }}
+    return (
+      <div
+        ref={cardRef}
+        className="term-pane"
+        data-agent={cli}
+        data-tto-session={pane.tty}
+        data-drop-target="terminal"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          border: isOverThis
+            ? `2px dashed ${t.colors.accent.primary}`
+            : `1px solid ${isSelected ? t.colors.accent.primary : t.colors.border.subtle}`,
+          borderRadius: '6px',
+          overflow: 'hidden',
+          background: isOverThis ? 'rgba(99, 102, 241, 0.05)' : t.colors.bg.secondary,
+          minWidth: 0,
+          boxShadow: isOverThis ? `0 0 10px ${t.colors.accent.primary}40` : 'none',
+          transition: 'border 0.15s ease, background 0.15s ease, opacity 0.15s ease, transform 0.15s ease',
+          position: isExpanded ? 'fixed' : 'relative',
+          opacity: isExpanded ? 1 : isDraggingThis ? 0.4 : 1,
+          transform: isExpanded ? 'none' : isDraggingThis ? 'scale(0.98)' : 'none',
+          ...(isExpanded
+            ? { inset: '40px 0 0 0', zIndex: 50 }
+            : paneMode === 'compact'
+            ? { minHeight: '200px', height: '100%' }
+            : paneMode === 'large'
+            ? {
+                gridColumn: cols >= 2 ? 'span 2' : 'span 1',
+                minHeight: '260px',
+                height: '100%',
+              }
+            : { minHeight: '220px', height: '100%' }),
+        }}
       onClick={() => onSelectPane(pane.id)}
       onDragOver={(e) => onDragOver(e, index)}
       onDragLeave={(e) => onDragLeave(e, index)}
@@ -784,24 +750,7 @@ function GridCard({
             pointerEvents: isDraggingAny ? 'none' : 'auto',
           }}
         >
-          {hasBeenMounted || isExpanded ? (
-            <TerminalAnchor sessionId={pane.tty} />
-          ) : (
-            <div
-              style={{
-                flex: 1,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: t.colors.text.muted,
-                fontSize: '11px',
-                opacity: 0.35,
-                userSelect: 'none',
-              }}
-            >
-              <span>{displayName}</span>
-            </div>
-          )}
+          <TerminalAnchor sessionId={pane.tty} />
         </div>
         {agentDetected && chatOpen && entry && (
           <AgentChatPanel
@@ -894,32 +843,37 @@ export function GridView({
     return slotItems.filter((s) => s.isFilled).length;
   }, [slotItems]);
 
-  const hasCustomSizes = useMemo(() => {
-    return slotItems.some((s) => s.isFilled && s.pane.sizeMode && s.pane.sizeMode !== 'auto');
+  const largeCount = useMemo(() => {
+    return slotItems.filter((s) => s.isFilled && s.pane.sizeMode === 'large').length;
   }, [slotItems]);
 
+  // Account for double-width capacity of Large cards so they fit without displacing other terminals
+  const effectiveSlots = totalSlots + largeCount;
   const viewH = typeof window !== 'undefined' ? window.innerHeight : 0;
-  const cols = computeGridDimensions(totalSlots, containerWidth, viewH).cols;
-  const rows = Math.max(1, Math.ceil(totalSlots / cols));
+  const cols = computeGridDimensions(effectiveSlots, containerWidth, viewH).cols;
+  const rows = Math.max(1, Math.ceil(effectiveSlots / cols));
 
   const gridStyle = useMemo(() => {
     if (!activeWorkspace) return {};
     return {
       display: 'grid',
       gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-      gridTemplateRows: hasCustomSizes ? undefined : `repeat(${rows}, minmax(240px, 1fr))`,
-      gridAutoRows: hasCustomSizes ? 'minmax(240px, auto)' : undefined,
-      gridAutoFlow: hasCustomSizes ? 'dense' : undefined,
-      alignContent: hasCustomSizes ? 'start' : 'stretch',
-      alignItems: hasCustomSizes ? 'start' : 'stretch',
+      gridTemplateRows: `repeat(${rows}, minmax(220px, 1fr))`,
+      gridAutoRows: 'minmax(220px, 1fr)',
+      gridAutoFlow: 'dense',
+      alignContent: 'stretch',
+      alignItems: 'stretch',
       gap: `${GRID_GAP}px`,
       padding: t.spacing.md,
       flex: 1,
+      minHeight: 0,
+      minWidth: 0,
+      height: '100%',
       overflowY: 'auto',
       overflowX: 'hidden',
       ...scrollbarStyle(t),
     };
-  }, [activeWorkspace, t, cols, rows, hasCustomSizes]);
+  }, [activeWorkspace, t, cols, rows]);
 
   // Derived state with cached metadata (CLI autodetection, name, status, duration)
   const slotRows = useMemo(
@@ -1078,7 +1032,7 @@ export function GridView({
   }
 
   return (
-    <div ref={containerRef} style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+    <div ref={containerRef} style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minHeight: 0, minWidth: 0 }}>
       <div style={gridStyle}>
         {slotRows.map(({ slotIndex, pane, isFilled, status, label, cli, displayName, duration, entry }) => {
           if (!isFilled || !pane.tty) {
