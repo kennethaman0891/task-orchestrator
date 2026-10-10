@@ -312,7 +312,10 @@ function GridCard({
       return next;
     });
   };
-  const agentDetected = isAgentCli(entry);
+  const agentDetected = isAgentCli(
+    entry,
+    pane.tty ? TerminalManager.lastLines(pane.tty, 25) : undefined
+  );
 
   const commitRename = () => {
     const trimmed = renameDraft.trim();

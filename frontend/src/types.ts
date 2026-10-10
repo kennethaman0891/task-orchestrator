@@ -42,6 +42,7 @@ export interface TerminalEntry {
    *  which model was it launched ('' = bare/default launch)? */
   opencode_running?: boolean;
   opencode_model?: string;
+  opencode_pid?: number;
   /** Backend process-scan truth: is Claude Code running on this tty? */
   claude_running?: boolean;
   claude_pid?: number;

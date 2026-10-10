@@ -60,6 +60,30 @@ export const TerminalManager = {
   setPoolRoot(el: HTMLElement): void { TerminalManager._poolRoot = el; },
   _resizeTimers: new Map<string, number>(),
   _lastSizes: new Map<string, { cols: number; rows: number }>(),
+  _outputListeners: new Map<string, Set<() => void>>(),
+
+  onOutput(id: string, fn: () => void): () => void {
+    let set = TerminalManager._outputListeners.get(id);
+    if (!set) {
+      set = new Set();
+      TerminalManager._outputListeners.set(id, set);
+    }
+    set.add(fn);
+    return () => {
+      const s = TerminalManager._outputListeners.get(id);
+      s?.delete(fn);
+      if (s && s.size === 0) TerminalManager._outputListeners.delete(id);
+    };
+  },
+
+  _notifyOutput(id: string): void {
+    const set = TerminalManager._outputListeners.get(id);
+    if (set) {
+      for (const fn of set) {
+        try { fn(); } catch {}
+      }
+    }
+  },
 
   has(id: string): boolean { return TerminalManager.handles.has(id); },
 
@@ -175,6 +199,7 @@ export const TerminalManager = {
       }
       h.lastOutputAt = now;
       h.queue.push(new Uint8Array(data));
+      TerminalManager._notifyOutput(id);
     };
 
     // Exit channel: PTY exited → cleanup
@@ -525,6 +550,39 @@ export const TerminalManager = {
     } catch {
       return [];
     }
+  },
+
+  /** Full lines of a session's buffer (active or normal) up to maxLines, preserving blanks. */
+  getBufferText(id: string, maxLines = 1500): string[] {
+    const h = TerminalManager.handles.get(id);
+    if (!h) return [];
+    try {
+      const activeBuf = h.term.buffer.active;
+      const normalBuf = h.term.buffer.normal;
+      const buf = (activeBuf && activeBuf.length > 0) ? activeBuf : normalBuf;
+      if (!buf) return [];
+      const total = buf.length;
+      const start = Math.max(0, total - maxLines);
+      const out: string[] = [];
+      for (let i = start; i < total; i++) {
+        out.push(buf.getLine(i)?.translateToString(true) ?? '');
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  },
+
+  /** Full scrollback text directly from Tauri Rust PTY buffer */
+  async getFullScrollbackText(id: string): Promise<string> {
+    try {
+      await ensureTauri();
+      const scrollback = await cachedInvoke('terminal_get_scrollback', { id }) as unknown as number[];
+      if (Array.isArray(scrollback) && scrollback.length > 0) {
+        return new TextDecoder().decode(new Uint8Array(scrollback));
+      }
+    } catch {}
+    return '';
   },
 
   /** Unix ms when the session was created. */

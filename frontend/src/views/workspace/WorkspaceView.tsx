@@ -11,6 +11,7 @@ import { deriveTaskStatus, statusLabel, minTerminal } from '@/lib/status';
 import { TerminalSquare, Plus, X, Pencil, MessageSquare } from 'lucide-react';
 import { DropChipStrip, type DropChip } from '@/components/DroppedFileChip';
 import { AgentChatPanel, isAgentCli } from '@/components/terminal/AgentChatPanel';
+import { TerminalManager } from '@/terminal/TerminalManager';
 import { extractDropPaths } from '@/terminal/dropPaths';
 import { CliLogo } from '@/lib/cliLogos';
 
@@ -111,7 +112,10 @@ export function WorkspaceView({
   const focusedUptime = focusedEntry?.registered_at
     ? formatUptime(Math.max(0, Date.now() / 1000 - focusedEntry.registered_at))
     : '';
-  const agentDetected = isAgentCli(focusedEntry);
+  const agentDetected = isAgentCli(
+    focusedEntry,
+    focusedTerminal ? TerminalManager.lastLines(focusedTerminal, 25) : undefined
+  );
   const focusedPane = terminalList.find((x) => x.tty === focusedTerminal);
   const focusedLabel = focusedTerminal
     ? displayLabel(focusedEntry, focusedPane?.paneLabel)
