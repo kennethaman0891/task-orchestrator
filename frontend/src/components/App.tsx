@@ -49,6 +49,7 @@ void ColabView; // suppress unused warning
 import type { Project } from '@/city/types';
 import { CollaboratorLoginGate } from '@/components/auth/CollaboratorLoginGate';
 import { getCollabSession, type CollabUser, type OwnerProfile } from '@/lib/collab';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 
 export default function App() {
   const { theme: t } = useTheme();
@@ -1076,18 +1077,20 @@ export default function App() {
         }}>
           <TerminalPool sessionIds={allSessionIds} />
           {view === 'city' && (
-            <Suspense fallback={<div style={{ color: t.colors.text.muted, fontSize: 12, padding: 12 }}>Loading city…</div>}>
-              <CityView
-                terminals={unifiedTerminals}
-                onContinue={cityContinue}
-                onNewSession={cityNewSession}
-                onOpenTerminal={cityOpenTerminal}
-                onToggleSidebar={() => setSidebarOpen((o) => !o)}
-                workspaces={visibleWorkspaces}
-                activeWorkspaceId={activeWsId}
-                onToast={showToast}
-              />
-            </Suspense>
+            <ErrorBoundary viewName="Developer City" onResetView={() => setView('workspace')}>
+              <Suspense fallback={<div style={{ color: t.colors.text.muted, fontSize: 12, padding: 12 }}>Loading city…</div>}>
+                <CityView
+                  terminals={unifiedTerminals}
+                  onContinue={cityContinue}
+                  onNewSession={cityNewSession}
+                  onOpenTerminal={cityOpenTerminal}
+                  onToggleSidebar={() => setSidebarOpen((o) => !o)}
+                  workspaces={visibleWorkspaces}
+                  activeWorkspaceId={activeWsId}
+                  onToast={showToast}
+                />
+              </Suspense>
+            </ErrorBoundary>
           )}
           {view === 'dashboard' && (
             <DashboardView
@@ -1200,9 +1203,11 @@ export default function App() {
             <DevicesView onToast={showToast} />
           )}
           {view === 'colab' && (
-            <Suspense fallback={<div style={{ color: t.colors.text.muted, fontSize: 12, padding: 12 }}>Loading Colab…</div>}>
-              <ColabView workspaces={workspaces} />
-            </Suspense>
+            <ErrorBoundary viewName="Colab" onResetView={() => setView('workspace')}>
+              <Suspense fallback={<div style={{ color: t.colors.text.muted, fontSize: 12, padding: 12 }}>Loading Colab…</div>}>
+                <ColabView workspaces={workspaces} />
+              </Suspense>
+            </ErrorBoundary>
           )}
           {view === 'django-reviewer' && (
             <DjangoView />

@@ -35,9 +35,16 @@ export function useProjectsFeed() {
 
     const connect = () => {
       if (disposed) return;
+      const base = wsBase();
+      if (!base) return;
       const token = typeof window !== 'undefined' ? localStorage.getItem('tto_collab_token') : null;
-      const wsUrl = token ? `${wsBase}/ws?token=${encodeURIComponent(token)}` : `${wsBase}/ws`;
-      ws = new WebSocket(wsUrl);
+      const wsUrl = token ? `${base}/ws?token=${encodeURIComponent(token)}` : `${base}/ws`;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch (err) {
+        console.warn('[Developer City] WebSocket creation failed:', err);
+        return;
+      }
       ws.onmessage = (e) => {
         try {
           const msg = JSON.parse(e.data as string);
