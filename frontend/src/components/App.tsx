@@ -47,6 +47,8 @@ const ColabView = lazy(() =>
 );
 void ColabView; // suppress unused warning
 import type { Project } from '@/city/types';
+import { CollaboratorLoginGate } from '@/components/auth/CollaboratorLoginGate';
+import { getCollabSession, type CollabUser, type OwnerProfile } from '@/lib/collab';
 
 export default function App() {
   const { theme: t } = useTheme();
@@ -69,6 +71,33 @@ export default function App() {
   const [sessionsFetched, setSessionsFetched] = useState(false);
   const [toast, setToast] = useState<{ msg: string; error: boolean } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // ── Remote Collaborator session state (for browser visitors) ──
+  const [collabSession, setCollabSession] = useState<{
+    user: CollabUser;
+    owner: OwnerProfile | null;
+  } | null>(null);
+  const [checkingCollabAuth, setCheckingCollabAuth] = useState(!isTauri());
+
+  useEffect(() => {
+    if (isTauri()) return;
+    const token = typeof window !== 'undefined' ? localStorage.getItem('tto_collab_token') : null;
+    if (!token) {
+      setCheckingCollabAuth(false);
+      return;
+    }
+    (async () => {
+      try {
+        const session = await getCollabSession(token);
+        setCollabSession(session);
+      } catch (e) {
+        console.warn('[App] Invalid remote collab token:', e);
+        if (typeof window !== 'undefined') localStorage.removeItem('tto_collab_token');
+      } finally {
+        setCheckingCollabAuth(false);
+      }
+    })();
+  }, []);
 
   // Auto-dismissing toast handler with timer reset
   const showToast = useCallback((msg: string, error = false) => {
@@ -161,10 +190,27 @@ export default function App() {
   const [gotoNonce, setGotoNonce] = useState(0);
   const [connected, setConnected] = useState(false);
 
+  // ── Remote collaborator workspace visibility filtering ──
+  const visibleWorkspaces = useMemo(() => {
+    if (!isTauri() && collabSession?.user?.allowed_workspaces && collabSession.user.allowed_workspaces.length > 0) {
+      const allowed = new Set(collabSession.user.allowed_workspaces);
+      const filtered = workspaces.filter((w) => allowed.has(w.id));
+      return filtered.length > 0 ? filtered : workspaces;
+    }
+    return workspaces;
+  }, [workspaces, collabSession]);
+
+  // Keep activeWsId valid for remote collaborators
+  useEffect(() => {
+    if (!isTauri() && visibleWorkspaces.length > 0 && !visibleWorkspaces.some((w) => w.id === activeWsId)) {
+      setActiveWsId(visibleWorkspaces[0].id);
+    }
+  }, [visibleWorkspaces, activeWsId]);
+
   // ── Derived: active workspace ──
   const activeWorkspace = useMemo(
-    () => workspaces.find((w) => w.id === activeWsId) || workspaces[0],
-    [workspaces, activeWsId],
+    () => visibleWorkspaces.find((w) => w.id === activeWsId) || visibleWorkspaces[0],
+    [visibleWorkspaces, activeWsId],
   );
 
   // ── Persist workspace changes ──
@@ -869,15 +915,124 @@ export default function App() {
     };
   }, [focusedTerminal, activeWorkspace, workspaces, handleDropToTerminal]);
 
+  if (!isTauri() && checkingCollabAuth) {
+    return (
+      <div style={{
+        height: '100vh',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: t.colors.bg.primary,
+        color: t.colors.text.secondary,
+        fontFamily: t.fontFamily.sans,
+        fontSize: 14,
+      }}>
+        Authenticating session…
+      </div>
+    );
+  }
+
+  if (!isTauri() && !collabSession) {
+    return (
+      <CollaboratorLoginGate
+        onLoginSuccess={(resp) => {
+          setCollabSession({
+            user: {
+              username: resp.username,
+              email: resp.email,
+              name: resp.name,
+              permission: resp.permission,
+              allowed_workspaces: resp.allowed_workspaces,
+              created_at: Date.now(),
+              revoked: false,
+            },
+            owner: resp.owner || null,
+          });
+          showToast(`Signed in as ${resp.name || resp.email}`);
+        }}
+      />
+    );
+  }
+
   return (
     <div style={{
       height: '100vh', display: 'flex', flexDirection: 'column',
       background: t.colors.bg.primary, color: t.colors.text.primary,
       fontFamily: t.fontFamily.sans,
     }}>
+      {!isTauri() && collabSession && (
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '6px 16px',
+          background: 'linear-gradient(90deg, rgba(37,99,235,0.18) 0%, rgba(139,92,246,0.18) 100%)',
+          borderBottom: `1px solid ${t.colors.border.subtle}`,
+          fontSize: 12,
+          color: t.colors.text.secondary,
+          zIndex: 100,
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span style={{
+              display: 'inline-block',
+              width: 8,
+              height: 8,
+              borderRadius: '50%',
+              background: '#10b981',
+              boxShadow: '0 0 8px #10b981',
+            }} />
+            <span>
+              Collaborating as <strong style={{ color: t.colors.text.primary }}>{collabSession.user.name || collabSession.user.email}</strong>
+              <span style={{
+                marginLeft: 6,
+                padding: '1px 6px',
+                borderRadius: 4,
+                fontSize: 10,
+                textTransform: 'uppercase',
+                fontWeight: 700,
+                background: collabSession.user.permission === 'admin' ? 'rgba(239,68,68,0.2)' : 'rgba(59,130,246,0.2)',
+                color: collabSession.user.permission === 'admin' ? '#f87171' : '#60a5fa',
+              }}>
+                {collabSession.user.permission}
+              </span>
+              {collabSession.owner && (
+                <span style={{ marginLeft: 8, color: t.colors.text.muted }}>
+                  Host: {collabSession.owner.name || collabSession.owner.email || 'Admin'}
+                </span>
+              )}
+            </span>
+          </div>
+          <button
+            onClick={() => {
+              if (typeof window !== 'undefined') localStorage.removeItem('tto_collab_token');
+              setCollabSession(null);
+            }}
+            style={{
+              background: 'transparent',
+              border: `1px solid ${t.colors.border.subtle}`,
+              borderRadius: 4,
+              padding: '2px 8px',
+              color: t.colors.text.muted,
+              fontSize: 11,
+              cursor: 'pointer',
+              transition: 'color 0.15s, border-color 0.15s',
+            }}
+            onMouseEnter={(e) => {
+              e.currentTarget.style.color = t.colors.text.primary;
+              e.currentTarget.style.borderColor = t.colors.border.primary;
+            }}
+            onMouseLeave={(e) => {
+              e.currentTarget.style.color = t.colors.text.muted;
+              e.currentTarget.style.borderColor = t.colors.border.subtle;
+            }}
+          >
+            Sign Out
+          </button>
+        </div>
+      )}
       <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
         <Sidebar
-            workspaces={workspaces}
+            workspaces={visibleWorkspaces}
             activeId={activeWsId}
             activeWorkspace={activeWorkspace}
             onSelectWorkspace={setActiveWsId}
@@ -928,7 +1083,7 @@ export default function App() {
                 onNewSession={cityNewSession}
                 onOpenTerminal={cityOpenTerminal}
                 onToggleSidebar={() => setSidebarOpen((o) => !o)}
-                workspaces={workspaces}
+                workspaces={visibleWorkspaces}
                 activeWorkspaceId={activeWsId}
                 onToast={showToast}
               />
@@ -937,7 +1092,7 @@ export default function App() {
           {view === 'dashboard' && (
             <DashboardView
               activeWorkspace={activeWorkspace}
-              workspaces={workspaces}
+              workspaces={visibleWorkspaces}
               terminals={unifiedTerminals}
               focusedTerminal={focusedTerminal}
               onSelectTerminal={setFocusedTerminal}
@@ -950,7 +1105,7 @@ export default function App() {
           {view === 'ide' && (
             <IDEView
               activeWorkspace={activeWorkspace}
-              workspaces={workspaces}
+              workspaces={visibleWorkspaces}
               terminals={unifiedTerminals}
               openFiles={openFiles}
               activeFile={activeFile}
@@ -967,7 +1122,7 @@ export default function App() {
           {view === 'workspace' && (
             <WorkspaceView
               activeWorkspace={activeWorkspace}
-              workspaces={workspaces}
+              workspaces={visibleWorkspaces}
               terminals={unifiedTerminals}
               tokenUsage={sidecarTokenUsage}
               focusedTerminal={focusedTerminal}
@@ -990,7 +1145,7 @@ export default function App() {
           {view === 'grid' && (
             <GridView
               activeWorkspace={activeWorkspace}
-              workspaces={workspaces}
+              workspaces={visibleWorkspaces}
               terminals={unifiedTerminals}
               expandedPane={expandedPane}
               selectedPane={selectedPane}
@@ -1020,7 +1175,7 @@ export default function App() {
           )}
           {view === 'cards' && (
             <CardsView
-              workspaces={workspaces}
+              workspaces={visibleWorkspaces}
               terminals={unifiedTerminals}
               activeId={activeWsId}
               onToast={showToast}
@@ -1028,7 +1183,7 @@ export default function App() {
           )}
           {view === 'planner' && (
             <PlannerView
-              workspaces={workspaces}
+              workspaces={visibleWorkspaces}
               terminals={unifiedTerminals}
               activeId={activeWsId}
               onToast={showToast}
@@ -1037,7 +1192,7 @@ export default function App() {
           {view === 'agent' && (
             <AgentView
               projectPath={activeWorkspace?.projectPath}
-              workspaces={workspaces}
+              workspaces={visibleWorkspaces}
               onToast={showToast}
             />
           )}

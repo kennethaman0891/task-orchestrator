@@ -44,7 +44,16 @@ function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, time
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
-  return fetch(input, { ...init, signal }).finally(() => clearTimeout(id));
+
+  const headers = new Headers(init.headers || {});
+  if (typeof window !== 'undefined' && !headers.has('Authorization')) {
+    const token = localStorage.getItem('tto_collab_token');
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+  }
+
+  return fetch(input, { ...init, headers, signal }).finally(() => clearTimeout(id));
 }
 
 async function handle<T>(res: Response): Promise<T> {

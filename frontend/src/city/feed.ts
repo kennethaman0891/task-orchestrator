@@ -35,9 +35,9 @@ export function useProjectsFeed() {
 
     const connect = () => {
       if (disposed) return;
-      const base = wsBase();
-      if (!base) return;
-      ws = new WebSocket(`${base}/ws`);
+      const token = typeof window !== 'undefined' ? localStorage.getItem('tto_collab_token') : null;
+      const wsUrl = token ? `${wsBase}/ws?token=${encodeURIComponent(token)}` : `${wsBase}/ws`;
+      ws = new WebSocket(wsUrl);
       ws.onmessage = (e) => {
         try {
           const msg = JSON.parse(e.data as string);
