@@ -8,6 +8,11 @@ import { moodById } from '@/city/themes';
 import type { AgentBot, Project } from '@/city/types';
 import { plotWorldPosition } from './CityGrid';
 import { CityGrid } from './CityGrid';
+import { CityRoads } from './CityRoads';
+import { CityNature } from './CityNature';
+import { CityVehicles } from './CityVehicles';
+import { CityBirds } from './CityBirds';
+import { CityAtmosphere } from './CityAtmosphere';
 
 import { ProjectBuilding } from './ProjectBuilding';
 import { CameraRig, buildingFocusTarget, interiorTarget } from './CameraRig';
@@ -23,6 +28,9 @@ export function CityScene() {
   const activeWorkspacePath = useCityStore((s) => s.activeWorkspacePath);
   const cityMood = useCityStore((s) => s.cityMood);
   const mood = moodById(cityMood);
+  const showTraffic = useCityStore((s) => s.showTraffic);
+  const showNature = useCityStore((s) => s.showNature);
+  const showBirds = useCityStore((s) => s.showBirds);
   const selectProject = useCityStore((s) => s.selectProject);
   const setCameraTarget = useCityStore((s) => s.setCameraTarget);
   const goInterior = useCityStore((s) => s.goInterior);
@@ -98,6 +106,11 @@ export function CityScene() {
       />
 
       <CityGrid projects={visible} groundColor={groundColor} />
+      <CityRoads />
+      {showNature && <CityNature projects={visible} />}
+      {showTraffic && <CityVehicles />}
+      {showBirds && <CityBirds />}
+      <CityAtmosphere />
       <UserAvatar />
 
       {visible.map((p) => (

@@ -26,19 +26,6 @@ interface CityGridProps {
 
 export function CityGrid({ projects, groundColor }: CityGridProps) {
   const radius = cityRadius();
-  const roadLen = (GRID_SIZE - 1) * GRID_SPACING + GRID_SPACING;
-
-  const roadPositions = useMemo(() => {
-    const half = ((GRID_SIZE - 1) * GRID_SPACING) / 2;
-    const xs: number[] = [];
-    const zs: number[] = [];
-    for (let i = 0; i <= GRID_SIZE; i++) {
-      const p = i === 0 ? -half - GRID_SPACING / 2 : i === GRID_SIZE ? half + GRID_SPACING / 2 : -half + i * GRID_SPACING - GRID_SPACING / 2;
-      xs.push(p);
-      zs.push(p);
-    }
-    return { xs, zs };
-  }, []);
 
   const occupied = useMemo(() => {
     const set = new Set<string>();
@@ -50,22 +37,9 @@ export function CityGrid({ projects, groundColor }: CityGridProps) {
     <group>
       {/* ground */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.05, 0]} receiveShadow>
-        <planeGeometry args={[radius * 3, radius * 3]} />
+        <planeGeometry args={[radius * 3.5, radius * 3.5]} />
         <meshStandardMaterial color={groundColor} roughness={1} />
       </mesh>
-      {/* roads */}
-      {roadPositions.xs.map((x, i) => (
-        <mesh key={`rx${i}`} position={[x, 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <planeGeometry args={[0.5, roadLen]} />
-          <meshStandardMaterial color="#ffffff" transparent opacity={0.07} roughness={1} />
-        </mesh>
-      ))}
-      {roadPositions.zs.map((z, i) => (
-        <mesh key={`rz${i}`} position={[0, 0.01, z]} rotation={[-Math.PI / 2, 0, 0]}>
-          <planeGeometry args={[roadLen, 0.5]} />
-          <meshStandardMaterial color="#ffffff" transparent opacity={0.07} roughness={1} />
-        </mesh>
-      ))}
       {/* plot markers: occupied = plaza ring, empty = faint dot */}
       {Array.from({ length: GRID_SIZE * GRID_SIZE }, (_, i) => {
         const x = i % GRID_SIZE;

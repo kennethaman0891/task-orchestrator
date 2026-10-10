@@ -77,6 +77,14 @@ interface CityStore {
   // ── city mood: day (blue sky) / night ──
   cityMood: 'day' | 'night';
   setCityMood: (m: 'day' | 'night') => void;
+
+  // ── city features (traffic, nature, birds) ──
+  showTraffic: boolean;
+  setShowTraffic: (s: boolean) => void;
+  showNature: boolean;
+  setShowNature: (s: boolean) => void;
+  showBirds: boolean;
+  setShowBirds: (s: boolean) => void;
 }
 
 const initialNav: CityNavMode = { mode: 'city' };
@@ -164,6 +172,13 @@ export const useCityStore = create<CityStore>((set, get) => ({
     try { localStorage.setItem('tto-city-mood', m); } catch { /* ignore */ }
     set({ cityMood: m });
   },
+
+  showTraffic: true,
+  setShowTraffic: (s) => set({ showTraffic: s }),
+  showNature: true,
+  setShowNature: (s) => set({ showNature: s }),
+  showBirds: true,
+  setShowBirds: (s) => set({ showBirds: s }),
 }));
 
 function loadCityMood(): 'day' | 'night' {

@@ -88,6 +88,42 @@ export function cityOverviewTarget() {
   return { x: d * 0.75, y: d * 0.62, z: d * 0.75, lookX: 0, lookY: 0, lookZ: 0 };
 }
 
+export function streetViewTarget(focus: Project | null = null) {
+  const center = focus ? plotWorldPosition(focus.plot) : [0, 0, 0];
+  return {
+    x: center[0] + 6.5,
+    y: 2.2,
+    z: center[2] + 8.5,
+    lookX: center[0],
+    lookY: 9.5,
+    lookZ: center[2],
+  };
+}
+
+export function droneTarget(focus: Project | null = null) {
+  const center = focus ? plotWorldPosition(focus.plot) : [0, 0, 0];
+  return {
+    x: center[0] + 24,
+    y: 20,
+    z: center[2] + 24,
+    lookX: center[0],
+    lookY: 5,
+    lookZ: center[2],
+  };
+}
+
+export function isometricTarget() {
+  const d = cityRadius() * 0.95;
+  return {
+    x: d,
+    y: d * 0.82,
+    z: d,
+    lookX: 0,
+    lookY: 0,
+    lookZ: 0,
+  };
+}
+
 export function buildingFocusTarget(plot: { x: number; y: number }) {
   const c = plotWorldPosition(plot);
   return { x: c[0] + 15, y: 11, z: c[2] + 19, lookX: c[0], lookY: 4, lookZ: c[2] };
