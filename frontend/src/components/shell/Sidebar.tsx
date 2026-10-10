@@ -90,7 +90,6 @@ const VIEW_TABS: { key: View; label: string; icon: React.ReactNode }[] = [
   { key: 'city', label: 'City', icon: <Building2 size={13} /> },
   { key: 'colab', label: 'Colab', icon: <Users size={13} /> },
   { key: 'dashboard', label: 'Dashboard', icon: <Activity size={13} /> },
-  { key: 'settings', label: 'Settings', icon: <Settings size={13} /> },
 ];
 
 /* Curated jewel-tone avatar palettes for distinct, professional workspace identities */
@@ -620,6 +619,29 @@ export function Sidebar({
           ))}
 
           <button
+            onClick={() => onView('settings')}
+            title="Account & Settings"
+            aria-label="Account & Settings"
+            aria-current={view === 'settings'}
+            style={{
+              width: '32px',
+              height: '32px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: '6px',
+              border: 'none',
+              background: view === 'settings' ? t.colors.accent.light : 'transparent',
+              color: view === 'settings' ? t.colors.accent.primary : t.colors.text.muted,
+              cursor: 'pointer',
+              marginTop: 'auto',
+              marginBottom: '4px',
+            }}
+          >
+            <Settings size={14} />
+          </button>
+
+          <button
             onClick={onToggleSidebar}
             title="Expand sidebar"
             aria-label="Expand sidebar"
@@ -634,7 +656,6 @@ export function Sidebar({
               background: 'transparent',
               color: t.colors.text.muted,
               cursor: 'pointer',
-              marginTop: 'auto',
             }}
           >
             <PanelLeftOpen size={15} />
