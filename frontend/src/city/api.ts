@@ -1,28 +1,14 @@
 // Developer City — REST client for the project registry (sidecar API).
 // Reuses the same base-URL resolution as the rest of the app.
 
-import { apiBase, imageBlobUrl, putFile } from '@/lib/api';
+import { apiBase, fetchWithTimeout, handle, imageBlobUrl, putFile } from '@/lib/api';
 import type { BuildingConfig, CityMeta, Project } from '@/city/types';
 
 const TIMEOUT_MS = 10000;
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const controller = new AbortController();
-  const id = setTimeout(() => controller.abort(), TIMEOUT_MS);
-  try {
-    const res = await fetch(`${apiBase()}${path}`, { ...init, signal: controller.signal });
-    if (!res.ok) {
-      let msg = `HTTP ${res.status}`;
-      try {
-        const j = await res.json();
-        if (j.detail) msg = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail);
-      } catch { /* keep default */ }
-      throw new Error(msg);
-    }
-    return (await res.json()) as T;
-  } finally {
-    clearTimeout(id);
-  }
+  const res = await fetchWithTimeout(`${apiBase()}${path}`, init, TIMEOUT_MS);
+  return handle<T>(res);
 }
 
 export function listProjects(): Promise<{ projects: Project[] }> {

@@ -125,9 +125,10 @@ export const useCityStore = create<CityStore>((set, get) => ({
     selectedProjectId: projectId,
   })),
   exitOneLevel: () => set((s) => {
-    const prev = s.navHistory.pop();
+    const history = [...s.navHistory];
+    const prev = history.pop();
     if (!prev) return { nav: { mode: 'city' as const }, navHistory: [] };
-    return { nav: prev, navHistory: s.navHistory };
+    return { nav: prev, navHistory: history };
   }),
   exitToCity: () => set({ nav: { mode: 'city' }, navHistory: [], selectedProjectId: null }),
 

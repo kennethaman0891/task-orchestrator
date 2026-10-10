@@ -12,8 +12,8 @@ import { useCityStore } from '@/city/store';
 const AGENT_CLIS = ['claude', 'opencode', 'codex', 'cursor', 'gemini', 'qwen', 'antigravity', 'agy', 'prime'];
 
 /** Guess which interior room this task belongs to, from task/file text. */
-function guessRoom(text: string, floors: string[] | { name: string; rooms?: string[] }[]): string | null {
-  if (!text) return null;
+function guessRoom(text: string, floors?: (string | { name: string; rooms?: string[] })[] | null): string | null {
+  if (!text || !Array.isArray(floors)) return null;
   const t = text.toLowerCase();
   const patterns: Array<[RegExp, string]> = [
     [/react|vue|html|css|tsx|jsx|frontend|component|ui|vite|next|svelte/i, 'Frontend'],
@@ -33,8 +33,9 @@ function guessRoom(text: string, floors: string[] | { name: string; rooms?: stri
     [/about|bio|portfolio/i, 'About'],
     [/work|case stud/i, 'Work'],
   ];
-  const floorNames: string[] = floors.map((f) => (typeof f === 'string' ? f : f.name));
-  const roomNames = floors.flatMap((f) => (typeof f === 'string' ? [f] : [...(f.rooms ?? []), f.name]));
+  const floorList = Array.isArray(floors) ? floors : [];
+  const floorNames: string[] = floorList.map((f) => (typeof f === 'string' ? f : f?.name || ''));
+  const roomNames = floorList.flatMap((f) => (typeof f === 'string' ? [f] : [...(f?.rooms ?? []), f?.name || '']));
   const candidates: string[] = [];
   for (const [re, label] of patterns) {
     if (re.test(t)) candidates.push(label);
