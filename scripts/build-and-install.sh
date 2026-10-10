@@ -68,14 +68,11 @@ fi
 cp "$BIN" "$STAGE/Contents/MacOS/tto"
 chmod 755 "$STAGE/Contents/MacOS/tto"
 if [ -f "$TAURI/icons/icon.icns" ]; then cp "$TAURI/icons/icon.icns" "$STAGE/Contents/Resources/icon.icns"; fi
-# Include full backend resources
-if [ -d "$TAURI/resources/backend" ]; then
-  mkdir -p "$STAGE/Contents/Resources/backend"
-  rsync -av --exclude "__pycache__" --exclude "*.pyc" "$TAURI/resources/backend/" "$STAGE/Contents/Resources/backend/"
-elif [ -d "$ROOT/backend" ]; then
-  mkdir -p "$STAGE/Contents/Resources/backend"
-  rsync -av --exclude "__pycache__" --exclude "*.pyc" "$ROOT/backend/" "$STAGE/Contents/Resources/backend/"
-fi
+# Include full backend resources (always synced fresh from repository root)
+mkdir -p "$TAURI/resources/backend"
+rsync -av --delete --exclude "__pycache__" --exclude "*.pyc" --exclude ".DS_Store" --exclude "data" "$ROOT/backend/" "$TAURI/resources/backend/"
+mkdir -p "$STAGE/Contents/Resources/backend"
+rsync -av --delete --exclude "__pycache__" --exclude "*.pyc" --exclude ".DS_Store" --exclude "data" "$ROOT/backend/" "$STAGE/Contents/Resources/backend/"
 
 # Include top-level resources (downloads.html, etc.)
 for item in "$TAURI/resources/"*; do
