@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
-import { buttonBase, buttonSize, buttonVariant } from '@/lib/theme';
+import { buttonBase, buttonSize, buttonVariant, scrollbarStyle } from '@/lib/theme';
 import { THEMES, type Workspace, type View } from '@/lib/workspace';
 import {
   getOwnerProfile,
@@ -30,10 +30,10 @@ import {
   Copy,
   Users,
   Building2,
-  HardDrive,
   Terminal,
   CheckCircle2,
   Lock,
+  ChevronRight,
 } from 'lucide-react';
 
 interface SettingsViewProps {
@@ -79,7 +79,7 @@ const PLANS: PlanDetail[] = [
     features: [
       { label: 'Up to 16 Concurrent Terminal PTY Panes' },
       { label: '8 Configurable Dedicated Workspaces' },
-      { label: '3D Developer City Visualizer (Standard Models & Flora)' },
+      { label: '3D Developer City Visualizer (Standard Models)' },
       { label: 'Local AI Code Reviews & Terminal Suggestions' },
       { label: 'Local LAN Collaboration (Up to 2 Guest Seats)' },
       { label: 'Standard Keyboard Shortcuts & Layout Presets' },
@@ -106,9 +106,8 @@ const PLANS: PlanDetail[] = [
     description: 'Supercharged autonomous agents, living 3D city simulator, and instant 2D-to-3D volumetric models.',
     features: [
       { label: 'Unlimited Dedicated Workspaces & Terminal Panes', highlight: true },
-      { label: 'Living 3D City Simulation: Vehicles, Flapping Birds, Weather & Fireflies', highlight: true },
+      { label: 'Living 3D City: Animated Vehicles, Birds, Day/Night Celestial Sun & Moon', highlight: true },
       { label: 'Client-Side 2D-to-3D Image Volumetric Customizer (Zero API Keys)', highlight: true },
-      { label: 'Day / Night Celestial Lighting: 3D Sun, Corona, Moon & Stars', highlight: true },
       { label: 'Autonomous Multi-Agent Copilot: Jarvis & OpenDots Parallel Run', highlight: true },
       { label: 'Up to 10 Concurrent LAN Collaborators with 1-Click Magic Links' },
       { label: 'Live Git & Workspace File Synchronization' },
@@ -288,24 +287,31 @@ export function SettingsView({
   return (
     <div
       style={{
-        flex: 1,
+        height: '100%',
         display: 'flex',
         flexDirection: 'column',
-        height: '100%',
         background: t.colors.bg.primary,
         color: t.colors.text.primary,
-        overflow: 'hidden',
+        overflowY: 'auto',
+        overflowX: 'hidden',
+        boxSizing: 'border-box',
+        ...scrollbarStyle(t),
       }}
     >
-      {/* ── Top Header Bar ── */}
+      {/* ── Top Sticky App Header ── */}
       <header
         style={{
+          position: 'sticky',
+          top: 0,
+          zIndex: 30,
+          background: `${t.colors.bg.primary}f5`,
+          backdropFilter: 'blur(16px)',
+          WebkitBackdropFilter: 'blur(16px)',
+          borderBottom: `1px solid ${t.colors.border.primary}`,
+          padding: '12px 28px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: '14px 24px',
-          borderBottom: `1px solid ${t.colors.border.primary}`,
-          background: t.colors.bg.secondary,
           flexShrink: 0,
           gap: '16px',
         }}
@@ -321,51 +327,53 @@ export function SettingsView({
               alignItems: 'center',
               gap: '6px',
               padding: '6px 10px',
+              borderRadius: '6px',
               color: t.colors.text.secondary,
             }}
             title="Return to previous view"
           >
             <ArrowLeft size={14} />
-            <span style={{ fontSize: '12px' }}>Back</span>
+            <span style={{ fontSize: '12px', fontWeight: 500 }}>Back</span>
           </button>
 
-          <div style={{ width: '1px', height: '20px', background: t.colors.border.subtle }} />
+          <div style={{ width: '1px', height: '18px', background: t.colors.border.subtle }} />
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <div
               style={{
-                width: '32px',
-                height: '32px',
-                borderRadius: '8px',
+                width: '28px',
+                height: '28px',
+                borderRadius: '7px',
                 background: t.colors.accent.light,
                 color: t.colors.accent.primary,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
               }}
             >
-              <Settings size={18} />
+              <Settings size={15} />
             </div>
+
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <h1 style={{ margin: 0, fontSize: '16px', fontWeight: 600, color: t.colors.text.primary }}>
-                  Account & Settings
-                </h1>
+                <span style={{ fontSize: '15px', fontWeight: 600, color: t.colors.text.primary, letterSpacing: '-0.01em' }}>
+                  Settings & Account
+                </span>
+
                 <span
                   style={{
-                    padding: '2px 8px',
-                    borderRadius: '999px',
-                    fontSize: '11px',
+                    padding: '2px 7px',
+                    borderRadius: '5px',
+                    fontSize: '10px',
                     fontWeight: 600,
                     textTransform: 'uppercase',
-                    letterSpacing: '0.5px',
+                    letterSpacing: '0.4px',
                     background:
                       activePlanId === 'plus'
-                        ? 'rgba(168, 85, 247, 0.18)'
+                        ? 'rgba(168, 85, 247, 0.15)'
                         : activePlanId === 'pro'
                         ? `${t.colors.accent.light}`
-                        : 'rgba(56, 189, 248, 0.16)',
+                        : 'rgba(56, 189, 248, 0.15)',
                     color:
                       activePlanId === 'plus'
                         ? '#c084fc'
@@ -374,48 +382,45 @@ export function SettingsView({
                         : '#38bdf8',
                     border: `1px solid ${
                       activePlanId === 'plus'
-                        ? 'rgba(168, 85, 247, 0.35)'
+                        ? 'rgba(168, 85, 247, 0.3)'
                         : activePlanId === 'pro'
-                        ? `${t.colors.accent.primary}50`
-                        : 'rgba(56, 189, 248, 0.35)'
+                        ? `${t.colors.accent.primary}40`
+                        : 'rgba(56, 189, 248, 0.3)'
                     }`,
                   }}
                 >
-                  {activePlanDetail.name} Plan Active
+                  {activePlanDetail.name} Plan
                 </span>
               </div>
-              <p style={{ margin: 0, fontSize: '12px', color: t.colors.text.muted }}>
-                Manage account profile, subscription plans, system preferences, and collaboration.
-              </p>
             </div>
           </div>
         </div>
 
-        {/* Right side diagnostics pill */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        {/* Header Right: Connection & Refresh */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
               gap: '6px',
-              padding: '4px 10px',
-              borderRadius: '20px',
+              padding: '3px 9px',
+              borderRadius: '16px',
               fontSize: '11px',
-              background: t.colors.bg.elevated,
+              background: t.colors.bg.secondary,
               border: `1px solid ${t.colors.border.subtle}`,
             }}
           >
             <span
               style={{
-                width: '7px',
-                height: '7px',
+                width: '6px',
+                height: '6px',
                 borderRadius: '50%',
                 background: connected ? '#22c55e' : '#ef4444',
-                boxShadow: connected ? '0 0 8px #22c55e' : 'none',
+                boxShadow: connected ? '0 0 6px rgba(34, 197, 94, 0.6)' : 'none',
               }}
             />
             <span style={{ color: t.colors.text.secondary }}>
-              Backend: {connected ? 'Connected' : 'Offline'}
+              {connected ? 'Backend Online' : 'Offline'}
             </span>
           </div>
 
@@ -426,338 +431,312 @@ export function SettingsView({
               ...buttonSize(t, 'sm'),
               ...buttonVariant(t, 'ghost'),
               padding: '6px',
+              borderRadius: '6px',
+              color: t.colors.text.muted,
             }}
             title="Refresh Account Data"
           >
-            <RefreshCw size={14} />
+            <RefreshCw size={13} />
           </button>
         </div>
       </header>
 
-      {/* ── Subheader Navigation Tabs ── */}
+      {/* ── Clean Segmented Pill Navigation Bar ── */}
       <div
         style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '4px',
-          padding: '0 24px',
-          background: t.colors.bg.secondary,
-          borderBottom: `1px solid ${t.colors.border.primary}`,
-          overflowX: 'auto',
-          flexShrink: 0,
+          padding: '16px 28px 0',
+          maxWidth: '1120px',
+          margin: '0 auto',
+          width: '100%',
+          boxSizing: 'border-box',
         }}
       >
-        <button
-          onClick={() => setActiveTab('account')}
+        <div
           style={{
-            display: 'flex',
+            display: 'inline-flex',
             alignItems: 'center',
-            gap: '8px',
-            padding: '12px 16px',
-            border: 'none',
-            borderBottom: activeTab === 'account' ? `2px solid ${t.colors.accent.primary}` : '2px solid transparent',
-            background: 'transparent',
-            color: activeTab === 'account' ? t.colors.accent.primary : t.colors.text.secondary,
-            fontWeight: activeTab === 'account' ? 600 : 500,
-            fontSize: '13px',
-            cursor: 'pointer',
-            transition: 'all 0.15s ease',
+            gap: '4px',
+            padding: '3px',
+            borderRadius: '9px',
+            background: t.colors.bg.secondary,
+            border: `1px solid ${t.colors.border.primary}`,
           }}
         >
-          <User size={15} />
-          <span>Account Details</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('plans')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '12px 16px',
-            border: 'none',
-            borderBottom: activeTab === 'plans' ? `2px solid ${t.colors.accent.primary}` : '2px solid transparent',
-            background: 'transparent',
-            color: activeTab === 'plans' ? t.colors.accent.primary : t.colors.text.secondary,
-            fontWeight: activeTab === 'plans' ? 600 : 500,
-            fontSize: '13px',
-            cursor: 'pointer',
-            transition: 'all 0.15s ease',
-          }}
-        >
-          <CreditCard size={15} />
-          <span>Plans & Pricing</span>
-          <span
+          <button
+            onClick={() => setActiveTab('account')}
             style={{
-              padding: '1px 6px',
-              borderRadius: '10px',
-              fontSize: '10px',
-              fontWeight: 700,
-              background: 'linear-gradient(135deg, #f59e0b, #ef4444)',
-              color: '#fff',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 12px',
+              borderRadius: '6px',
+              border: 'none',
+              background: activeTab === 'account' ? t.colors.bg.elevated : 'transparent',
+              color: activeTab === 'account' ? t.colors.text.primary : t.colors.text.muted,
+              boxShadow: activeTab === 'account' ? '0 1px 3px rgba(0,0,0,0.18)' : 'none',
+              fontWeight: activeTab === 'account' ? 600 : 500,
+              fontSize: '12px',
+              cursor: 'pointer',
+              transition: 'all 0.12s ease',
             }}
           >
-            Paid • Pro • Plus
-          </span>
-        </button>
+            <User size={13} />
+            <span>Account Details</span>
+          </button>
 
-        <button
-          onClick={() => setActiveTab('appearance')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '12px 16px',
-            border: 'none',
-            borderBottom: activeTab === 'appearance' ? `2px solid ${t.colors.accent.primary}` : '2px solid transparent',
-            background: 'transparent',
-            color: activeTab === 'appearance' ? t.colors.accent.primary : t.colors.text.secondary,
-            fontWeight: activeTab === 'appearance' ? 600 : 500,
-            fontSize: '13px',
-            cursor: 'pointer',
-            transition: 'all 0.15s ease',
-          }}
-        >
-          <Palette size={15} />
-          <span>Appearance & Themes</span>
-        </button>
+          <button
+            onClick={() => setActiveTab('plans')}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 12px',
+              borderRadius: '6px',
+              border: 'none',
+              background: activeTab === 'plans' ? t.colors.bg.elevated : 'transparent',
+              color: activeTab === 'plans' ? t.colors.text.primary : t.colors.text.muted,
+              boxShadow: activeTab === 'plans' ? '0 1px 3px rgba(0,0,0,0.18)' : 'none',
+              fontWeight: activeTab === 'plans' ? 600 : 500,
+              fontSize: '12px',
+              cursor: 'pointer',
+              transition: 'all 0.12s ease',
+            }}
+          >
+            <CreditCard size={13} />
+            <span>Plans & Pricing</span>
+          </button>
 
-        <button
-          onClick={() => setActiveTab('network')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '12px 16px',
-            border: 'none',
-            borderBottom: activeTab === 'network' ? `2px solid ${t.colors.accent.primary}` : '2px solid transparent',
-            background: 'transparent',
-            color: activeTab === 'network' ? t.colors.accent.primary : t.colors.text.secondary,
-            fontWeight: activeTab === 'network' ? 600 : 500,
-            fontSize: '13px',
-            cursor: 'pointer',
-            transition: 'all 0.15s ease',
-          }}
-        >
-          <Network size={15} />
-          <span>Collaboration & LAN</span>
-        </button>
+          <button
+            onClick={() => setActiveTab('appearance')}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 12px',
+              borderRadius: '6px',
+              border: 'none',
+              background: activeTab === 'appearance' ? t.colors.bg.elevated : 'transparent',
+              color: activeTab === 'appearance' ? t.colors.text.primary : t.colors.text.muted,
+              boxShadow: activeTab === 'appearance' ? '0 1px 3px rgba(0,0,0,0.18)' : 'none',
+              fontWeight: activeTab === 'appearance' ? 600 : 500,
+              fontSize: '12px',
+              cursor: 'pointer',
+              transition: 'all 0.12s ease',
+            }}
+          >
+            <Palette size={13} />
+            <span>Themes</span>
+          </button>
 
-        <button
-          onClick={() => setActiveTab('system')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '12px 16px',
-            border: 'none',
-            borderBottom: activeTab === 'system' ? `2px solid ${t.colors.accent.primary}` : '2px solid transparent',
-            background: 'transparent',
-            color: activeTab === 'system' ? t.colors.accent.primary : t.colors.text.secondary,
-            fontWeight: activeTab === 'system' ? 600 : 500,
-            fontSize: '13px',
-            cursor: 'pointer',
-            transition: 'all 0.15s ease',
-          }}
-        >
-          <Shield size={15} />
-          <span>System & Info</span>
-        </button>
+          <button
+            onClick={() => setActiveTab('network')}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 12px',
+              borderRadius: '6px',
+              border: 'none',
+              background: activeTab === 'network' ? t.colors.bg.elevated : 'transparent',
+              color: activeTab === 'network' ? t.colors.text.primary : t.colors.text.muted,
+              boxShadow: activeTab === 'network' ? '0 1px 3px rgba(0,0,0,0.18)' : 'none',
+              fontWeight: activeTab === 'network' ? 600 : 500,
+              fontSize: '12px',
+              cursor: 'pointer',
+              transition: 'all 0.12s ease',
+            }}
+          >
+            <Network size={13} />
+            <span>Collaboration</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('system')}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 12px',
+              borderRadius: '6px',
+              border: 'none',
+              background: activeTab === 'system' ? t.colors.bg.elevated : 'transparent',
+              color: activeTab === 'system' ? t.colors.text.primary : t.colors.text.muted,
+              boxShadow: activeTab === 'system' ? '0 1px 3px rgba(0,0,0,0.18)' : 'none',
+              fontWeight: activeTab === 'system' ? 600 : 500,
+              fontSize: '12px',
+              cursor: 'pointer',
+              transition: 'all 0.12s ease',
+            }}
+          >
+            <Shield size={13} />
+            <span>System</span>
+          </button>
+        </div>
       </div>
 
-      {/* ── Main Scrollable Body ── */}
+      {/* ── Main Clean Content Area ── */}
       <div
         style={{
-          flex: 1,
-          overflowY: 'auto',
-          padding: '28px 32px 48px',
-          maxWidth: '1200px',
+          padding: '20px 28px 56px',
+          maxWidth: '1120px',
           margin: '0 auto',
           width: '100%',
           boxSizing: 'border-box',
         }}
       >
         {/* ══════════════════════════════════════════════════════════════════════
-            TAB 1: ACCOUNT DETAILS & INFORMATION
+            TAB 1: ACCOUNT DETAILS & INFORMATION (CLEAN DESIGN)
         ══════════════════════════════════════════════════════════════════════ */}
         {activeTab === 'account' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
-            {/* Account Card Hero Banner */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            {/* Host Identity Card */}
             <div
               style={{
-                borderRadius: '14px',
-                background: `linear-gradient(135deg, ${t.colors.bg.secondary} 0%, ${t.colors.bg.elevated} 100%)`,
+                borderRadius: '12px',
+                background: t.colors.bg.secondary,
                 border: `1px solid ${t.colors.border.primary}`,
-                padding: '24px 28px',
-                position: 'relative',
-                overflow: 'hidden',
-                boxShadow: t.shadow.md,
+                padding: '20px 24px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '16px',
               }}
             >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: '20px',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '18px' }}>
-                  <div
-                    style={{
-                      width: '68px',
-                      height: '68px',
-                      borderRadius: '18px',
-                      background: `linear-gradient(135deg, ${t.colors.accent.primary}, #8b5cf6)`,
-                      color: '#ffffff',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      fontSize: '28px',
-                      fontWeight: 700,
-                      boxShadow: '0 8px 24px rgba(0,0,0,0.25)',
-                      flexShrink: 0,
-                    }}
-                  >
-                    {(owner?.name || owner?.email || 'H').charAt(0).toUpperCase()}
-                  </div>
-
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: t.colors.text.primary }}>
-                        {owner?.name || 'Host Account'}
-                      </h2>
-                      <span
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          padding: '3px 8px',
-                          borderRadius: '6px',
-                          fontSize: '11px',
-                          fontWeight: 600,
-                          background: 'rgba(34, 197, 94, 0.16)',
-                          color: '#22c55e',
-                          border: '1px solid rgba(34, 197, 94, 0.3)',
-                        }}
-                      >
-                        <CheckCircle2 size={12} />
-                        Verified Host
-                      </span>
-                    </div>
-
-                    <div style={{ marginTop: '4px', fontSize: '13px', color: t.colors.text.muted }}>
-                      {owner?.email || 'admin@local'} • {owner?.instance_name || "Host's Task Orchestrator"}
-                    </div>
-
-                    {owner?.tagline && (
-                      <div
-                        style={{
-                          marginTop: '6px',
-                          fontSize: '12px',
-                          color: t.colors.text.secondary,
-                          fontStyle: 'italic',
-                        }}
-                      >
-                        "{owner.tagline}"
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Plan Badge & Action */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
                 <div
                   style={{
+                    width: '52px',
+                    height: '52px',
+                    borderRadius: '12px',
+                    background: `linear-gradient(135deg, ${t.colors.accent.primary}, #8b5cf6)`,
+                    color: '#ffffff',
                     display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'flex-end',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '22px',
+                    fontWeight: 700,
+                    flexShrink: 0,
+                    boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
+                  }}
+                >
+                  {(owner?.name || owner?.email || 'H').charAt(0).toUpperCase()}
+                </div>
+
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 600, color: t.colors.text.primary }}>
+                      {owner?.name || 'Host Account'}
+                    </h2>
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '3px',
+                        padding: '2px 7px',
+                        borderRadius: '4px',
+                        fontSize: '10px',
+                        fontWeight: 600,
+                        background: 'rgba(34, 197, 94, 0.12)',
+                        color: '#22c55e',
+                        border: '1px solid rgba(34, 197, 94, 0.25)',
+                      }}
+                    >
+                      <CheckCircle2 size={11} />
+                      Verified Host
+                    </span>
+                  </div>
+
+                  <div style={{ fontSize: '12px', color: t.colors.text.muted, marginTop: '3px' }}>
+                    {owner?.email || 'admin@local'} • {owner?.instance_name || "Host's Task Orchestrator"}
+                  </div>
+
+                  {owner?.tagline && (
+                    <div style={{ fontSize: '12px', color: t.colors.text.secondary, marginTop: '4px' }}>
+                      "{owner.tagline}"
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Host Meta / Quick Tier Switcher */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                <div
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: '8px',
+                    background: t.colors.bg.elevated,
+                    border: `1px solid ${t.colors.border.subtle}`,
+                    display: 'flex',
+                    alignItems: 'center',
                     gap: '10px',
                   }}
                 >
-                  <div
-                    style={{
-                      padding: '8px 14px',
-                      borderRadius: '10px',
-                      background: t.colors.bg.primary,
-                      border: `1px solid ${t.colors.border.primary}`,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '10px',
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontSize: '10px', color: t.colors.text.muted, textTransform: 'uppercase' }}>
-                        Subscription Tier
-                      </div>
-                      <div
-                        style={{
-                          fontSize: '15px',
-                          fontWeight: 700,
-                          color:
-                            activePlanId === 'plus'
-                              ? '#c084fc'
-                              : activePlanId === 'pro'
-                              ? t.colors.accent.primary
-                              : '#38bdf8',
-                        }}
-                      >
-                        {activePlanDetail.name} Plan
-                      </div>
+                  <div>
+                    <div style={{ fontSize: '10px', color: t.colors.text.muted, textTransform: 'uppercase' }}>
+                      Active Plan
                     </div>
-                    <button
-                      onClick={() => setActiveTab('plans')}
-                      style={{
-                        ...buttonBase(t),
-                        ...buttonSize(t, 'sm'),
-                        ...buttonVariant(t, 'primary'),
-                        padding: '5px 10px',
-                        fontSize: '11px',
-                      }}
-                    >
-                      Change Plan →
-                    </button>
+                    <div style={{ fontSize: '13px', fontWeight: 600, color: t.colors.accent.primary }}>
+                      {activePlanDetail.name} Plan
+                    </div>
                   </div>
 
-                  <span style={{ fontSize: '11px', color: t.colors.text.muted }}>
-                    Instance Node: <code style={{ fontFamily: t.fontFamily.mono }}>tto-node-8765-mac</code>
-                  </span>
+                  <button
+                    onClick={() => setActiveTab('plans')}
+                    style={{
+                      ...buttonBase(t),
+                      ...buttonSize(t, 'sm'),
+                      ...buttonVariant(t, 'ghost'),
+                      padding: '4px 8px',
+                      fontSize: '11px',
+                      color: t.colors.accent.primary,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '3px',
+                    }}
+                  >
+                    <span>Change</span>
+                    <ChevronRight size={12} />
+                  </button>
                 </div>
               </div>
             </div>
 
-            {/* Account Details & Usage Cards Grid */}
+            {/* 2-Column Clean Grid */}
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-                gap: '24px',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
+                gap: '20px',
               }}
             >
-              {/* Form: Editable Account Information */}
+              {/* Form: Account Details */}
               <div
                 style={{
                   borderRadius: '12px',
                   background: t.colors.bg.secondary,
                   border: `1px solid ${t.colors.border.primary}`,
-                  padding: '24px',
-                  boxShadow: t.shadow.sm,
+                  padding: '20px',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '18px' }}>
-                  <User size={18} style={{ color: t.colors.accent.primary }} />
-                  <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 600 }}>Edit Account Information</h3>
+                <div style={{ marginBottom: '16px' }}>
+                  <h3 style={{ margin: '0 0 4px', fontSize: '14px', fontWeight: 600, color: t.colors.text.primary }}>
+                    Account Profile
+                  </h3>
+                  <p style={{ margin: 0, fontSize: '12px', color: t.colors.text.muted }}>
+                    Update your identity and instance metadata.
+                  </p>
                 </div>
 
-                <form onSubmit={handleSaveProfile} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <form onSubmit={handleSaveProfile} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                   <div>
                     <label
                       style={{
                         display: 'block',
-                        fontSize: '12px',
+                        fontSize: '11px',
                         fontWeight: 500,
                         color: t.colors.text.secondary,
-                        marginBottom: '5px',
+                        marginBottom: '4px',
                       }}
                     >
                       Host Display Name
@@ -769,12 +748,12 @@ export function SettingsView({
                       placeholder="e.g. Kenneth Aman"
                       style={{
                         width: '100%',
-                        padding: '9px 12px',
+                        padding: '8px 12px',
                         borderRadius: '6px',
                         background: t.colors.bg.elevated,
                         border: `1px solid ${t.colors.border.primary}`,
                         color: t.colors.text.primary,
-                        fontSize: '13px',
+                        fontSize: '12px',
                         boxSizing: 'border-box',
                         outline: 'none',
                       }}
@@ -785,10 +764,10 @@ export function SettingsView({
                     <label
                       style={{
                         display: 'block',
-                        fontSize: '12px',
+                        fontSize: '11px',
                         fontWeight: 500,
                         color: t.colors.text.secondary,
-                        marginBottom: '5px',
+                        marginBottom: '4px',
                       }}
                     >
                       Account Email Address <span style={{ color: '#ef4444' }}>*</span>
@@ -801,12 +780,12 @@ export function SettingsView({
                       required
                       style={{
                         width: '100%',
-                        padding: '9px 12px',
+                        padding: '8px 12px',
                         borderRadius: '6px',
                         background: t.colors.bg.elevated,
                         border: `1px solid ${t.colors.border.primary}`,
                         color: t.colors.text.primary,
-                        fontSize: '13px',
+                        fontSize: '12px',
                         boxSizing: 'border-box',
                         outline: 'none',
                       }}
@@ -817,10 +796,10 @@ export function SettingsView({
                     <label
                       style={{
                         display: 'block',
-                        fontSize: '12px',
+                        fontSize: '11px',
                         fontWeight: 500,
                         color: t.colors.text.secondary,
-                        marginBottom: '5px',
+                        marginBottom: '4px',
                       }}
                     >
                       Instance Name
@@ -832,12 +811,12 @@ export function SettingsView({
                       placeholder="e.g. Main Production Orchestrator"
                       style={{
                         width: '100%',
-                        padding: '9px 12px',
+                        padding: '8px 12px',
                         borderRadius: '6px',
                         background: t.colors.bg.elevated,
                         border: `1px solid ${t.colors.border.primary}`,
                         color: t.colors.text.primary,
-                        fontSize: '13px',
+                        fontSize: '12px',
                         boxSizing: 'border-box',
                         outline: 'none',
                       }}
@@ -848,10 +827,10 @@ export function SettingsView({
                     <label
                       style={{
                         display: 'block',
-                        fontSize: '12px',
+                        fontSize: '11px',
                         fontWeight: 500,
                         color: t.colors.text.secondary,
-                        marginBottom: '5px',
+                        marginBottom: '4px',
                       }}
                     >
                       Bio / Tagline
@@ -863,62 +842,68 @@ export function SettingsView({
                       placeholder="e.g. Lead Engineer & Agent Orchestrator"
                       style={{
                         width: '100%',
-                        padding: '9px 12px',
+                        padding: '8px 12px',
                         borderRadius: '6px',
                         background: t.colors.bg.elevated,
                         border: `1px solid ${t.colors.border.primary}`,
                         color: t.colors.text.primary,
-                        fontSize: '13px',
+                        fontSize: '12px',
                         boxSizing: 'border-box',
                         outline: 'none',
                       }}
                     />
                   </div>
 
-                  <div style={{ marginTop: '8px', display: 'flex', justifyContent: 'flex-end' }}>
+                  <div style={{ marginTop: '6px', display: 'flex', justifyContent: 'flex-end' }}>
                     <button
                       type="submit"
                       disabled={savingProfile}
                       style={{
                         ...buttonBase(t),
-                        ...buttonSize(t, 'md'),
+                        ...buttonSize(t, 'sm'),
                         ...buttonVariant(t, 'primary'),
                         display: 'flex',
                         alignItems: 'center',
                         gap: '6px',
-                        padding: '8px 16px',
+                        padding: '7px 14px',
+                        borderRadius: '6px',
+                        fontSize: '12px',
+                        fontWeight: 600,
                       }}
                     >
-                      {savingProfile ? <RefreshCw size={14} className="animate-spin" /> : <Check size={14} />}
+                      {savingProfile ? <RefreshCw size={12} className="animate-spin" /> : <Check size={12} />}
                       <span>{savingProfile ? 'Saving...' : 'Save Account Details'}</span>
                     </button>
                   </div>
                 </form>
               </div>
 
-              {/* Resource Quotas & Active Usage */}
+              {/* Resource Quotas & Security Status */}
               <div
                 style={{
                   borderRadius: '12px',
                   background: t.colors.bg.secondary,
                   border: `1px solid ${t.colors.border.primary}`,
-                  padding: '24px',
-                  boxShadow: t.shadow.sm,
+                  padding: '20px',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: '16px',
+                  gap: '14px',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <HardDrive size={18} style={{ color: t.colors.accent.primary }} />
-                  <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 600 }}>Active Quotas & Resource Usage</h3>
+                <div>
+                  <h3 style={{ margin: '0 0 4px', fontSize: '14px', fontWeight: 600, color: t.colors.text.primary }}>
+                    Resource Quotas & Status
+                  </h3>
+                  <p style={{ margin: 0, fontSize: '12px', color: t.colors.text.muted }}>
+                    Current allocation on your active plan tier.
+                  </p>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   <div
                     style={{
-                      padding: '12px 14px',
-                      borderRadius: '8px',
+                      padding: '10px 12px',
+                      borderRadius: '6px',
                       background: t.colors.bg.elevated,
                       border: `1px solid ${t.colors.border.subtle}`,
                       display: 'flex',
@@ -926,19 +911,19 @@ export function SettingsView({
                       justifyContent: 'space-between',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <Building2 size={16} style={{ color: t.colors.text.muted }} />
-                      <span style={{ fontSize: '13px', color: t.colors.text.secondary }}>Dedicated Workspaces</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Building2 size={14} style={{ color: t.colors.text.muted }} />
+                      <span style={{ fontSize: '12px', color: t.colors.text.secondary }}>Dedicated Workspaces</span>
                     </div>
-                    <span style={{ fontSize: '13px', fontWeight: 600, color: t.colors.text.primary }}>
+                    <span style={{ fontSize: '12px', fontWeight: 600, color: t.colors.text.primary }}>
                       {workspaces.length} / {activePlanDetail.limits.workspaces}
                     </span>
                   </div>
 
                   <div
                     style={{
-                      padding: '12px 14px',
-                      borderRadius: '8px',
+                      padding: '10px 12px',
+                      borderRadius: '6px',
                       background: t.colors.bg.elevated,
                       border: `1px solid ${t.colors.border.subtle}`,
                       display: 'flex',
@@ -946,19 +931,19 @@ export function SettingsView({
                       justifyContent: 'space-between',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <Terminal size={16} style={{ color: t.colors.text.muted }} />
-                      <span style={{ fontSize: '13px', color: t.colors.text.secondary }}>Live Terminal PTY Panes</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Terminal size={14} style={{ color: t.colors.text.muted }} />
+                      <span style={{ fontSize: '12px', color: t.colors.text.secondary }}>Live Terminal PTY Panes</span>
                     </div>
-                    <span style={{ fontSize: '13px', fontWeight: 600, color: t.colors.text.primary }}>
+                    <span style={{ fontSize: '12px', fontWeight: 600, color: t.colors.text.primary }}>
                       {livePanesCount} / {activePlanDetail.limits.terminals}
                     </span>
                   </div>
 
                   <div
                     style={{
-                      padding: '12px 14px',
-                      borderRadius: '8px',
+                      padding: '10px 12px',
+                      borderRadius: '6px',
                       background: t.colors.bg.elevated,
                       border: `1px solid ${t.colors.border.subtle}`,
                       display: 'flex',
@@ -966,19 +951,19 @@ export function SettingsView({
                       justifyContent: 'space-between',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <Users size={16} style={{ color: t.colors.text.muted }} />
-                      <span style={{ fontSize: '13px', color: t.colors.text.secondary }}>Collaborators Joined</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Users size={14} style={{ color: t.colors.text.muted }} />
+                      <span style={{ fontSize: '12px', color: t.colors.text.secondary }}>Collaborators Joined</span>
                     </div>
-                    <span style={{ fontSize: '13px', fontWeight: 600, color: t.colors.text.primary }}>
+                    <span style={{ fontSize: '12px', fontWeight: 600, color: t.colors.text.primary }}>
                       {collaborators.length} / {activePlanDetail.limits.collaborators}
                     </span>
                   </div>
 
                   <div
                     style={{
-                      padding: '12px 14px',
-                      borderRadius: '8px',
+                      padding: '10px 12px',
+                      borderRadius: '6px',
                       background: t.colors.bg.elevated,
                       border: `1px solid ${t.colors.border.subtle}`,
                       display: 'flex',
@@ -986,41 +971,37 @@ export function SettingsView({
                       justifyContent: 'space-between',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <Sparkles size={16} style={{ color: t.colors.text.muted }} />
-                      <span style={{ fontSize: '13px', color: t.colors.text.secondary }}>3D City Simulation Level</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <Sparkles size={14} style={{ color: t.colors.text.muted }} />
+                      <span style={{ fontSize: '12px', color: t.colors.text.secondary }}>3D Simulation Level</span>
                     </div>
-                    <span
-                      style={{
-                        fontSize: '12px',
-                        fontWeight: 600,
-                        color: t.colors.accent.primary,
-                      }}
-                    >
+                    <span style={{ fontSize: '11px', fontWeight: 600, color: t.colors.accent.primary }}>
                       {activePlanDetail.limits.citySimulation}
                     </span>
                   </div>
                 </div>
 
-                {/* Security Credentials Summary */}
+                {/* Host Security Badge */}
                 <div
                   style={{
-                    marginTop: '8px',
-                    padding: '14px',
+                    padding: '12px 14px',
                     borderRadius: '8px',
                     background: t.colors.bg.elevated,
                     border: `1px solid ${t.colors.border.subtle}`,
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '10px',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px' }}>
-                    <Lock size={14} style={{ color: '#22c55e' }} />
-                    <span style={{ fontSize: '12px', fontWeight: 600, color: t.colors.text.primary }}>
+                  <Lock size={14} style={{ color: '#22c55e', marginTop: '2px', flexShrink: 0 }} />
+                  <div>
+                    <div style={{ fontSize: '11px', fontWeight: 600, color: t.colors.text.primary }}>
                       Host Security Status
-                    </span>
+                    </div>
+                    <div style={{ fontSize: '11px', color: t.colors.text.muted, lineHeight: 1.4, marginTop: '2px' }}>
+                      Local Unix domain socket active with sidecar verification. Desktop host is granted root administrative execution on this node.
+                    </div>
                   </div>
-                  <p style={{ margin: 0, fontSize: '11px', color: t.colors.text.muted, lineHeight: 1.5 }}>
-                    Local Unix domain socket active with sidecar verification. Desktop host is granted root administrative execution on this node.
-                  </p>
                 </div>
               </div>
             </div>
@@ -1028,34 +1009,17 @@ export function SettingsView({
         )}
 
         {/* ══════════════════════════════════════════════════════════════════════
-            TAB 2: PLANS & PRICING (PAID, PRO, PLUS)
+            TAB 2: PLANS & PRICING (CLEAN SAAS CARDS)
         ══════════════════════════════════════════════════════════════════════ */}
         {activeTab === 'plans' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '32px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
             {/* Header & Annual Toggle */}
-            <div style={{ textAlign: 'center', maxWidth: '640px', margin: '0 auto' }}>
-              <div
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '4px 12px',
-                  borderRadius: '20px',
-                  background: t.colors.accent.light,
-                  color: t.colors.accent.primary,
-                  fontSize: '12px',
-                  fontWeight: 600,
-                  marginBottom: '10px',
-                }}
-              >
-                <Sparkles size={13} />
-                Flexible Subscription Plans
-              </div>
-              <h2 style={{ margin: '0 0 8px', fontSize: '26px', fontWeight: 700, color: t.colors.text.primary }}>
-                Select Your Orchestrator Plan
+            <div style={{ textAlign: 'center', maxWidth: '580px', margin: '0 auto' }}>
+              <h2 style={{ margin: '0 0 6px', fontSize: '22px', fontWeight: 700, color: t.colors.text.primary, letterSpacing: '-0.02em' }}>
+                Subscription & Capacity Plans
               </h2>
-              <p style={{ margin: 0, fontSize: '14px', color: t.colors.text.muted, lineHeight: 1.5 }}>
-                Scale your engineering workflow with Paid, Pro, or Plus. Switch or test plans anytime with instant activation.
+              <p style={{ margin: 0, fontSize: '13px', color: t.colors.text.muted, lineHeight: 1.5 }}>
+                Select a plan to unlock higher capacity, living 3D simulation, and automated team dispatch.
               </p>
 
               {/* Monthly / Annual Toggle Switch */}
@@ -1063,62 +1027,62 @@ export function SettingsView({
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '12px',
-                  marginTop: '20px',
-                  padding: '4px 6px',
+                  gap: '4px',
+                  marginTop: '16px',
+                  padding: '3px',
                   background: t.colors.bg.secondary,
                   border: `1px solid ${t.colors.border.primary}`,
-                  borderRadius: '30px',
+                  borderRadius: '24px',
                 }}
               >
                 <button
                   type="button"
                   onClick={() => setAnnualBilling(false)}
                   style={{
-                    padding: '6px 14px',
+                    padding: '5px 12px',
                     borderRadius: '20px',
                     border: 'none',
                     background: !annualBilling ? t.colors.bg.elevated : 'transparent',
                     color: !annualBilling ? t.colors.text.primary : t.colors.text.muted,
                     fontWeight: !annualBilling ? 600 : 500,
-                    fontSize: '12px',
+                    fontSize: '11px',
                     cursor: 'pointer',
-                    transition: 'all 0.15s',
+                    transition: 'all 0.12s',
                   }}
                 >
-                  Monthly Billing
+                  Monthly
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setAnnualBilling(true)}
                   style={{
-                    padding: '6px 14px',
+                    padding: '5px 12px',
                     borderRadius: '20px',
                     border: 'none',
                     background: annualBilling ? t.colors.accent.primary : 'transparent',
                     color: annualBilling ? '#ffffff' : t.colors.text.muted,
                     fontWeight: annualBilling ? 600 : 500,
-                    fontSize: '12px',
+                    fontSize: '11px',
                     cursor: 'pointer',
                     display: 'flex',
                     alignItems: 'center',
-                    gap: '6px',
-                    transition: 'all 0.15s',
+                    gap: '5px',
+                    transition: 'all 0.12s',
                   }}
                 >
-                  <span>Annual Billing</span>
+                  <span>Annual</span>
                   <span
                     style={{
-                      background: annualBilling ? '#ffffff' : '#22c55e',
-                      color: annualBilling ? t.colors.accent.primary : '#ffffff',
-                      fontSize: '10px',
+                      background: annualBilling ? '#ffffff' : 'rgba(34, 197, 94, 0.2)',
+                      color: annualBilling ? t.colors.accent.primary : '#22c55e',
+                      fontSize: '9px',
                       fontWeight: 700,
-                      padding: '1px 6px',
-                      borderRadius: '10px',
+                      padding: '1px 5px',
+                      borderRadius: '8px',
                     }}
                   >
-                    Save 20%
+                    -20%
                   </span>
                 </button>
               </div>
@@ -1128,8 +1092,8 @@ export function SettingsView({
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(310px, 1fr))',
-                gap: '24px',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))',
+                gap: '20px',
                 alignItems: 'stretch',
               }}
             >
@@ -1141,42 +1105,38 @@ export function SettingsView({
                   <div
                     key={plan.id}
                     style={{
-                      borderRadius: '16px',
-                      background: plan.highlight
-                        ? `linear-gradient(180deg, ${t.colors.bg.elevated} 0%, ${t.colors.bg.secondary} 100%)`
-                        : t.colors.bg.secondary,
+                      borderRadius: '12px',
+                      background: t.colors.bg.secondary,
                       border: plan.highlight
                         ? `2px solid ${t.colors.accent.primary}`
                         : isCurrent
                         ? `2px solid #22c55e`
                         : `1px solid ${t.colors.border.primary}`,
-                      padding: '28px 24px',
+                      padding: '24px 20px',
                       display: 'flex',
                       flexDirection: 'column',
                       position: 'relative',
-                      boxShadow: plan.highlight ? t.shadow.lg : t.shadow.sm,
-                      transition: 'transform 0.2s ease, box-shadow 0.2s ease',
+                      boxShadow: plan.highlight ? '0 8px 24px rgba(0,0,0,0.2)' : 'none',
                     }}
                   >
-                    {/* Badge / Ribbon */}
+                    {/* Badge */}
                     {plan.badge && (
                       <div
                         style={{
                           position: 'absolute',
-                          top: '-12px',
+                          top: '-10px',
                           left: '50%',
                           transform: 'translateX(-50%)',
                           background:
                             plan.id === 'plus'
-                              ? 'linear-gradient(135deg, #a855f7, #6366f1)'
-                              : 'linear-gradient(135deg, #f59e0b, #ef4444)',
+                              ? '#9333ea'
+                              : t.colors.accent.primary,
                           color: '#ffffff',
-                          fontSize: '10px',
+                          fontSize: '9px',
                           fontWeight: 700,
-                          padding: '3px 12px',
-                          borderRadius: '12px',
-                          letterSpacing: '0.8px',
-                          boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
+                          padding: '2px 9px',
+                          borderRadius: '10px',
+                          letterSpacing: '0.5px',
                           textTransform: 'uppercase',
                         }}
                       >
@@ -1185,9 +1145,9 @@ export function SettingsView({
                     )}
 
                     {/* Plan Header */}
-                    <div style={{ marginBottom: '16px' }}>
+                    <div style={{ marginBottom: '12px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <h3 style={{ margin: 0, fontSize: '20px', fontWeight: 700, color: t.colors.text.primary }}>
+                        <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 700, color: t.colors.text.primary }}>
                           {plan.name}
                         </h3>
                         {isCurrent && (
@@ -1195,49 +1155,49 @@ export function SettingsView({
                             style={{
                               display: 'inline-flex',
                               alignItems: 'center',
-                              gap: '4px',
-                              padding: '2px 8px',
-                              borderRadius: '6px',
-                              fontSize: '11px',
+                              gap: '3px',
+                              padding: '2px 6px',
+                              borderRadius: '4px',
+                              fontSize: '10px',
                               fontWeight: 600,
-                              background: 'rgba(34, 197, 94, 0.16)',
+                              background: 'rgba(34, 197, 94, 0.15)',
                               color: '#22c55e',
                             }}
                           >
-                            <CheckCircle2 size={12} />
-                            Current Plan
+                            <CheckCircle2 size={11} />
+                            Active
                           </span>
                         )}
                       </div>
-                      <div style={{ fontSize: '12px', color: t.colors.text.muted, marginTop: '4px' }}>
+                      <div style={{ fontSize: '11px', color: t.colors.text.muted, marginTop: '2px' }}>
                         {plan.tagline}
                       </div>
                     </div>
 
                     {/* Pricing */}
-                    <div style={{ marginBottom: '18px' }}>
-                      <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
-                        <span style={{ fontSize: '32px', fontWeight: 800, color: t.colors.text.primary }}>
+                    <div style={{ marginBottom: '14px' }}>
+                      <div style={{ display: 'flex', alignItems: 'baseline', gap: '3px' }}>
+                        <span style={{ fontSize: '28px', fontWeight: 800, color: t.colors.text.primary }}>
                           ${price}
                         </span>
-                        <span style={{ fontSize: '13px', color: t.colors.text.muted }}>/ month</span>
+                        <span style={{ fontSize: '12px', color: t.colors.text.muted }}>/ mo</span>
                       </div>
-                      <div style={{ fontSize: '11px', color: t.colors.text.muted, marginTop: '2px' }}>
+                      <div style={{ fontSize: '10px', color: t.colors.text.muted, marginTop: '1px' }}>
                         {annualBilling ? `Billed annually ($${price * 12}/yr)` : 'Billed monthly'}
                       </div>
                     </div>
 
-                    <p style={{ margin: '0 0 20px', fontSize: '12px', color: t.colors.text.secondary, lineHeight: 1.5 }}>
+                    <p style={{ margin: '0 0 16px', fontSize: '11px', color: t.colors.text.secondary, lineHeight: 1.4 }}>
                       {plan.description}
                     </p>
 
-                    {/* Action Select Button */}
+                    {/* Action Button */}
                     <button
                       onClick={() => handleSelectPlan(plan.id)}
                       disabled={isCurrent || switchingPlan === plan.id}
                       style={{
                         ...buttonBase(t),
-                        ...buttonSize(t, 'md'),
+                        ...buttonSize(t, 'sm'),
                         ...(isCurrent
                           ? buttonVariant(t, 'secondary')
                           : plan.highlight
@@ -1249,25 +1209,26 @@ export function SettingsView({
                           borderColor: 'rgba(34, 197, 94, 0.35)',
                         }),
                         width: '100%',
-                        padding: '10px 0',
-                        fontSize: '13px',
+                        padding: '8px 0',
+                        fontSize: '12px',
                         fontWeight: 600,
                         cursor: isCurrent ? 'default' : 'pointer',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         gap: '6px',
-                        marginBottom: '24px',
+                        marginBottom: '18px',
+                        borderRadius: '6px',
                       }}
                     >
                       {switchingPlan === plan.id ? (
                         <>
-                          <RefreshCw size={14} className="animate-spin" />
+                          <RefreshCw size={12} className="animate-spin" />
                           <span>Updating...</span>
                         </>
                       ) : isCurrent ? (
                         <>
-                          <Check size={14} style={{ color: '#22c55e' }} />
+                          <Check size={12} style={{ color: '#22c55e' }} />
                           <span>Active on this Node</span>
                         </>
                       ) : (
@@ -1279,38 +1240,38 @@ export function SettingsView({
                     <div style={{ flex: 1 }}>
                       <div
                         style={{
-                          fontSize: '11px',
+                          fontSize: '10px',
                           fontWeight: 700,
                           color: t.colors.text.muted,
                           textTransform: 'uppercase',
-                          letterSpacing: '0.6px',
-                          marginBottom: '12px',
+                          letterSpacing: '0.5px',
+                          marginBottom: '10px',
                         }}
                       >
-                        Included Features
+                        Features
                       </div>
-                      <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         {plan.features.map((feat, idx) => (
                           <li
                             key={idx}
                             style={{
                               display: 'flex',
                               alignItems: 'flex-start',
-                              gap: '8px',
-                              fontSize: '12px',
+                              gap: '6px',
+                              fontSize: '11px',
                               color: feat.highlight ? t.colors.text.primary : t.colors.text.secondary,
                               fontWeight: feat.highlight ? 500 : 400,
-                              lineHeight: 1.4,
+                              lineHeight: 1.35,
                             }}
                           >
                             <span
                               style={{
                                 color: feat.highlight ? t.colors.accent.primary : '#22c55e',
-                                marginTop: '2px',
+                                marginTop: '1px',
                                 flexShrink: 0,
                               }}
                             >
-                              <Check size={14} />
+                              <Check size={12} />
                             </span>
                             <span>{feat.label}</span>
                           </li>
@@ -1318,15 +1279,15 @@ export function SettingsView({
                       </ul>
                     </div>
 
-                    {/* Footer Limits Pill */}
+                    {/* Footer Limits */}
                     <div
                       style={{
-                        marginTop: '20px',
-                        paddingTop: '16px',
+                        marginTop: '16px',
+                        paddingTop: '12px',
                         borderTop: `1px solid ${t.colors.border.subtle}`,
                         display: 'flex',
                         justifyContent: 'space-between',
-                        fontSize: '11px',
+                        fontSize: '10px',
                         color: t.colors.text.muted,
                       }}
                     >
@@ -1338,94 +1299,77 @@ export function SettingsView({
               })}
             </div>
 
-            {/* Detailed Feature Comparison Matrix */}
+            {/* Feature Comparison Matrix Table */}
             <div
               style={{
-                borderRadius: '14px',
+                borderRadius: '12px',
                 background: t.colors.bg.secondary,
                 border: `1px solid ${t.colors.border.primary}`,
-                padding: '24px',
-                boxShadow: t.shadow.sm,
+                padding: '20px',
               }}
             >
-              <h3 style={{ margin: '0 0 16px', fontSize: '16px', fontWeight: 600, color: t.colors.text.primary }}>
-                Comprehensive Plan Comparison Matrix
+              <h3 style={{ margin: '0 0 14px', fontSize: '14px', fontWeight: 600, color: t.colors.text.primary }}>
+                Feature Comparison Matrix
               </h3>
 
               <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px' }}>
                   <thead>
                     <tr style={{ borderBottom: `1px solid ${t.colors.border.primary}` }}>
-                      <th style={{ textAlign: 'left', padding: '10px 14px', color: t.colors.text.muted }}>Feature</th>
-                      <th style={{ textAlign: 'center', padding: '10px 14px', color: '#38bdf8' }}>Paid ($12/mo)</th>
-                      <th style={{ textAlign: 'center', padding: '10px 14px', color: t.colors.accent.primary }}>
-                        Pro ($29/mo)
+                      <th style={{ textAlign: 'left', padding: '8px 12px', color: t.colors.text.muted }}>Feature</th>
+                      <th style={{ textAlign: 'center', padding: '8px 12px', color: '#38bdf8' }}>Paid</th>
+                      <th style={{ textAlign: 'center', padding: '8px 12px', color: t.colors.accent.primary }}>
+                        Pro
                       </th>
-                      <th style={{ textAlign: 'center', padding: '10px 14px', color: '#c084fc' }}>Plus ($79/mo)</th>
+                      <th style={{ textAlign: 'center', padding: '8px 12px', color: '#c084fc' }}>Plus</th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr style={{ borderBottom: `1px solid ${t.colors.border.subtle}` }}>
-                      <td style={{ padding: '12px 14px', color: t.colors.text.primary }}>Workspaces</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px' }}>8 Workspaces</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', fontWeight: 600 }}>Unlimited</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', fontWeight: 600 }}>Unlimited Sandboxes</td>
+                      <td style={{ padding: '10px 12px', color: t.colors.text.primary }}>Workspaces</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px' }}>8 Workspaces</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px', fontWeight: 600 }}>Unlimited</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px', fontWeight: 600 }}>Unlimited Sandboxes</td>
                     </tr>
                     <tr style={{ borderBottom: `1px solid ${t.colors.border.subtle}` }}>
-                      <td style={{ padding: '12px 14px', color: t.colors.text.primary }}>Terminal PTY Panes</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px' }}>16 Concurrent</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', fontWeight: 600 }}>Unlimited</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', fontWeight: 600 }}>Unlimited</td>
+                      <td style={{ padding: '10px 12px', color: t.colors.text.primary }}>Terminal PTY Panes</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px' }}>16 Concurrent</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px', fontWeight: 600 }}>Unlimited</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px', fontWeight: 600 }}>Unlimited</td>
                     </tr>
                     <tr style={{ borderBottom: `1px solid ${t.colors.border.subtle}` }}>
-                      <td style={{ padding: '12px 14px', color: t.colors.text.primary }}>3D Developer City Simulation</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px' }}>Standard 3D City</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', color: t.colors.accent.primary, fontWeight: 600 }}>
+                      <td style={{ padding: '10px 12px', color: t.colors.text.primary }}>3D Developer City Simulation</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px' }}>Standard 3D City</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px', color: t.colors.accent.primary, fontWeight: 600 }}>
                         Living Simulation (Vehicles, Birds, Sun/Moon)
                       </td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', fontWeight: 600 }}>
+                      <td style={{ textAlign: 'center', padding: '10px 12px', fontWeight: 600 }}>
                         Custom Skylines + Living Simulation
                       </td>
                     </tr>
                     <tr style={{ borderBottom: `1px solid ${t.colors.border.subtle}` }}>
-                      <td style={{ padding: '12px 14px', color: t.colors.text.primary }}>2D-to-3D Image Volumetric Models</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px' }}>Presets Only</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', color: '#22c55e', fontWeight: 600 }}>
+                      <td style={{ padding: '10px 12px', color: t.colors.text.primary }}>2D-to-3D Image Volumetric Models</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px' }}>Presets</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px', color: '#22c55e', fontWeight: 600 }}>
                         Instant Local (No API Keys)
                       </td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', color: '#22c55e', fontWeight: 600 }}>
+                      <td style={{ textAlign: 'center', padding: '10px 12px', color: '#22c55e', fontWeight: 600 }}>
                         Instant Local + Team Library
                       </td>
                     </tr>
                     <tr style={{ borderBottom: `1px solid ${t.colors.border.subtle}` }}>
-                      <td style={{ padding: '12px 14px', color: t.colors.text.primary }}>Autonomous AI Copilots</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px' }}>Single Agent Review</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', fontWeight: 600 }}>
-                        Jarvis + OpenDots Parallel Swarm
-                      </td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', fontWeight: 600 }}>
-                        Custom Agents + Organization Swarm
-                      </td>
-                    </tr>
-                    <tr style={{ borderBottom: `1px solid ${t.colors.border.subtle}` }}>
-                      <td style={{ padding: '12px 14px', color: t.colors.text.primary }}>Collaborator Seats</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px' }}>2 Guests</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px' }}>Up to 10 Seats</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', fontWeight: 600 }}>Unlimited Seats</td>
-                    </tr>
-                    <tr style={{ borderBottom: `1px solid ${t.colors.border.subtle}` }}>
-                      <td style={{ padding: '12px 14px', color: t.colors.text.primary }}>Automated SMTP Email Dispatch</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', color: t.colors.text.muted }}>Manual Links</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', color: t.colors.text.muted }}>Magic Link Copy</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', color: '#22c55e', fontWeight: 600 }}>
-                        1-Click Automated Delivery
-                      </td>
+                      <td style={{ padding: '10px 12px', color: t.colors.text.primary }}>Collaborator Seats</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px' }}>2 Guests</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px' }}>Up to 10 Seats</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px', fontWeight: 600 }}>Unlimited Seats</td>
                     </tr>
                     <tr>
-                      <td style={{ padding: '12px 14px', color: t.colors.text.primary }}>Support Level</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px' }}>Community</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px' }}>Priority Discord/Email</td>
-                      <td style={{ textAlign: 'center', padding: '12px 14px', fontWeight: 600 }}>24/7 SLA & Dedicated Architect</td>
+                      <td style={{ padding: '10px 12px', color: t.colors.text.primary }}>Automated SMTP Email Dispatch</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px', color: t.colors.text.muted }}>Manual Links</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px', color: t.colors.text.muted }}>Magic Link Copy</td>
+                      <td style={{ textAlign: 'center', padding: '10px 12px', color: '#22c55e', fontWeight: 600 }}>
+                        1-Click Automated Delivery
+                      </td>
                     </tr>
                   </tbody>
                 </table>
@@ -1438,29 +1382,29 @@ export function SettingsView({
             TAB 3: APPEARANCE & THEMES
         ══════════════════════════════════════════════════════════════════════ */}
         {activeTab === 'appearance' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
             <div
               style={{
                 borderRadius: '12px',
                 background: t.colors.bg.secondary,
                 border: `1px solid ${t.colors.border.primary}`,
-                padding: '24px',
-                boxShadow: t.shadow.sm,
+                padding: '20px',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
-                <Palette size={18} style={{ color: t.colors.accent.primary }} />
-                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 600 }}>Application Color Theme</h3>
+              <div style={{ marginBottom: '14px' }}>
+                <h3 style={{ margin: '0 0 4px', fontSize: '14px', fontWeight: 600, color: t.colors.text.primary }}>
+                  Application Color Theme
+                </h3>
+                <p style={{ margin: 0, fontSize: '12px', color: t.colors.text.muted }}>
+                  Select a theme. Changes apply instantly to shell, terminal panels, and sidecar.
+                </p>
               </div>
-              <p style={{ margin: '0 0 20px', fontSize: '13px', color: t.colors.text.muted }}>
-                Select a visual color palette. Theme changes apply instantly to the desktop shell, terminal panels, and sidecar.
-              </p>
 
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                  gap: '16px',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                  gap: '12px',
                 }}
               >
                 {THEMES.map((th) => {
@@ -1470,8 +1414,8 @@ export function SettingsView({
                       key={th.name}
                       onClick={() => setTheme(th.name)}
                       style={{
-                        padding: '16px',
-                        borderRadius: '10px',
+                        padding: '14px',
+                        borderRadius: '8px',
                         background: isCurrent ? t.colors.accent.light : t.colors.bg.elevated,
                         border: isCurrent
                           ? `2px solid ${t.colors.accent.primary}`
@@ -1479,90 +1423,28 @@ export function SettingsView({
                         display: 'flex',
                         flexDirection: 'column',
                         alignItems: 'flex-start',
-                        gap: '10px',
+                        gap: '8px',
                         cursor: 'pointer',
                         textAlign: 'left',
-                        transition: 'all 0.15s ease',
+                        transition: 'all 0.12s ease',
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-                        <span style={{ fontSize: '14px', fontWeight: 600, color: t.colors.text.primary }}>
+                        <span style={{ fontSize: '13px', fontWeight: 600, color: t.colors.text.primary }}>
                           {th.label}
                         </span>
-                        {isCurrent && <Check size={16} style={{ color: t.colors.accent.primary }} />}
+                        {isCurrent && <Check size={14} style={{ color: t.colors.accent.primary }} />}
                       </div>
 
-                      <div style={{ display: 'flex', gap: '6px' }}>
-                        <span style={{ width: '16px', height: '16px', borderRadius: '4px', background: '#090a0f', border: '1px solid #333' }} />
-                        <span style={{ width: '16px', height: '16px', borderRadius: '4px', background: '#3b82f6', border: '1px solid #333' }} />
-                        <span style={{ width: '16px', height: '16px', borderRadius: '4px', background: '#10b981', border: '1px solid #333' }} />
-                        <span style={{ width: '16px', height: '16px', borderRadius: '4px', background: '#ec4899', border: '1px solid #333' }} />
+                      <div style={{ display: 'flex', gap: '5px' }}>
+                        <span style={{ width: '14px', height: '14px', borderRadius: '3px', background: '#090a0f', border: '1px solid #333' }} />
+                        <span style={{ width: '14px', height: '14px', borderRadius: '3px', background: '#3b82f6', border: '1px solid #333' }} />
+                        <span style={{ width: '14px', height: '14px', borderRadius: '3px', background: '#10b981', border: '1px solid #333' }} />
+                        <span style={{ width: '14px', height: '14px', borderRadius: '3px', background: '#ec4899', border: '1px solid #333' }} />
                       </div>
                     </button>
                   );
                 })}
-              </div>
-            </div>
-
-            {/* City Graphics Preferences */}
-            <div
-              style={{
-                borderRadius: '12px',
-                background: t.colors.bg.secondary,
-                border: `1px solid ${t.colors.border.primary}`,
-                padding: '24px',
-                boxShadow: t.shadow.sm,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px' }}>
-                <Building2 size={18} style={{ color: t.colors.accent.primary }} />
-                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 600 }}>Developer City 3D Simulation Preferences</h3>
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '12px 14px',
-                    borderRadius: '8px',
-                    background: t.colors.bg.elevated,
-                    border: `1px solid ${t.colors.border.subtle}`,
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: '13px', fontWeight: 500, color: t.colors.text.primary }}>
-                      Atmospheric Celestial Lighting (3D Sun & Moon)
-                    </div>
-                    <div style={{ fontSize: '11px', color: t.colors.text.muted }}>
-                      Renders dynamic 3D sun corona during day and cratered 3D moon with starfield during night
-                    </div>
-                  </div>
-                  <span style={{ fontSize: '12px', fontWeight: 600, color: '#22c55e' }}>Enabled (Auto)</span>
-                </div>
-
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '12px 14px',
-                    borderRadius: '8px',
-                    background: t.colors.bg.elevated,
-                    border: `1px solid ${t.colors.border.subtle}`,
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: '13px', fontWeight: 500, color: t.colors.text.primary }}>
-                      Urban Vehicles & Flapping Bird Flocks
-                    </div>
-                    <div style={{ fontSize: '11px', color: t.colors.text.muted }}>
-                      Animates cars along city avenues and birds soaring above the skyline
-                    </div>
-                  </div>
-                  <span style={{ fontSize: '12px', fontWeight: 600, color: '#22c55e' }}>Enabled (60 FPS)</span>
-                </div>
               </div>
             </div>
           </div>
@@ -1572,39 +1454,42 @@ export function SettingsView({
             TAB 4: COLLABORATION & NETWORK
         ══════════════════════════════════════════════════════════════════════ */}
         {activeTab === 'network' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
             <div
               style={{
                 borderRadius: '12px',
                 background: t.colors.bg.secondary,
                 border: `1px solid ${t.colors.border.primary}`,
-                padding: '24px',
-                boxShadow: t.shadow.sm,
+                padding: '20px',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
-                <Network size={18} style={{ color: t.colors.accent.primary }} />
-                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 600 }}>Local Network (LAN) Remote Gateway</h3>
+              <div style={{ marginBottom: '14px' }}>
+                <h3 style={{ margin: '0 0 4px', fontSize: '14px', fontWeight: 600, color: t.colors.text.primary }}>
+                  Local Network (LAN) Gateway
+                </h3>
+                <p style={{ margin: 0, fontSize: '12px', color: t.colors.text.muted }}>
+                  Enable browser access for devices on your local network.
+                </p>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div
                   style={{
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    padding: '14px 16px',
+                    padding: '12px 14px',
                     borderRadius: '8px',
                     background: t.colors.bg.elevated,
                     border: `1px solid ${t.colors.border.subtle}`,
                   }}
                 >
                   <div>
-                    <div style={{ fontSize: '13px', fontWeight: 600, color: t.colors.text.primary }}>
-                      Allow Remote LAN Connections
+                    <div style={{ fontSize: '12px', fontWeight: 600, color: t.colors.text.primary }}>
+                      LAN Remote Access
                     </div>
                     <div style={{ fontSize: '11px', color: t.colors.text.muted, marginTop: '2px' }}>
-                      When enabled, teammates on the same local WiFi / LAN can access your instance via web browser
+                      Allows collaborators on the local WiFi network to log in via browser
                     </div>
                   </div>
 
@@ -1616,7 +1501,9 @@ export function SettingsView({
                       background: collabSettings?.lan_access ? '#22c55e' : t.colors.bg.secondary,
                       color: collabSettings?.lan_access ? '#ffffff' : t.colors.text.muted,
                       border: `1px solid ${collabSettings?.lan_access ? '#22c55e' : t.colors.border.primary}`,
-                      padding: '6px 14px',
+                      padding: '4px 12px',
+                      borderRadius: '5px',
+                      fontSize: '11px',
                       fontWeight: 600,
                     }}
                   >
@@ -1624,16 +1511,15 @@ export function SettingsView({
                   </button>
                 </div>
 
-                {/* Host LAN URL */}
                 <div
                   style={{
-                    padding: '14px 16px',
+                    padding: '12px 14px',
                     borderRadius: '8px',
                     background: t.colors.bg.elevated,
                     border: `1px solid ${t.colors.border.subtle}`,
                   }}
                 >
-                  <div style={{ fontSize: '12px', color: t.colors.text.muted, marginBottom: '6px' }}>
+                  <div style={{ fontSize: '11px', color: t.colors.text.muted, marginBottom: '6px' }}>
                     Local Gateway Access URL:
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1659,9 +1545,10 @@ export function SettingsView({
                         display: 'flex',
                         alignItems: 'center',
                         gap: '4px',
+                        fontSize: '11px',
                       }}
                     >
-                      {copiedKey === 'url' ? <Check size={13} /> : <Copy size={13} />}
+                      {copiedKey === 'url' ? <Check size={12} /> : <Copy size={12} />}
                       <span>{copiedKey === 'url' ? 'Copied' : 'Copy'}</span>
                     </button>
                   </div>
@@ -1669,21 +1556,20 @@ export function SettingsView({
               </div>
             </div>
 
-            {/* Quick Link to Colab tab */}
             <div
               style={{
                 borderRadius: '12px',
                 background: t.colors.bg.secondary,
                 border: `1px solid ${t.colors.border.primary}`,
-                padding: '20px 24px',
+                padding: '16px 20px',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
               }}
             >
               <div>
-                <h4 style={{ margin: '0 0 4px', fontSize: '14px', fontWeight: 600 }}>Manage Collaborators & Invites</h4>
-                <p style={{ margin: 0, fontSize: '12px', color: t.colors.text.muted }}>
+                <h4 style={{ margin: '0 0 2px', fontSize: '13px', fontWeight: 600 }}>Manage Collaborators & Invites</h4>
+                <p style={{ margin: 0, fontSize: '11px', color: t.colors.text.muted }}>
                   {collaborators.length} collaborator(s) registered. View active presence and dispatch invitations.
                 </p>
               </div>
@@ -1691,8 +1577,9 @@ export function SettingsView({
                 onClick={() => onView('colab')}
                 style={{
                   ...buttonBase(t),
-                  ...buttonSize(t, 'md'),
+                  ...buttonSize(t, 'sm'),
                   ...buttonVariant(t, 'primary'),
+                  fontSize: '12px',
                 }}
               >
                 Open Colab Tab →
@@ -1705,30 +1592,33 @@ export function SettingsView({
             TAB 5: SYSTEM & INFO
         ══════════════════════════════════════════════════════════════════════ */}
         {activeTab === 'system' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
             <div
               style={{
                 borderRadius: '12px',
                 background: t.colors.bg.secondary,
                 border: `1px solid ${t.colors.border.primary}`,
-                padding: '24px',
-                boxShadow: t.shadow.sm,
+                padding: '20px',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
-                <Shield size={18} style={{ color: t.colors.accent.primary }} />
-                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 600 }}>System Diagnostics & Platform Info</h3>
+              <div style={{ marginBottom: '14px' }}>
+                <h3 style={{ margin: '0 0 4px', fontSize: '14px', fontWeight: 600, color: t.colors.text.primary }}>
+                  System Diagnostics & Platform Info
+                </h3>
+                <p style={{ margin: 0, fontSize: '12px', color: t.colors.text.muted }}>
+                  Runtime core details for this desktop node.
+                </p>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <div
                   style={{
                     display: 'flex',
                     justifyContent: 'space-between',
-                    padding: '10px 14px',
+                    padding: '8px 12px',
                     borderRadius: '6px',
                     background: t.colors.bg.elevated,
-                    fontSize: '12px',
+                    fontSize: '11px',
                   }}
                 >
                   <span style={{ color: t.colors.text.muted }}>Application Version</span>
@@ -1739,10 +1629,10 @@ export function SettingsView({
                   style={{
                     display: 'flex',
                     justifyContent: 'space-between',
-                    padding: '10px 14px',
+                    padding: '8px 12px',
                     borderRadius: '6px',
                     background: t.colors.bg.elevated,
-                    fontSize: '12px',
+                    fontSize: '11px',
                   }}
                 >
                   <span style={{ color: t.colors.text.muted }}>Desktop Engine</span>
@@ -1753,10 +1643,10 @@ export function SettingsView({
                   style={{
                     display: 'flex',
                     justifyContent: 'space-between',
-                    padding: '10px 14px',
+                    padding: '8px 12px',
                     borderRadius: '6px',
                     background: t.colors.bg.elevated,
-                    fontSize: '12px',
+                    fontSize: '11px',
                   }}
                 >
                   <span style={{ color: t.colors.text.muted }}>Sidecar API Daemon</span>
@@ -1769,13 +1659,13 @@ export function SettingsView({
                   style={{
                     display: 'flex',
                     justifyContent: 'space-between',
-                    padding: '10px 14px',
+                    padding: '8px 12px',
                     borderRadius: '6px',
                     background: t.colors.bg.elevated,
-                    fontSize: '12px',
+                    fontSize: '11px',
                   }}
                 >
-                  <span style={{ color: t.colors.text.muted }}>Operating System Platform</span>
+                  <span style={{ color: t.colors.text.muted }}>Platform</span>
                   <strong style={{ color: t.colors.text.primary }}>macOS Darwin (arm64 Apple Silicon)</strong>
                 </div>
 
@@ -1783,13 +1673,13 @@ export function SettingsView({
                   style={{
                     display: 'flex',
                     justifyContent: 'space-between',
-                    padding: '10px 14px',
+                    padding: '8px 12px',
                     borderRadius: '6px',
                     background: t.colors.bg.elevated,
-                    fontSize: '12px',
+                    fontSize: '11px',
                   }}
                 >
-                  <span style={{ color: t.colors.text.muted }}>Local Collab Store Path</span>
+                  <span style={{ color: t.colors.text.muted }}>Collab Store Path</span>
                   <code style={{ fontSize: '11px', fontFamily: t.fontFamily.mono, color: t.colors.text.secondary }}>
                     ~/.local/share/tto/collab
                   </code>
