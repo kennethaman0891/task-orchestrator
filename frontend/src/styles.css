@@ -15076,3 +15076,22 @@ h1 {
   pointer-events: auto;
 }
 
+/* ── Permanent Visible Scrollbar for Grid View ────────────── */
+.grid-scroll-container::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+.grid-scroll-container::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 4px;
+}
+.grid-scroll-container::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.28);
+  border-radius: 4px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.grid-scroll-container::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.5);
+}
+
