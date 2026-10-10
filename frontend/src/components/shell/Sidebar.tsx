@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useCallback, useMemo, type ChangeEvent } f
 import { useTheme } from '@/contexts/ThemeContext';
 import { buttonBase, buttonSize, buttonVariant, inputBase, scrollbarStyle } from '@/lib/theme';
 import type { Workspace } from '@/lib/workspace';
-import { templateLabel, THEMES, type TemplateKey, type View } from '@/lib/workspace';
+import { templateLabel, type TemplateKey, type View } from '@/lib/workspace';
 import { baseName } from '@/lib/format';
 import {
   FolderOpen,
@@ -90,6 +90,7 @@ const VIEW_TABS: { key: View; label: string; icon: React.ReactNode }[] = [
   { key: 'city', label: 'City', icon: <Building2 size={13} /> },
   { key: 'colab', label: 'Colab', icon: <Users size={13} /> },
   { key: 'dashboard', label: 'Dashboard', icon: <Activity size={13} /> },
+  { key: 'settings', label: 'Settings', icon: <Settings size={13} /> },
 ];
 
 /* Curated jewel-tone avatar palettes for distinct, professional workspace identities */
@@ -260,7 +261,7 @@ export function Sidebar({
   commitRenameTerminal,
   onCancelRenameTerminal,
 }: Props) {
-  const { theme: t, setTheme } = useTheme();
+  const { theme: t } = useTheme();
   const { collabActivity } = {} as Props;
   const [editingId, setEditingId] = useState<string | null>(null);
   const [hoveredWsId, setHoveredWsId] = useState<string | null>(null);
@@ -315,21 +316,7 @@ export function Sidebar({
   const [fileTree, setFileTree] = useState<FileEntry[]>([]);
   const [fileTreePath, setFileTreePath] = useState('');
   const [dragOverTree, setDragOverTree] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(true);
-  const [themeDropdownOpen, setThemeDropdownOpen] = useState(false);
-  const themeDropdownRef = useRef<HTMLDivElement>(null);
-
-  // Close theme dropdown on outside click
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (themeDropdownRef.current && !themeDropdownRef.current.contains(e.target as Node)) {
-        setThemeDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, []);
 
   // Hook for reliable drag-and-drop from the sidebar (WKWebView-safe + standard)
   const { beginDrag, consumeDrag } = usePointerFileDrag({
@@ -1937,22 +1924,28 @@ export function Sidebar({
                 gap: '6px',
                 padding: '5px 8px',
                 borderRadius: '5px',
-                background: 'transparent',
-                border: 'none',
-                color: t.colors.text.secondary,
+                background: view === 'settings' ? t.colors.accent.light : 'transparent',
+                border: view === 'settings' ? `1px solid ${t.colors.accent.primary}50` : '1px solid transparent',
+                color: view === 'settings' ? t.colors.accent.primary : t.colors.text.secondary,
+                fontWeight: view === 'settings' ? 600 : 400,
                 fontSize: '11px',
                 cursor: 'pointer',
                 transition: 'all 0.15s ease',
               }}
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => onView('settings')}
               onMouseEnter={(e) => {
-                e.currentTarget.style.background = t.colors.bg.hover;
-                e.currentTarget.style.color = t.colors.text.primary;
+                if (view !== 'settings') {
+                  e.currentTarget.style.background = t.colors.bg.hover;
+                  e.currentTarget.style.color = t.colors.text.primary;
+                }
               }}
               onMouseLeave={(e) => {
-                e.currentTarget.style.background = 'transparent';
-                e.currentTarget.style.color = t.colors.text.secondary;
+                if (view !== 'settings') {
+                  e.currentTarget.style.background = 'transparent';
+                  e.currentTarget.style.color = t.colors.text.secondary;
+                }
               }}
+              title="Account Details, Plans & Settings"
             >
               <Settings size={13} />
               <span>Settings</span>
@@ -1962,215 +1955,6 @@ export function Sidebar({
               {workspaces.length} ws • {workspaces.reduce((acc, w) => acc + (w.panes?.length || 0), 0)} panes
             </span>
           </div>
-
-          {/* ── Settings Modal ── */}
-          {settingsOpen && (
-            <div
-              style={{
-                position: 'fixed',
-                inset: 0,
-                background: 'rgba(0,0,0,0.65)',
-                backdropFilter: 'blur(3px)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                zIndex: 1000,
-              }}
-              onClick={(e) => {
-                if (e.target === e.currentTarget) setSettingsOpen(false);
-              }}
-            >
-              <div
-                style={{
-                  background: t.colors.bg.secondary,
-                  border: `1px solid ${t.colors.border.primary}`,
-                  borderRadius: t.borderRadius.lg,
-                  width: '400px',
-                  maxHeight: '80vh',
-                  overflow: 'auto',
-                  boxShadow: t.shadow.xl,
-                }}
-              >
-                {/* Header */}
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '16px 20px',
-                    borderBottom: `1px solid ${t.colors.border.primary}`,
-                  }}
-                >
-                  <h2
-                    style={{
-                      margin: 0,
-                      fontSize: t.fontSize.lg,
-                      fontWeight: t.fontWeight.semibold,
-                      color: t.colors.text.primary,
-                    }}
-                  >
-                    Settings
-                  </h2>
-                  <button
-                    onClick={() => setSettingsOpen(false)}
-                    style={{
-                      ...buttonBase(t),
-                      ...buttonSize(t, 'sm'),
-                      ...buttonVariant(t, 'ghost'),
-                      width: '24px',
-                      height: '24px',
-                      padding: 0,
-                      borderRadius: '4px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                    aria-label="Close"
-                  >
-                    <X size={14} />
-                  </button>
-                </div>
-
-                {/* Content */}
-                <div style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
-                  {/* Theme */}
-                  <div ref={themeDropdownRef}>
-                    <div
-                      style={{
-                        fontSize: '11px',
-                        fontWeight: '600',
-                        color: t.colors.text.muted,
-                        textTransform: 'uppercase',
-                        letterSpacing: '0.6px',
-                        marginBottom: '8px',
-                      }}
-                    >
-                      Theme
-                    </div>
-                    <div style={{ position: 'relative' }}>
-                      <button
-                        type="button"
-                        onClick={() => setThemeDropdownOpen((v) => !v)}
-                        style={{
-                          width: '100%',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          background: t.colors.bg.elevated,
-                          border: `1px solid ${themeDropdownOpen ? t.colors.accent.primary : t.colors.border.primary}`,
-                          borderRadius: '6px',
-                          color: t.colors.text.primary,
-                          fontSize: '13px',
-                          padding: '8px 32px 8px 12px',
-                          cursor: 'pointer',
-                          transition: 'border-color 0.15s',
-                          outline: 'none',
-                        }}
-                      >
-                        <span>{THEMES.find((th) => th.name === t.name)?.label ?? t.name}</span>
-                        <ChevronDown
-                          size={14}
-                          style={{
-                            position: 'absolute',
-                            right: '10px',
-                            color: t.colors.text.muted,
-                            transition: 'transform 0.15s',
-                            transform: themeDropdownOpen ? 'rotate(180deg)' : 'none',
-                          }}
-                        />
-                      </button>
-                      {themeDropdownOpen && (
-                        <div
-                          style={{
-                            position: 'absolute',
-                            top: 'calc(100% + 4px)',
-                            left: 0,
-                            right: 0,
-                            background: t.colors.bg.elevated,
-                            border: `1px solid ${t.colors.border.primary}`,
-                            borderRadius: '6px',
-                            boxShadow: t.shadow.lg,
-                            zIndex: 2000,
-                            overflow: 'hidden',
-                          }}
-                        >
-                          {THEMES.map((th) => (
-                            <button
-                              key={th.name}
-                              type="button"
-                              onClick={() => {
-                                setTheme(th.name);
-                                setThemeDropdownOpen(false);
-                              }}
-                              style={{
-                                width: '100%',
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: '8px',
-                                padding: '8px 12px',
-                                fontSize: '12px',
-                                color:
-                                  t.name === th.name
-                                    ? t.colors.accent.primary
-                                    : t.colors.text.secondary,
-                                background:
-                                  t.name === th.name
-                                    ? t.colors.accent.light
-                                    : 'transparent',
-                                border: 'none',
-                                cursor: 'pointer',
-                                textAlign: 'left',
-                                transition: 'all 0.12s',
-                              }}
-                              onMouseEnter={(e) => {
-                                e.currentTarget.style.background = t.colors.bg.hover;
-                                e.currentTarget.style.color = t.colors.text.primary;
-                              }}
-                              onMouseLeave={(e) => {
-                                if (t.name !== th.name) {
-                                  e.currentTarget.style.background = 'transparent';
-                                  e.currentTarget.style.color = t.colors.text.secondary;
-                                }
-                              }}
-                            >
-                              {t.name === th.name && (
-                                <span style={{ fontSize: '10px' }}>✓</span>
-                              )}
-                              {t.name !== th.name && <span style={{ width: '14px' }} />}
-                              <span>{th.label}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Info */}
-                  <div
-                    style={{
-                      padding: '12px 14px',
-                      background: t.colors.bg.elevated,
-                      border: `1px solid ${t.colors.border.subtle}`,
-                      borderRadius: '6px',
-                      fontSize: '11px',
-                      color: t.colors.text.muted,
-                      lineHeight: '1.6',
-                    }}
-                  >
-                    <div>
-                      <strong style={{ color: t.colors.text.primary }}>Version:</strong> v0.9
-                    </div>
-                    <div>
-                      <strong style={{ color: t.colors.text.primary }}>Backend:</strong>{' '}
-                      <span style={{ color: connected ? '#22c55e' : '#ef4444' }}>
-                        {connected ? 'Connected' : 'Disconnected'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
         </>
       )}
     </aside>

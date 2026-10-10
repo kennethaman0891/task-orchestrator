@@ -21,6 +21,10 @@ class OwnerProfileRequest(BaseModel):
     name: str = Field(min_length=1, max_length=64)
     instance_name: Optional[str] = Field(default="", max_length=128)
     tagline: Optional[str] = Field(default="", max_length=256)
+    plan: Optional[str] = Field(default="pro", max_length=32)
+
+class PlanUpdateRequest(BaseModel):
+    plan: str = Field(pattern="^(paid|pro|plus)$")
 
 class UserCreate(BaseModel):
     email: str = Field(min_length=3, max_length=128)
@@ -136,9 +140,17 @@ async def get_owner():
 async def set_owner(req: OwnerProfileRequest):
     """Create or update host/owner master profile."""
     store = get_collab_store()
-    owner_dict = store.set_owner(req.email, req.name, req.instance_name or "", req.tagline or "")
-    await audit_event("owner", "owner_profile_updated", {"email": req.email, "name": req.name})
+    owner_dict = store.set_owner(req.email, req.name, req.instance_name or "", req.tagline or "", req.plan or "pro")
+    await audit_event("owner", "owner_profile_updated", {"email": req.email, "name": req.name, "plan": req.plan})
     return {"owner": owner_dict}
+
+@router.post("/owner/plan")
+async def update_plan(req: PlanUpdateRequest):
+    """Update active subscription plan (paid, pro, plus)."""
+    store = get_collab_store()
+    owner_dict = store.set_owner_plan(req.plan)
+    await audit_event("owner", "owner_plan_updated", {"plan": req.plan})
+    return {"owner": owner_dict, "plan": req.plan}
 
 # ── Auth & Session endpoints ─────────────────────────────────────────────────
 

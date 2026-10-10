@@ -50,6 +50,7 @@ import type { Project } from '@/city/types';
 import { CollaboratorLoginGate } from '@/components/auth/CollaboratorLoginGate';
 import { getCollabSession, type CollabUser, type OwnerProfile } from '@/lib/collab';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { SettingsView } from '@/views/settings/SettingsView';
 
 export default function App() {
   const { theme: t } = useTheme();
@@ -60,6 +61,16 @@ export default function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>(() => loadWorkspaces());
   const [activeWsId, setActiveWsId] = useState<string>(() => loadActiveWsId());
   const [view, setView] = useState<View>('workspace');
+  const previousViewRef = useRef<View>('workspace');
+
+  const handleSetView = useCallback((nextView: View) => {
+    setView((curr) => {
+      if (curr !== 'settings') {
+        previousViewRef.current = curr;
+      }
+      return nextView;
+    });
+  }, []);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [focusedTerminal, setFocusedTerminal] = useState<string | null>(null);
   const [nativeSessions, setNativeSessions] = useState<NativeSessionEntry[]>([]);
@@ -1045,7 +1056,7 @@ export default function App() {
             onAddTerminal={handleAddPane}
             onOpenFile={handleOpenFile}
             view={view}
-            onView={setView}
+            onView={handleSetView}
             connected={connected}
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((o) => !o)}
@@ -1211,6 +1222,16 @@ export default function App() {
           )}
           {view === 'django-reviewer' && (
             <DjangoView />
+          )}
+          {view === 'settings' && (
+            <SettingsView
+              onView={handleSetView}
+              onToast={showToast}
+              connected={connected}
+              workspaces={visibleWorkspaces}
+              terminals={unifiedTerminals}
+              previousView={previousViewRef.current}
+            />
           )}
         </main>
       </div>

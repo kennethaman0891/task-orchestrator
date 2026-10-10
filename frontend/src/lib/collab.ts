@@ -9,6 +9,7 @@ export interface OwnerProfile {
   name: string;
   instance_name: string;
   tagline?: string;
+  plan?: 'paid' | 'pro' | 'plus';
   created_at?: number;
   updated_at?: number;
 }
@@ -101,11 +102,21 @@ export async function setOwnerProfile(params: {
   name: string;
   instance_name?: string;
   tagline?: string;
+  plan?: 'paid' | 'pro' | 'plus';
 }): Promise<{ owner: OwnerProfile }> {
   const res = await fetchWithTimeout(`${apiBase()}/api/collab/owner`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
+  });
+  return handle(res);
+}
+
+export async function setOwnerPlan(plan: 'paid' | 'pro' | 'plus'): Promise<{ owner: OwnerProfile; plan: string }> {
+  const res = await fetchWithTimeout(`${apiBase()}/api/collab/owner/plan`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ plan }),
   });
   return handle(res);
 }

@@ -30,6 +30,7 @@ class OwnerProfile:
     name: str
     instance_name: str = ""
     tagline: str = ""
+    plan: str = "pro"
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
@@ -120,6 +121,8 @@ class CollabStore:
         if OWNER_FILE.exists():
             try:
                 data = json.loads(OWNER_FILE.read_text(encoding="utf-8"))
+                if "plan" not in data:
+                    data["plan"] = "pro"
                 self._owner = OwnerProfile(**data)
             except Exception:
                 pass
@@ -194,19 +197,29 @@ class CollabStore:
     def get_owner(self) -> Optional[dict]:
         return self._owner.to_dict() if self._owner else None
 
-    def set_owner(self, email: str, name: str, instance_name: str = "", tagline: str = "") -> dict:
+    def set_owner(self, email: str, name: str, instance_name: str = "", tagline: str = "", plan: Optional[str] = None) -> dict:
         now = time.time()
         created = self._owner.created_at if self._owner else now
         display_name = name.strip() or email.split("@")[0]
         inst_name = instance_name.strip() or f"{display_name}'s Task Orchestrator"
+        current_plan = plan or (self._owner.plan if self._owner else "pro")
         self._owner = OwnerProfile(
             email=email.strip().lower(),
             name=display_name,
             instance_name=inst_name,
             tagline=tagline.strip(),
+            plan=current_plan,
             created_at=created,
             updated_at=now
         )
+        self._save_owner()
+        return self._owner.to_dict()
+
+    def set_owner_plan(self, plan: str) -> dict:
+        if not self._owner:
+            return self.set_owner("host@local", "Administrator", plan=plan)
+        self._owner.plan = plan
+        self._owner.updated_at = time.time()
         self._save_owner()
         return self._owner.to_dict()
 
