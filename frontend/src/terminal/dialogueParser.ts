@@ -108,7 +108,9 @@ export function parseTerminalDialogue(
     if (/^[│|]\s*.*[│|]$/.test(line) && /claude\s+code|welcome|tips|version|opencode/i.test(line)) continue;
     if (/^\? for shortcuts|^shift\+tab to cycle|^\(ctrl\+o to expand\)/i.test(line)) continue;
     if (/^claude\s+code\s+v\d+|^opencode\s+v\d+/i.test(line)) continue;
-    if (/^auto mode on|^compact mode|^shift\+tab to cycle/i.test(line)) continue;
+    if (/^(?:[▶►]+\s*)?(?:auto mode on|compact mode|shift\+tab to cycle|\? for shortcuts)/i.test(line)) continue;
+    if (/image in clipboard|ctrl\+v to paste/i.test(line)) continue;
+    if (/auto-coding\s*·\s*API Usage Billing/i.test(line)) continue;
 
     // ── Detect User Prompt ──
     const userPromptMatch = line.match(/^([>❯]{1,2})\s+(.+)/);

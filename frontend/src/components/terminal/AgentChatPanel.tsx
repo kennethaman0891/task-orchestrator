@@ -675,8 +675,8 @@ export function AgentChatPanel({ sessionId, entry, onClose, width = 320 }: Props
     setDraft('');
     setSentFlash(true);
 
-    // Write command into PTY with Enter (\r)
-    await TerminalManager.sendCommand(sessionId, msg);
+    // Submit prompt with decoupled Enter so CLI TUIs execute immediately
+    await TerminalManager.sendPrompt(sessionId, msg);
 
     inputRef.current?.focus();
   };
