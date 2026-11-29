@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { View, Workspace } from '@/lib/workspace';
+import { isTauri } from '@/lib/tauri';
 import { TerminalManager } from '@/terminal/TerminalManager';
 
 interface GlobalShortcutsOptions {
@@ -28,6 +29,7 @@ interface GlobalShortcutsOptions {
  *   - Cmd+Shift+[ / Cmd+Shift+]: Cycle to previous / next terminal tab
  *   - Cmd+Shift+G / Ctrl+Shift+G: Toggle between Workspace and Grid views
  *   - Cmd+Alt+Arrow: Spatial navigation between cards in Grid View
+ *   - Ctrl+Cmd+F / F11: Toggle native fullscreen window (Tauri)
  *   - Esc (Grid, maximized): Restore the expanded pane (skipped while renaming or in a TUI)
  *
  * Registered with `{ capture: true }` so it intercepts keydown before child
@@ -85,6 +87,24 @@ export function useGlobalShortcuts({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const current = stateRef.current;
+
+      // ── Ctrl+Cmd+F (macOS standard) / F11: Toggle native fullscreen in Tauri ──
+      const isFullscreenShortcut =
+        e.key === 'F11' ||
+        (e.ctrlKey && e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f');
+      if (isFullscreenShortcut && isTauri()) {
+        e.preventDefault();
+        e.stopPropagation();
+        void import('@tauri-apps/api/window')
+          .then(async ({ getCurrentWindow }) => {
+            const win = getCurrentWindow();
+            const fs = await win.isFullscreen();
+            await win.setFullscreen(!fs);
+            setTimeout(() => window.dispatchEvent(new Event('resize')), 150);
+          })
+          .catch(() => {});
+        return;
+      }
 
       // Esc restores a maximized grid pane. Must run before the Cmd/Ctrl
       // early-out — Esc is not a modifier combo, so it never reached here.

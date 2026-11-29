@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
-import { scrollbarStyle, buttonBase } from '@/lib/theme';
+import { scrollbarStyle, buttonBase, getTerminalSurfaceBg } from '@/lib/theme';
 import type { UnifiedTerminal, TokenUsage } from '@/types';
 import type { Workspace } from '@/lib/workspace';
 import { TerminalAnchor } from '@/components/terminal/TerminalPool';
@@ -99,9 +99,10 @@ export function WorkspaceView({
   const [tabDropdownOpen, setTabDropdownOpen] = useState(false);
   const tabDropdownRef = useRef<HTMLDivElement>(null);
 
-  // Poll status every 500ms so status dots stay current
+  // Status dots refresh once a second. A 500ms tick re-rendered the whole
+  // workspace, including every terminal tab, twice as often as the label changes.
   useEffect(() => {
-    const id = window.setInterval(() => setTick((v) => v + 1), 500);
+    const id = window.setInterval(() => setTick((v) => v + 1), 1000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -816,7 +817,7 @@ export function WorkspaceView({
             style={{
               flex: 1,
               position: 'relative',
-              background: t.colors.bg.primary,
+              background: getTerminalSurfaceBg(t),
               minHeight: 0,
               minWidth: 0,
               display: 'flex',

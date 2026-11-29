@@ -119,12 +119,9 @@ export function DashboardView({
     setRenameDraft('');
   };
 
-  // Sync contexts from live terminals
+  // Sync contexts from live terminals (canonical deduplicated)
   useEffect(() => {
-    for (const [id, term] of Object.entries(terminals)) {
-      const ws = workspaces.find((w) => w.panes.some((p) => p.tty === id)) || activeWorkspace;
-      sessionContextStore.syncTerminal(id, term, ws);
-    }
+    sessionContextStore.syncAllFromApp(terminals, workspaces, activeWorkspace);
     setContexts(sessionContextStore.getAll());
   }, [terminals, workspaces, activeWorkspace]);
 
@@ -168,24 +165,37 @@ export function DashboardView({
     return Array.from(set);
   }, [workspaces]);
 
-  // Filtered session list based on chosen scope
+  // Filtered session list based on chosen scope (deduplicated by canonical session ID)
   const filteredSessionList = useMemo(() => {
-    let ids: string[] = [];
+    let rawIds: string[] = [];
     if (scope === 'active') {
-      ids = activeWorkspaceSessionIds;
+      rawIds = activeWorkspaceSessionIds;
     } else if (scope === 'all_workspaces') {
-      ids = allWorkspaceSessionIds;
+      rawIds = allWorkspaceSessionIds;
     } else {
-      const keys = new Set([...Object.keys(terminals), ...Object.keys(contexts)]);
-      ids = Array.from(keys);
+      const keys = new Set<string>();
+      for (const id of Object.keys(contexts)) {
+        if (!id.startsWith('/dev/')) keys.add(id);
+      }
+      for (const [rawKey, term] of Object.entries(terminals)) {
+        if (rawKey.startsWith('/dev/')) continue;
+        keys.add(sessionContextStore.resolveCanonicalId(rawKey, term));
+      }
+      rawIds = Array.from(keys);
     }
 
-    return ids.map((id) => {
-      const term = terminals[id];
+    const seen = new Set<string>();
+    const out: Array<{ id: string; term: UnifiedTerminal | undefined; ctx: SessionContext; agent: ReturnType<typeof jarvisManager.getAgent> }> = [];
+    for (const rawId of rawIds) {
+      const id = sessionContextStore.resolveCanonicalId(rawId, terminals[rawId]);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const term = terminals[id] || terminals[rawId];
       const ctx = contexts[id] || sessionContextStore.syncTerminal(id, term, activeWorkspace);
       const agent = jarvisManager.getAgent(id);
-      return { id, term, ctx, agent };
-    });
+      out.push({ id, term, ctx, agent });
+    }
+    return out;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, activeWorkspaceSessionIds, allWorkspaceSessionIds, terminals, contexts, activeWorkspace, tick]);
 
@@ -247,22 +257,17 @@ export function DashboardView({
 
     if (agent.status !== 'UNASSIGNED') {
       try {
-        const reasoned = await agent.processVoiceTurn(draft);
+        const reasoned = await agent.processVoiceTurn(draft, { source: 'typed' });
         onToast(reasoned.response);
         setTaskDrafts((prev) => ({ ...prev, [terminalId]: '' }));
       } catch (err: any) {
         onToast(`Failed to assign task: ${err?.message || err}`, true);
       }
     } else {
-      // Unassigned terminal: send directly to real PTY
+      // Unassigned terminal: send prompt cleanly (text + 60ms + \r) so both shells and TUIs submit reliably
       try {
-        await TerminalManager.write(terminalId, `${draft}\n`);
-        const ctx = contexts[terminalId];
-        if (ctx) {
-          ctx.currentActivity = `Executing: ${draft}`;
-          ctx.recentActivity.unshift(`Ran: ${draft}`);
-          if (ctx.recentActivity.length > 10) ctx.recentActivity.pop();
-        }
+        await TerminalManager.sendPrompt(terminalId, draft);
+        sessionContextStore.recordActivity(terminalId, `Ran: ${draft}`, `Executing: ${draft}`);
         onToast(`Executed in ${termName}: "${draft}"`);
         setTaskDrafts((prev) => ({ ...prev, [terminalId]: '' }));
       } catch (err: any) {
@@ -276,7 +281,7 @@ export function DashboardView({
     jarvisManager.assignAgent(terminalId, ['OBSERVE', 'READ', 'EXECUTE', 'CONTROL']);
     const termName = contexts[terminalId]?.terminalName || terminalId;
     if (draft) {
-      const reasoned = await jarvisManager.getAgent(terminalId).processVoiceTurn(draft);
+      const reasoned = await jarvisManager.getAgent(terminalId).processVoiceTurn(draft, { source: 'typed' });
       onToast(reasoned.response);
       setTaskDrafts((prev) => ({ ...prev, [terminalId]: '' }));
     } else {

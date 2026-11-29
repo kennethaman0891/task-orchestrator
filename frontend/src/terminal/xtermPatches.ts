@@ -1,19 +1,14 @@
-// xterm 6.0.0 defect patch — DECRQM crash.
+// DECRQM (`CSI $ p` / `CSI ? $ p`) must be answered.
 //
-// PROBLEM: InputHandler.requestMode evaluates `void 0 || (i = {})` — an
-// assignment to an UNDECLARED variable. Chromium/V8 tolerates it, but the
-// app's WebKit webview (WKWebView / Safari engine) throws
-//   ReferenceError: Can't find variable: i
-// from inside the write parser (diag.log stack: _innerWrite → parse → parse →
-// requestMode) for every DECRQM mode query (`CSI $ p` / `CSI ? $ p`) a TUI
-// sends. opencode emits these during a session, so every opencode terminal
-// crashed repeatedly (observed since 2026-09-08). The app's full-history
-// replay re-executed the sequences on every attach, turning it into a crash
-// loop ("opencode won't open").
+// xterm's requestMode used to throw `ReferenceError: Can't find variable: i`
+// on WKWebView (diag 2026-10-16, opencode crash loop). A consuming no-op
+// stopped the throw by never replying. Antigravity's `/usage` panel queries
+// terminal modes and waits for DECRPM (`CSI ... $ y`). With no reply the CLI
+// sits in kevent: the quota screen is already painted and the pane is dead.
 //
-// FIX: re-register the two DECRQM handlers with a consuming no-op — later
-// registrations take precedence in xterm's parser, so requestMode never runs.
-// Capability queries simply get no response; CLIs handle that gracefully.
+// Later registrations run first. This handler calls requestMode when it
+// works, and on a throw still replies "not recognized" (Pm=0) so the parser
+// does not abort and the CLI does not wait.
 
 import type { Terminal } from '@xterm/xterm';
 
@@ -23,26 +18,65 @@ interface CsiId {
   final: string;
 }
 
+interface ModeParamsObject {
+  params?: ArrayLike<number>;
+}
+
+type ModeParams = ModeParamsObject | (number | number[])[];
+
+interface ModeParser {
+  registerCsiHandler?: (id: CsiId, handler: (params: ModeParams) => boolean) => unknown;
+}
+
+function extractFirstMode(params: ModeParams | null | undefined): number {
+  if (!params) return 0;
+  if (Array.isArray(params)) {
+    const first = params[0];
+    return Array.isArray(first) ? (first[0] ?? 0) : (first ?? 0);
+  }
+  return params.params?.[0] ?? 0;
+}
+
+function reportUnrecognized(term: Terminal, ansi: boolean, mode: number): void {
+  const core = (term as unknown as {
+    _core?: { _coreService?: { triggerDataEvent?: (data: string) => void } };
+  })._core?._coreService;
+  const safeMode = Number.isFinite(mode) ? mode : 0;
+  const seq = `\x1b[${ansi ? '' : '?'}${safeMode};0$y`;
+  try { core?.triggerDataEvent?.(seq); } catch { /* no reply path */ }
+}
+
+function modeHandler(term: Terminal, ansi: boolean): (params: ModeParams) => boolean {
+  return (params) => {
+    const input = (term as unknown as {
+      _core?: { _inputHandler?: { requestMode?: (p: ModeParamsObject, ansi: boolean) => boolean } };
+    })._core?._inputHandler;
+    try {
+      if (!Array.isArray(params) && input?.requestMode) {
+        return input.requestMode(params, ansi) !== false;
+      }
+    } catch {
+      // WebKit threw inside requestMode. Fall through and answer.
+    }
+    reportUnrecognized(term, ansi, extractFirstMode(params));
+    return true;
+  };
+}
+
+function register(parser: ModeParser | null | undefined, term: Terminal): void {
+  if (!parser?.registerCsiHandler) return;
+  parser.registerCsiHandler({ intermediates: '$', final: 'p' }, modeHandler(term, true));
+  parser.registerCsiHandler({ prefix: '?', intermediates: '$', final: 'p' }, modeHandler(term, false));
+}
+
 export function patchXtermDecrqm(term: Terminal): void {
   try {
-    const quiet = () => true;
-    if (term.parser?.registerCsiHandler) {
-      term.parser.registerCsiHandler({ intermediates: '$', final: 'p' }, quiet);
-      term.parser.registerCsiHandler({ prefix: '?', intermediates: '$', final: 'p' }, quiet);
-    }
-    const t = term as unknown as {
-      _core?: {
-        _inputHandler?: {
-          _parser?: {
-            registerCsiHandler?: (id: CsiId, handler: (p: unknown) => boolean) => unknown;
-          };
-        };
-      };
-    };
-    const parser = t._core?._inputHandler?._parser;
-    if (parser?.registerCsiHandler) {
-      parser.registerCsiHandler({ intermediates: '$', final: 'p' }, quiet);
-      parser.registerCsiHandler({ prefix: '?', intermediates: '$', final: 'p' }, quiet);
+    register(term.parser as ModeParser | undefined, term);
+    const coreParser = (term as unknown as {
+      _core?: { _inputHandler?: { _parser?: ModeParser } };
+    })._core?._inputHandler?._parser;
+    if (coreParser && coreParser !== (term.parser as unknown)) {
+      register(coreParser, term);
     }
   } catch {
     /* patch unavailable — non-fatal */

@@ -5,6 +5,11 @@ import {
   buildSystemTerminalTheme,
   systemTerminalDarkTheme,
   systemTerminalLightTheme,
+  obsidianUiTheme,
+  draculaTheme,
+  getTerminalSurfaceBg,
+  buildXtermTheme,
+  NATIVE_TERMINAL_BG,
   CUSTOM_THEME_PRESETS,
   isLightTheme,
 } from './theme';
@@ -50,3 +55,38 @@ assert.ok(preset, 'CUSTOM_THEME_PRESETS should include system-terminal');
 assert.equal(preset.config.bgPrimary, '#000000');
 
 console.log('✓ All System Terminal Theme & Auto Selector checks passed!');
+
+console.log('Testing Obsidian (UI Only) Theme & Terminal Preservation...');
+
+// 7. Check that Obsidian is registered in ALL_THEMES with preserveTerminal: true
+const obsidianTheme = ALL_THEMES.find((t) => t.name === 'Obsidian');
+assert.ok(obsidianTheme, 'Obsidian theme must be registered in ALL_THEMES');
+assert.equal(obsidianTheme.label, 'Obsidian (UI Only)');
+assert.equal(obsidianTheme.category, 'professional');
+assert.equal(obsidianTheme.preserveTerminal, true);
+assert.equal(obsidianTheme.colors.bg.primary, '#1a1b26');
+
+// 8. Check getThemeByName resolution and aliases
+assert.equal(getThemeByName('Obsidian'), obsidianUiTheme);
+assert.equal(getThemeByName('obsidian'), obsidianUiTheme);
+assert.equal(getThemeByName('obsidian-ui'), obsidianUiTheme);
+assert.equal(getThemeByName('obsidian_ui'), obsidianUiTheme);
+
+// 9. Check getTerminalSurfaceBg preserves #000000 for Obsidian while theming others
+assert.equal(getTerminalSurfaceBg(obsidianUiTheme), NATIVE_TERMINAL_BG);
+assert.equal(getTerminalSurfaceBg(obsidianUiTheme), '#000000');
+assert.notEqual(getTerminalSurfaceBg(obsidianUiTheme), obsidianUiTheme.colors.bg.primary);
+assert.equal(getTerminalSurfaceBg(draculaTheme), draculaTheme.colors.bg.primary);
+
+// 10. Check buildXtermTheme preserves untouched native dark terminal for Obsidian
+const obsidianXterm = buildXtermTheme(obsidianUiTheme);
+assert.equal(obsidianXterm.background, '#000000');
+assert.equal(obsidianXterm.cursor, '#e8e8e8');
+assert.notEqual(obsidianXterm.background, obsidianUiTheme.colors.bg.primary);
+assert.notEqual(obsidianXterm.cursor, obsidianUiTheme.colors.accent.primary);
+
+const draculaXterm = buildXtermTheme(draculaTheme);
+assert.equal(draculaXterm.background, draculaTheme.colors.bg.primary);
+assert.equal(draculaXterm.cursor, draculaTheme.colors.accent.primary);
+
+console.log('✓ All Obsidian (UI Only) Theme checks passed!');

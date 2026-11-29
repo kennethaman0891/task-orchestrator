@@ -148,6 +148,18 @@ export function TerminalInput({ sessionId }: TerminalInputProps) {
     setIsDragOver(false);
   };
 
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (val.length > 0) {
+        setVal('');
+      } else {
+        TerminalManager.write(sessionId, '\x1b');
+        TerminalManager.focus(sessionId);
+      }
+    }
+  };
+
   return (
     <form
       className={`ws-input${listening ? ' listening' : ''}${isDragOver ? ' drag-over' : ''}`}
@@ -163,6 +175,7 @@ export function TerminalInput({ sessionId }: TerminalInputProps) {
         className="ws-input-field"
         value={val}
         onChange={(e) => setVal(e.target.value)}
+        onKeyDown={handleKeyDown}
         placeholder={
           voiceBusy
             ? 'transcribing…'

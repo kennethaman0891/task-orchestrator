@@ -35,9 +35,13 @@ export const tauri = {
     }),
 
   // Attach to a session's output stream via Tauri Channels
-  attach: async (id: string, onOutput: (data: number[]) => void, onExit: () => void) => {
+  attach: async (
+    id: string,
+    onOutput: (data: ArrayBuffer | Uint8Array | number[]) => void,
+    onExit: () => void,
+  ) => {
     const { Channel } = await import('@tauri-apps/api/core');
-    const outputChannel = new Channel<number[]>();
+    const outputChannel = new Channel<ArrayBuffer | Uint8Array | number[]>();
     outputChannel.onmessage = onOutput;
     const exitChannel = new Channel<void>();
     exitChannel.onmessage = onExit;
@@ -50,7 +54,7 @@ export const tauri = {
 
   detach: (id: string) => invoke('terminal_detach', { id }),
 
-  getScrollback: (id: string) => invoke<number[]>('terminal_get_scrollback', { id }),
+  getScrollback: (id: string) => invoke<ArrayBuffer | number[]>('terminal_get_scrollback', { id }),
 
   write: (id: string, data: number[]) => invoke('terminal_write', { id, data }),
 

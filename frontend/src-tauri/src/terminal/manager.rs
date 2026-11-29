@@ -387,7 +387,7 @@ impl TerminalManager {
     pub fn attach(
         &self,
         id: &str,
-        on_output: Channel<Vec<u8>>,
+        on_output: Channel<tauri::ipc::InvokeResponseBody>,
         on_exit: Channel<()>,
     ) -> Result<(), String> {
         crate::safe_eprintln!("[MANAGER] attach() id={}", id);
@@ -442,7 +442,7 @@ impl TerminalManager {
         &self,
         id: &str,
         sub_id: u64,
-        channel: Channel<Vec<u8>>,
+        channel: Channel<tauri::ipc::InvokeResponseBody>,
     ) -> Result<(), String> {
         let session = self.get_session(id)?;
         recovery::subscribe(&session, sub_id, channel);
@@ -761,39 +761,31 @@ impl TerminalManager {
 
     pub fn set_focus(&self, id: &str, focused: bool) {
         if let Ok(session) = self.get_session(id) {
-            let changed = session.focused.load(std::sync::atomic::Ordering::Relaxed) != focused;
+            // The scheduler reads this atomic on its own tick. Emitting
+            // terminal-updated here made the webview re-list every session
+            // and rebuild the xterm pool on each click.
             session
                 .focused
                 .store(focused, std::sync::atomic::Ordering::Relaxed);
-            if changed {
-                let _ = self.app.emit("terminal-updated", ());
-            }
         }
     }
 
     pub fn set_visible(&self, id: &str, visible: bool) {
         if let Ok(session) = self.get_session(id) {
-            let changed = session.visible.load(std::sync::atomic::Ordering::Relaxed) != visible;
             session
                 .visible
                 .store(visible, std::sync::atomic::Ordering::Relaxed);
-            if changed {
-                let _ = self.app.emit("terminal-updated", ());
-            }
         }
     }
 
     /// Update the grid layout mode for a session (auto | grid | compact | large).
-    /// Stored in metadata so the scheduler and diagnostics know the presentation
-    /// context. Also emits a terminal-updated event so the frontend can react.
+    /// Stored in metadata so the scheduler reads it on the next tick.
     pub fn set_grid_mode(&self, id: &str, mode: &str) {
         let valid = matches!(mode, "auto" | "grid" | "compact" | "large");
         let mode = if valid { mode } else { "auto" };
         let sessions = self.sessions.lock();
         if let Some(session) = sessions.get(id) {
             session.meta.lock().grid_mode = mode.to_string();
-            drop(sessions);
-            let _ = self.app.emit("terminal-updated", ());
         }
     }
 
@@ -836,9 +828,6 @@ impl TerminalManager {
             }
             resized += 1;
         }
-        if resized > 0 {
-            let _ = self.app.emit("terminal-updated", ());
-        }
         resized
     }
 
@@ -857,13 +846,50 @@ impl TerminalManager {
     /// Forwarding via `recovery::send_chunk` and exit notification via `recovery::notify_exit`
     /// are gated by `has_listeners`. When a frontend renderer attaches later, it retrieves
     /// the full accumulated scrollback via `get_scrollback`.
-    pub fn drain_session(&self, session: &Arc<TerminalSession>, budget: usize) -> (usize, bool) {
+    pub fn drain_session(
+        &self,
+        session: &Arc<TerminalSession>,
+        budget: usize,
+        max_bytes: usize,
+    ) -> (usize, bool) {
         let has_primary = session.channel.lock().is_some();
         let has_subscribers = !session.subscribers.lock().is_empty();
         let has_listeners = has_primary || has_subscribers;
         let mut forwarded = 0usize;
         let mut exited = false;
+        let mut total_bytes_drained = 0usize;
+        // One raw binary IPC message per scheduler tick (or per 32 KB), not one
+        // message per PTY read, bounded by `max_bytes` per tick so WKWebView is
+        // never flooded.
+        let mut batch: Vec<u8> = Vec::new();
+        let mut batch_chunks = 0usize;
+        const BATCH_CAP: usize = 32 * 1024;
+
+        let flush_batch = |batch: &mut Vec<u8>,
+                           batch_chunks: &mut usize,
+                           forwarded: &mut usize,
+                           session: &Arc<TerminalSession>,
+                           has_listeners: bool| {
+            if batch.is_empty() {
+                *batch_chunks = 0;
+                return;
+            }
+            let data = std::mem::take(batch);
+            let n = std::mem::take(batch_chunks);
+            session.append_scrollback(&data);
+            session.publish_rust_taps(&data);
+            if has_listeners && recovery::send_chunk(session, data) {
+                session
+                    .chunks_sent
+                    .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                *forwarded += n;
+            }
+        };
+
         for _ in 0..budget {
+            if total_bytes_drained >= max_bytes {
+                break;
+            }
             let chunk = {
                 let mut rx_guard = session.rx.lock();
                 match rx_guard.as_mut().map(|r| r.try_recv()) {
@@ -874,26 +900,40 @@ impl TerminalManager {
             session
                 .dropped
                 .fetch_add(chunk.dropped, std::sync::atomic::Ordering::Relaxed);
-            session.append_scrollback(&chunk.data);
             if chunk.eof {
                 exited = true;
                 let _ = session.pty.lock().child.try_wait();
                 session.meta.lock().status = "exited".to_string();
             }
             if !chunk.data.is_empty() {
-                session.publish_rust_taps(&chunk.data);
-                if has_listeners && recovery::send_chunk(session, chunk.data) {
-                    session
-                        .chunks_sent
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    forwarded += 1;
+                total_bytes_drained += chunk.data.len();
+                if !batch.is_empty() && batch.len() + chunk.data.len() > BATCH_CAP {
+                    flush_batch(
+                        &mut batch,
+                        &mut batch_chunks,
+                        &mut forwarded,
+                        session,
+                        has_listeners,
+                    );
                 }
+                batch.extend_from_slice(&chunk.data);
+                batch_chunks += 1;
             }
-            if chunk.eof && has_listeners {
-                recovery::notify_exit(session);
+            if chunk.eof || total_bytes_drained >= max_bytes {
+                break;
             }
         }
+        flush_batch(
+            &mut batch,
+            &mut batch_chunks,
+            &mut forwarded,
+            session,
+            has_listeners,
+        );
         if exited {
+            if has_listeners {
+                recovery::notify_exit(session);
+            }
             let _ = self.app.emit("terminal-updated", ());
         }
         (forwarded, exited)
@@ -905,7 +945,7 @@ impl TerminalManager {
             sessions.get(id).cloned()
         };
         if let Some(session) = session {
-            self.drain_session(&session, budget)
+            self.drain_session(&session, budget, 64 * 1024)
         } else {
             (0, false)
         }

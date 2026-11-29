@@ -60,14 +60,14 @@ pub struct TerminalSession {
     /// Output queue receiver. Wrapped in Option so `restart` can swap it.
     pub rx: Mutex<Option<tokio::sync::mpsc::Receiver<OutputChunk>>>,
     /// Attached frontend renderer channel. None while detached (recovery.rs).
-    pub channel: Mutex<Option<Channel<Vec<u8>>>>,
+    pub channel: Mutex<Option<Channel<tauri::ipc::InvokeResponseBody>>>,
     /// Attached exit-notify channel.
     pub exit_channel: Mutex<Option<Channel<()>>>,
     /// Secondary read-only mirror subscribers (the Space view's renderers).
     /// They receive a COPY of every chunk via fan-out in recovery::send_chunk,
     /// so the Space view can watch a PTY without owning the primary channel.
     /// Keyed by a frontend-chosen u64 id for idempotent subscribe/unsubscribe.
-    pub subscribers: Mutex<Vec<(u64, Channel<Vec<u8>>)>>,
+    pub subscribers: Mutex<Vec<(u64, Channel<tauri::ipc::InvokeResponseBody>)>>,
     /// Rust-side output taps (e.g. the gateway bridge). Each subscriber
     /// receives a COPY of every output chunk, so a remote client can stream
     /// terminal output without owning a JS renderer channel.

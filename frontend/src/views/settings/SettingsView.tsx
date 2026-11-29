@@ -1658,6 +1658,26 @@ Generated: ${new Date().toISOString()}
                                   Auto
                                 </span>
                               )}
+                              {th.preserveTerminal && (
+                                <span
+                                  style={{
+                                    fontSize: '9px',
+                                    fontWeight: 700,
+                                    textTransform: 'uppercase',
+                                    letterSpacing: '0.4px',
+                                    padding: '1px 5px',
+                                    borderRadius: '4px',
+                                    background: isCurrent ? t.colors.accent.primary : t.colors.accent.light,
+                                    color: isCurrent ? t.colors.text.inverse : t.colors.accent.primary,
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '3px',
+                                  }}
+                                >
+                                  <Terminal size={9} />
+                                  UI Only
+                                </span>
+                              )}
                             </div>
                             <span
                               style={{
@@ -1684,6 +1704,20 @@ Generated: ${new Date().toISOString()}
                                 }}
                               >
                                 Auto-selects OS scheme & terminal default backgrounds
+                              </span>
+                            )}
+                            {th.preserveTerminal && (
+                              <span
+                                style={{
+                                  fontSize: '10px',
+                                  color: t.colors.text.secondary,
+                                  marginTop: '4px',
+                                  display: 'block',
+                                  lineHeight: '1.3',
+                                  opacity: 0.85,
+                                }}
+                              >
+                                Themes UI chrome only — terminals stay untouched (#000)
                               </span>
                             )}
                           </div>

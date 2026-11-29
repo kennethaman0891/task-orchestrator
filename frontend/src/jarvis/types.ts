@@ -104,6 +104,7 @@ export interface CLIAdapterResult {
   taskTitle?: string;
   currentActivity?: string;
   recentAction?: string;
+  recentActions?: string[];
   error?: string;
   waitingForInput?: boolean;
 }

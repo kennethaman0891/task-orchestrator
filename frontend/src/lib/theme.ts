@@ -39,6 +39,7 @@ export interface Theme {
   label?: string;
   mode?: 'dark' | 'light';
   category?: 'professional' | 'creative' | 'light' | 'custom';
+  preserveTerminal?: boolean;
   colors: ThemeColors;
   spacing: { xs: string; sm: string; md: string; lg: string; xl: string; xxl: string; xxxl: string };
   fontSize: { xxxs: string; xxs: string; xs: string; sm: string; md: string; lg: string; xl: string; xxl: string; xxxl: string };
@@ -60,6 +61,99 @@ export interface Theme {
 export function isLightTheme(t: Theme): boolean {
   if (t.mode) return t.mode === 'light';
   return t.name === 'Paper' || t.name === 'Solarized Light';
+}
+
+export const NATIVE_TERMINAL_BG = '#000000';
+
+export function getTerminalSurfaceBg(t: Theme): string {
+  return t.preserveTerminal ? NATIVE_TERMINAL_BG : t.colors.bg.primary;
+}
+
+/**
+ * Builds the full xterm.js ITheme — including all 16 ANSI palette colors —
+ * from the current app Theme. Without these, xterm falls back to its own
+ * defaults and every cell renders monochrome.
+ */
+export function buildXtermTheme(t: Theme) {
+  if (t.preserveTerminal) {
+    return {
+      background: '#000000',
+      foreground: '#e8e8e8',
+      cursor: '#e8e8e8',
+      selectionBackground: 'rgba(255,255,255,0.22)',
+      black: '#000000',
+      red: '#f87171',
+      green: '#4ade80',
+      yellow: '#facc15',
+      blue: '#60a5fa',
+      magenta: '#c084fc',
+      cyan: '#22d3ee',
+      white: '#e4e4e4',
+      brightBlack: '#6b7280',
+      brightRed: '#fca5a5',
+      brightGreen: '#86efac',
+      brightYellow: '#fde047',
+      brightBlue: '#93c5fd',
+      brightMagenta: '#d8b4fe',
+      brightCyan: '#67e8f9',
+      brightWhite: '#ffffff',
+    };
+  }
+
+  const isLight = isLightTheme(t);
+  const isSystemTerminal = t.name === 'System Terminal';
+
+  if (isSystemTerminal) {
+    return {
+      background: isLight ? '#ffffff' : '#000000',
+      foreground: isLight ? '#000000' : '#f5f5f7',
+      cursor: isLight ? '#000000' : '#00ff00',
+      selectionBackground: isLight ? 'rgba(0,122,255,0.25)' : 'rgba(0,122,255,0.35)',
+      // macOS / System Terminal ANSI 0–7 (standard)
+      black: '#000000',
+      red: '#c91b00',
+      green: '#00c200',
+      yellow: '#c7c400',
+      blue: '#0225c7',
+      magenta: '#c930c7',
+      cyan: '#00c5c7',
+      white: isLight ? '#202020' : '#c7c7c7',
+      // ANSI 8–15 (bright)
+      brightBlack: '#686868',
+      brightRed: '#ff6d67',
+      brightGreen: '#5ff967',
+      brightYellow: '#fefb67',
+      brightBlue: '#6871ff',
+      brightMagenta: '#ff76ff',
+      brightCyan: '#5ffdff',
+      brightWhite: '#ffffff',
+    };
+  }
+
+  return {
+    background: t.colors.bg.primary,
+    foreground: t.colors.text.primary,
+    cursor: t.colors.accent.primary,
+    selectionBackground: t.colors.accent.light,
+    // ANSI 0–7 (standard)
+    black: isLight ? '#1a1a1a' : '#3d3d3d',
+    red: '#f87171',
+    green: '#4ade80',
+    yellow: '#facc15',
+    blue: '#60a5fa',
+    magenta: '#c084fc',
+    cyan: '#22d3ee',
+    white: isLight ? '#374151' : '#e4e4e4',
+    // ANSI 8–15 (bright)
+    brightBlack: isLight ? '#4b5563' : '#6b7280',
+    brightRed: '#fca5a5',
+    brightGreen: '#86efac',
+    brightYellow: '#fde047',
+    brightBlue: '#93c5fd',
+    brightMagenta: '#d8b4fe',
+    brightCyan: '#67e8f9',
+    brightWhite: isLight ? '#111827' : '#ffffff',
+  };
 }
 
 // ── Dark theme (default) ──────────────────────────────────────────────
@@ -211,6 +305,41 @@ export function getSystemMode(): 'dark' | 'light' {
     return 'dark';
   }
 }
+
+export const obsidianUiTheme: Theme = {
+  ...darkTheme,
+  name: 'Obsidian',
+  label: 'Obsidian (UI Only)',
+  mode: 'dark',
+  category: 'professional',
+  preserveTerminal: true,
+  colors: {
+    bg: {
+      primary: '#1a1b26',
+      secondary: '#1f2130',
+      tertiary: '#282c3f',
+      elevated: '#323750',
+      hover: '#2c3147',
+      active: '#343a54',
+      overlay: 'rgba(10,11,18,0.8)',
+      input: '#161722',
+    },
+    text: {
+      primary: '#c0caf5',
+      secondary: '#9aa5ce',
+      muted: '#7aa2f7',
+      inverse: '#1a1b26',
+      accent: '#89b4fa',
+      link: '#7aa2f7',
+    },
+    accent: { primary: '#89b4fa', hover: '#74a5f8', light: 'rgba(137,180,250,0.15)', dark: '#5a8dee' },
+    success: { primary: '#9ece6a', light: 'rgba(158,206,106,0.15)', dark: '#7fb347' },
+    warning: { primary: '#e0af68', light: 'rgba(224,175,104,0.15)', dark: '#c9964a' },
+    danger: { primary: '#f7768e', light: 'rgba(247,118,142,0.15)', dark: '#e05770' },
+    info: { primary: '#bb9af7', light: 'rgba(187,154,247,0.15)' },
+    border: { primary: '#3b4261', secondary: '#2a2f45', focus: '#89b4fa', subtle: '#23273a' },
+  },
+};
 
 export const githubDarkTheme: Theme = {
   ...darkTheme,
@@ -776,6 +905,7 @@ export function buildCustomTheme(cfg: CustomThemeConfig): Theme {
 export const ALL_THEMES: Theme[] = [
   darkTheme,
   systemTerminalTheme,
+  obsidianUiTheme,
   githubDarkTheme,
   draculaTheme,
   nordTheme,
@@ -797,6 +927,14 @@ export function getThemeByName(
 ): Theme {
   if (name === 'Custom' || name === 'custom') {
     return buildCustomTheme(customConfig || DEFAULT_CUSTOM_THEME_CONFIG);
+  }
+  if (
+    name === 'Obsidian' ||
+    name === 'obsidian' ||
+    name === 'obsidian-ui' ||
+    name === 'obsidian_ui'
+  ) {
+    return obsidianUiTheme;
   }
   if (
     name === 'System Terminal' ||

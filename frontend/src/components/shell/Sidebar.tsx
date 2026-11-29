@@ -33,6 +33,8 @@ import {
   Search,
   Bot,
   RefreshCw,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { listFiles, renameFile, searchProjectFiles, type FileEntry, type FileSearchResult } from '@/lib/api';
 import { isTauri as checkTauri, tauri } from '@/lib/tauri';
@@ -276,6 +278,39 @@ export function Sidebar({
   const [terminalsOpen, setTerminalsOpen] = useState(true);
   const [tick, setTick] = useState(0);
   const [menuOpenWsId, setMenuOpenWsId] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    if (!checkTauri()) return;
+    let active = true;
+    const syncFullscreen = () => {
+      void import('@tauri-apps/api/window')
+        .then(async ({ getCurrentWindow }) => {
+          const fs = await getCurrentWindow().isFullscreen();
+          if (active) setIsFullscreen(fs);
+        })
+        .catch(() => {});
+    };
+    syncFullscreen();
+    window.addEventListener('resize', syncFullscreen);
+    return () => {
+      active = false;
+      window.removeEventListener('resize', syncFullscreen);
+    };
+  }, []);
+
+  const handleToggleFullscreen = useCallback(() => {
+    if (!checkTauri()) return;
+    void import('@tauri-apps/api/window')
+      .then(async ({ getCurrentWindow }) => {
+        const win = getCurrentWindow();
+        const fs = await win.isFullscreen();
+        await win.setFullscreen(!fs);
+        setIsFullscreen(!fs);
+        setTimeout(() => window.dispatchEvent(new Event('resize')), 150);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!menuOpenWsId) return;
@@ -774,6 +809,26 @@ export function Sidebar({
             >
               v1.0
             </span>
+            {checkTauri() && (
+              <button
+                type="button"
+                style={{
+                  ...buttonBase(t),
+                  ...buttonSize(t, 'sm'),
+                  ...buttonVariant(t, 'ghost'),
+                  width: '28px',
+                  height: '28px',
+                  padding: 0,
+                  flexShrink: 0,
+                  borderRadius: '6px',
+                }}
+                onClick={handleToggleFullscreen}
+                title={isFullscreen ? 'Exit Full Screen (⌃⌘F)' : 'Enter Full Screen (⌃⌘F)'}
+                aria-label={isFullscreen ? 'Exit Full Screen' : 'Enter Full Screen'}
+              >
+                {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+              </button>
+            )}
           </>
         )}
       </div>

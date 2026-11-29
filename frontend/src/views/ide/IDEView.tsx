@@ -19,7 +19,7 @@ import {
   type FileSearchResult,
 } from '@/lib/api';
 import { baseName, isImageFile, isVideoFile, isAudioFile, isBinaryFile, getLanguage } from '@/lib/format';
-import { buttonBase, buttonSize, buttonVariant, inputBase, scrollbarStyle } from '@/lib/theme';
+import { buttonBase, buttonSize, buttonVariant, inputBase, scrollbarStyle, getTerminalSurfaceBg } from '@/lib/theme';
 import { CodeEditor } from '@/components/editor/CodeEditor';
 import { ImageViewer } from '@/components/editor/ImageViewer';
 import { VideoViewer } from '@/components/editor/VideoViewer';
@@ -1757,7 +1757,7 @@ export function IDEView({
                   minWidth: 0,
                   display: 'flex',
                   flexDirection: 'column',
-                  backgroundColor: t.colors.bg.primary,
+                  backgroundColor: getTerminalSurfaceBg(t),
                 }}
               >
                 {activeTerminalId ? (

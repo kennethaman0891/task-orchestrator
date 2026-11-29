@@ -31,7 +31,7 @@ import { DevicesView } from '@/views/devices/DevicesView';
 import { DjangoView } from '@/views/django/DjangoView';
 import { useTerminals } from '@/hooks/useTerminals';
 import { useGlobalShortcuts } from '@/hooks/useGlobalShortcuts';
-import { putFile } from '@/lib/api';
+import { putFile, pushSessions } from '@/lib/api';
 import type { NativeSessionEntry, UnifiedTerminal } from '@/types';
 import type { DropChip } from '@/components/DroppedFileChip';
 import { shellQuotePath } from '@/terminal/dropPaths';
@@ -383,39 +383,74 @@ export default function App() {
       setSessionsLoaded(true);
       return;
     }
+    let cancelled = false;
+    let lastSig = '';
+    let debounce: number | null = null;
+    let unlistenUpdated: (() => void) | undefined;
+    let unlistenChanged: (() => void) | undefined;
+
+    const sigOf = (list: NativeSessionEntry[]) =>
+      list
+        .map((s) => [s.id, s.status, s.title || '', s.cli || '', s.agent || '', s.cwd || '', s.tty || ''].join('\u001f'))
+        .sort()
+        .join('\u001e');
+
+    const publish = (list: NativeSessionEntry[]) => {
+      const sig = sigOf(list);
+      if (sig === lastSig) return;
+      lastSig = sig;
+      setNativeSessions(list);
+    };
+
+    const pull = () => {
+      if (debounce != null) return;
+      debounce = window.setTimeout(async () => {
+        debounce = null;
+        if (cancelled) return;
+        try {
+          const refreshed = await tauri.list();
+          if (!cancelled && Array.isArray(refreshed)) {
+            publish(refreshed as NativeSessionEntry[]);
+          }
+        } catch { /* list can fail while the sidecar is restarting */ }
+      }, 200);
+    };
+
     (async () => {
       try {
         const sessions = await tauri.list();
         console.log(`[App] Initial session list: ${Array.isArray(sessions) ? sessions.length : 'N/A'} sessions`);
-        if (Array.isArray(sessions)) {
-          setNativeSessions(sessions as unknown as NativeSessionEntry[]);
+        if (!cancelled && Array.isArray(sessions)) {
+          publish(sessions as NativeSessionEntry[]);
           setSessionsFetched(true);
         }
       } catch (err) {
         console.error('[App] Initial session list FAILED:', err);
       }
+      if (cancelled) return;
       setSessionsLoaded(true);
 
-      // Listen for session updates
-      const unlistenUpdated = await listenEvent('terminal-updated', async () => {
-        try {
-          const refreshed = await tauri.list();
-          if (Array.isArray(refreshed)) {
-            setNativeSessions(refreshed as unknown as NativeSessionEntry[]);
-          }
-        } catch {}
+      unlistenUpdated = await listenEvent('terminal-updated', () => {
+        pull();
       });
-      const unlistenChanged = await listenEvent('terminal:session-changed', (payload: any) => {
+      unlistenChanged = await listenEvent('terminal:session-changed', (payload: any) => {
         if (payload && Array.isArray(payload.sessions)) {
           console.log(`[App] Session changed event: ${payload.sessions.length} sessions`);
-          setNativeSessions(payload.sessions);
+          publish(payload.sessions as NativeSessionEntry[]);
         }
       });
-      return () => {
+      if (cancelled) {
         unlistenUpdated();
         unlistenChanged();
-      };
+      }
     })();
+
+    return () => {
+      cancelled = true;
+      if (debounce != null) window.clearTimeout(debounce);
+      unlistenUpdated?.();
+      unlistenChanged?.();
+    };
   }, []);
 
   // ── Connection status ──
@@ -470,12 +505,23 @@ export default function App() {
     };
   }, [isTauri(), workspaces]);
 
-  // Keep TerminalManager's TTY index in sync with all live sessions
+  // Keep TerminalManager's TTY index AND Python sidecar session_links in sync with all live sessions
   useEffect(() => {
+    const links: Array<{ id: string; tty: string; cwd?: string; agent?: string }> = [];
     for (const s of nativeSessions) {
       if (s.id && s.tty) {
         TerminalManager.setTty(s.id, s.tty);
+        const cleanTty = s.tty.startsWith('/dev/') ? s.tty.slice(5) : s.tty;
+        links.push({
+          id: s.id,
+          tty: cleanTty,
+          cwd: s.cwd || '',
+          agent: s.cli || s.agent || '',
+        });
       }
+    }
+    if (links.length > 0) {
+      void pushSessions(links);
     }
   }, [nativeSessions]);
 
@@ -546,6 +592,12 @@ export default function App() {
     return map;
   }, [nativeSessions, sidecarTerminals]);
 
+  // Continuously feed Jarvis SessionContextStore across ALL views (not just when DashboardView is open)
+  useEffect(() => {
+    const currentActiveWs = workspaces.find((w) => w.id === activeWsId);
+    sessionContextStore.syncAllFromApp(unifiedTerminals, workspaces, currentActiveWs);
+  }, [unifiedTerminals, workspaces, activeWsId]);
+
 
 
   // ── All session IDs for terminal pool (canonical key = Rust session ID) ──
@@ -577,6 +629,14 @@ export default function App() {
     if (focusedTerminal && live.has(focusedTerminal)) ids.add(focusedTerminal);
     return Array.from(ids);
   }, [workspaces, focusedTerminal, nativeSessions, sessionsLoaded]);
+
+  // Same id set must keep the same array. A fresh array restarts TerminalPool's
+  // create effect and hitches the webview on every session-list refresh.
+  const sessionKey = allSessionIds.slice().sort().join('\0');
+  const stableSessionIds = useMemo(
+    () => (sessionKey ? sessionKey.split('\0') : []),
+    [sessionKey],
+  );
 
   // ── One-time purge of dead pane.tty values ──
   //
@@ -1242,7 +1302,7 @@ export default function App() {
 
   return (
     <div style={{
-      height: '100vh', display: 'flex', flexDirection: 'column',
+      height: '100%', width: '100%', display: 'flex', flexDirection: 'column',
       background: t.colors.bg.primary, color: t.colors.text.primary,
       fontFamily: t.fontFamily.sans,
     }}>
@@ -1361,7 +1421,7 @@ export default function App() {
           flex: 1, display: 'flex', flexDirection: 'column',
           overflow: 'hidden', minWidth: 0, position: 'relative',
         }}>
-          <TerminalPool sessionIds={allSessionIds} />
+          <TerminalPool sessionIds={stableSessionIds} />
           {view === 'city' && (
             <ErrorBoundary viewName="Developer City" onResetView={() => setView('workspace')}>
               <Suspense fallback={<div style={{ color: t.colors.text.muted, fontSize: 12, padding: 12 }}>Loading city…</div>}>

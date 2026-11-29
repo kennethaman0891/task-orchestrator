@@ -41,20 +41,20 @@ export function JarvisPanel({ terminalId, context, onClose, onToast }: Props) {
   const [memory, setMemory] = useState(agent.workingMemory);
   const [busy, setBusy] = useState(false);
   const [taskDraft, setTaskDraft] = useState('');
-  const [isCalling, setIsCalling] = useState(() => jarvisManager.getActiveCallTerminalId() === terminalId);
+  const [isCalling, setIsCalling] = useState(() => jarvisManager.isCallActive(terminalId));
 
   useEffect(() => {
     return jarvisManager.subscribe(() => {
       setStatus(agent.status);
       setPermissions(Array.from(agent.permissions));
       setMemory(agent.workingMemory);
-      setIsCalling(jarvisManager.getActiveCallTerminalId() === terminalId);
+      setIsCalling(jarvisManager.isCallActive(terminalId));
     });
   }, [agent, terminalId]);
 
   const handleToggleCall = () => {
     if (isCalling) {
-      jarvisManager.endCall();
+      jarvisManager.endCall(terminalId);
       onToast('Ended voice call');
     } else {
       jarvisManager.startCall(terminalId);
@@ -80,7 +80,7 @@ export function JarvisPanel({ terminalId, context, onClose, onToast }: Props) {
     if (!taskDraft.trim()) return;
     setBusy(true);
     try {
-      const reasoned = await jarvisManager.getAgent(terminalId).processVoiceTurn(taskDraft.trim());
+      const reasoned = await jarvisManager.getAgent(terminalId).processVoiceTurn(taskDraft.trim(), { source: 'typed' });
       onToast(reasoned.response);
       setTaskDraft('');
     } finally {

@@ -4,6 +4,7 @@ import {
   getThemeByName,
   ALL_THEMES,
   isLightTheme,
+  getTerminalSurfaceBg,
   DEFAULT_CUSTOM_THEME_CONFIG,
   buildCustomTheme,
   buildSystemTerminalTheme,
@@ -20,6 +21,7 @@ export interface ThemeMeta {
   category?: 'professional' | 'creative' | 'light' | 'custom';
   colors: ThemeColors;
   isAutoSystem?: boolean;
+  preserveTerminal?: boolean;
 }
 
 interface ThemeContextValue {
@@ -117,6 +119,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     root.style.setProperty('--text', theme.colors.text.primary);
     root.style.setProperty('--muted', theme.colors.text.muted);
     root.style.setProperty('--accent', theme.colors.accent.primary);
+    root.style.setProperty('--terminal-bg', getTerminalSurfaceBg(theme));
+    root.setAttribute('data-preserve-terminal', theme.preserveTerminal ? 'true' : 'false');
     root.style.colorScheme = isLight ? 'light' : 'dark';
     document.body.style.background = theme.colors.bg.primary;
     document.body.style.color = theme.colors.text.primary;
@@ -135,6 +139,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
           category: 'professional' as const,
           colors: currentSystemTheme.colors,
           isAutoSystem: true,
+          preserveTerminal: Boolean(t.preserveTerminal),
         };
       }
       return {
@@ -143,6 +148,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         mode: t.mode || (isLightTheme(t) ? 'light' : 'dark'),
         category: t.category || 'professional',
         colors: t.colors,
+        preserveTerminal: Boolean(t.preserveTerminal),
       };
     }),
     {

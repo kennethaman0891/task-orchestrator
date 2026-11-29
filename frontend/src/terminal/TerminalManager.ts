@@ -1,14 +1,32 @@
 // TerminalManager — owns persistent per-session xterm instances (the "pool").
 // Views render TerminalAnchor that reposition the host div. Input, resize,
-// attach, scrollback-replay, and synchronized-output filters all live here.
+// attach, and scrollback-replay all live here.
 // `tauri.attach()` is the ONLY source of terminal streaming.
 
 import type { Terminal } from '@xterm/xterm';
 import { WriteQueue } from './writeQueue';
-import { SynchronizedOutputFilter } from './synchronizedOutputFilter';
 import { getAutoTerminalName, clearAutoTerminalName } from './autoTerminalName';
 
-function menuKeystrokes(value: string, opts: { enter: boolean }): string[] {
+/** Normalize raw binary IPC payloads (ArrayBuffer, TypedArray/DataView, or legacy number[]) to Uint8Array. */
+function toUint8Array(data: unknown): Uint8Array | null {
+  if (data instanceof Uint8Array) return data;
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  }
+  if (Array.isArray(data)) return new Uint8Array(data);
+  return null;
+}
+
+function menuKeystrokes(value: string, opts: { enter: boolean; arrowSteps?: number }): string[] {
+  if (typeof opts.arrowSteps === 'number' && Number.isFinite(opts.arrowSteps)) {
+    const steps: string[] = [];
+    const arrow = opts.arrowSteps >= 0 ? '\x1b[B' : '\x1b[A';
+    const count = Math.min(20, Math.abs(Math.trunc(opts.arrowSteps)));
+    for (let i = 0; i < count; i++) steps.push(arrow);
+    steps.push('\r');
+    return steps;
+  }
   if (value.toLowerCase() === 'escape') return ['\x1b'];
   return opts.enter ? [value, '\r'] : [value];
 }
@@ -54,6 +72,42 @@ interface Handle {
   tuiActive: boolean;
   /** Fires on TUI transitions — used for auto-expand layout. */
   onTuiChange?: (active: boolean) => void;
+  /** Last CLI name resolved for this session. Drives canvas promotion. */
+  detectedCli?: string;
+  /** Canvas renderer has replaced the DOM renderer. */
+  canvasReady?: boolean;
+  /** Canvas addon import is in flight. */
+  canvasPromoting?: boolean;
+}
+
+/** Full-screen CLIs and alt-screen tools draw block glyphs. Shells stay on the DOM renderer. */
+const CANVAS_CLIS = new Set([
+  'grok',
+  'agy',
+  'antigravity',
+  'jetski',
+  'prime',
+  'prime-agent',
+  'primeagent',
+  'opencode',
+  'claude',
+  'claude-code',
+  'codex',
+  'codex-cli',
+]);
+
+function wantsCustomGlyphs(cli: string): boolean {
+  return cli === 'antigravity' || cli === 'agy' || cli === 'jetski';
+}
+
+/** Loaded once so the first alt-screen frame does not wait on a dynamic import. */
+let _canvasAddon: Promise<typeof import('@xterm/addon-canvas')> | null = null;
+function canvasAddon(): Promise<typeof import('@xterm/addon-canvas')> {
+  if (!_canvasAddon) _canvasAddon = import('@xterm/addon-canvas');
+  return _canvasAddon;
+}
+if (typeof window !== 'undefined') {
+  canvasAddon().catch(() => { /* promoteCanvas reports a real failure */ });
 }
 
 // Cached Tauri IPC references (imported once, reused for every write/resize/etc.)
@@ -93,7 +147,6 @@ export const TerminalManager = {
   _resizeTimers: new Map<string, number>(),
   _lastSizes: new Map<string, { cols: number; rows: number; pixelWidth: number; pixelHeight: number }>(),
   _outputListeners: new Map<string, Set<() => void>>(),
-  _syncFilters: new Map<string, SynchronizedOutputFilter>(),
   _writeQueues: new Map<string, Promise<void>>(),
   _attachPromises: new Map<string, Promise<void>>(),
   _writeTimeoutMs: 2000,
@@ -202,6 +255,10 @@ export const TerminalManager = {
           const finish = () => {
             if (finished) return;
             finished = true;
+            // Promote before the next chunk flushes. /usage is an alt-screen
+            // redraw; painting those full-width bars on the DOM renderer is
+            // what locks the pane.
+            TerminalManager.promoteIfFullScreen(opts.sessionId);
             TerminalManager._notifyOutput(opts.sessionId);
             done();
           };
@@ -316,21 +373,20 @@ export const TerminalManager = {
         // Output channel: PTY bytes → WriteQueue → xterm
         const outputChannel = new _Channel();
         let chunkCount = 0;
-        outputChannel.onmessage = (data: number[] | Uint8Array) => {
+        outputChannel.onmessage = (data: unknown) => {
           try {
+            const u8 = toUint8Array(data);
+            if (!u8 || u8.byteLength === 0) return;
             chunkCount++;
             if (chunkCount <= 3) {
-              console.log(`[TerminalManager] Channel output chunk #${chunkCount} for ${resolvedId}: ${data?.length ?? 0} bytes`);
+              console.log(`[TerminalManager] Channel output chunk #${chunkCount} for ${resolvedId}: ${u8.byteLength} bytes`);
             }
             const now = Date.now();
             h.lastOutputAt = now;
-            let filter = TerminalManager._syncFilters.get(resolvedId);
-            if (!filter) {
-              filter = new SynchronizedOutputFilter();
-              TerminalManager._syncFilters.set(resolvedId, filter);
-            }
-            const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
-            h.queue.push(filter.filter(u8));
+            // Forward unchanged. Dropping ESC[2J inside DEC 2026 left the
+            // previous screen's box corner on Antigravity /usage and hung
+            // that redraw. xterm 5.5's ED2 only clears the viewport.
+            h.queue.push(u8);
           } catch (err) {
             console.warn(`[TerminalManager] Channel onmessage error for ${resolvedId}:`, err);
           }
@@ -363,10 +419,10 @@ export const TerminalManager = {
           console.log(`[TerminalManager] skipping scrollback replay for ${resolvedId}: TUI alt-screen active`);
         } else {
           try {
-            const scrollback = await cachedInvoke('terminal_get_scrollback', { id: resolvedId }) as unknown as number[] | Uint8Array;
-            const u8 = scrollback instanceof Uint8Array ? scrollback : Array.isArray(scrollback) ? new Uint8Array(scrollback) : null;
-            console.log(`[TerminalManager] Scrollback for ${resolvedId}: ${u8 ? u8.length : 'N/A'} bytes`);
-            if (u8 && u8.length > 0) {
+            const scrollback = await cachedInvoke('terminal_get_scrollback', { id: resolvedId });
+            const u8 = toUint8Array(scrollback);
+            console.log(`[TerminalManager] Scrollback for ${resolvedId}: ${u8 ? u8.byteLength : 'N/A'} bytes`);
+            if (u8 && u8.byteLength > 0) {
               const now = Date.now();
               h.lastOutputAt = now;
               h.queue.push(u8);
@@ -537,7 +593,11 @@ export const TerminalManager = {
    * y/n is a single byte. Numbered rows send Enter only when opts.enter is set
    * (Claude/Codex, or a tail that says "Enter to confirm"). Escape is one \x1b.
    */
-  async sendMenuSelection(id: string, keyOrEscape: string, opts?: { enter?: boolean }): Promise<void> {
+  async sendMenuSelection(
+    id: string,
+    keyOrEscape: string,
+    opts?: { enter?: boolean; arrowSteps?: number },
+  ): Promise<void> {
     const resolvedId = TerminalManager.resolveSessionId(id);
     const h = TerminalManager.handles.get(resolvedId);
     if (h) {
@@ -550,9 +610,12 @@ export const TerminalManager = {
       }
     }
     await ensureTauri();
-    const strokes = menuKeystrokes(keyOrEscape, { enter: opts?.enter ?? true });
+    const strokes = menuKeystrokes(keyOrEscape, {
+      enter: opts?.enter ?? true,
+      arrowSteps: opts?.arrowSteps,
+    });
     for (let i = 0; i < strokes.length; i++) {
-      if (i > 0) await new Promise((r) => setTimeout(r, 60));
+      if (i > 0) await new Promise((r) => setTimeout(r, 50));
       await this.write(resolvedId, strokes[i]);
     }
   },
@@ -751,6 +814,12 @@ export const TerminalManager = {
         const dims = fitAddon.proposeDimensions();
         if (!dims || isNaN(dims.cols) || isNaN(dims.rows)) return false;
         if (dims.cols < 15 || dims.rows < 4) return false;
+        if (dims.cols === h.term.cols && dims.rows === h.term.rows) {
+          try {
+            h.term.refresh(0, Math.max(0, h.term.rows - 1));
+          } catch {}
+          return true;
+        }
       }
       fitAddon.fit();
       // 5. Force canvas repaint so the screen never remains blank after resize/reparent
@@ -811,11 +880,89 @@ export const TerminalManager = {
           h.host.parentElement.classList.toggle('tui-active', active);
         }
       }
+      if (active) {
+        TerminalManager.promoteCanvas(resolvedId, {
+          customGlyphs: wantsCustomGlyphs(h.detectedCli || ''),
+        });
+      }
     }
     // Notify Rust so the scheduler knows the presentation context
     ensureTauri().then(() => {
       try { cachedInvoke('terminal_set_tui', { id: resolvedId, active }); } catch {}
     }).catch(() => {});
+  },
+
+  /**
+   * Switch one session from the DOM renderer to canvas. Shells stay on DOM.
+   * Called when a session is a known full-screen CLI or enters the alt screen.
+   * xterm replaces and disposes the DOM renderer inside setRenderer.
+   */
+  promoteCanvas(id: string, opts?: { customGlyphs?: boolean }): void {
+    const h = TerminalManager.get(id);
+    if (!h) return;
+    if (h.canvasReady) {
+      if (opts?.customGlyphs && h.term.options.customGlyphs !== true) {
+        try { h.term.options.customGlyphs = true; } catch { /* options not ready */ }
+      }
+      return;
+    }
+    if (h.canvasPromoting) return;
+    if (typeof h.term.loadAddon !== 'function') return;
+    h.canvasPromoting = true;
+    void (async () => {
+      try {
+        const { CanvasAddon } = await canvasAddon();
+        const live = TerminalManager.get(id);
+        if (!live || live.canvasReady) return;
+        // Load CanvasAddon FIRST so the DOM renderer is disposed before
+        // toggling customGlyphs (setting customGlyphs while DOM renderer is
+        // still active triggers a synchronous full DOM refresh right before
+        // disposal).
+        live.term.loadAddon(new CanvasAddon());
+        if (opts?.customGlyphs && live.term.options.customGlyphs !== true) {
+          try { live.term.options.customGlyphs = true; } catch { /* options not ready */ }
+        }
+        live.canvasReady = true;
+        if (live.host) {
+          live.host.dataset.ttoRenderer = 'canvas';
+          live.host.classList.add('oc-canvas');
+          live.host.parentElement?.classList.add('oc-canvas');
+        }
+        if (
+          live.host &&
+          live.host.isConnected &&
+          (!TerminalManager._poolRoot || live.host.parentElement !== TerminalManager._poolRoot)
+        ) {
+          TerminalManager.fitNow(id);
+        }
+      } catch (err) {
+        console.warn('[TerminalManager] canvas promote failed', err);
+      } finally {
+        const live = TerminalManager.get(id);
+        if (live) live.canvasPromoting = false;
+      }
+    })();
+  },
+
+  /** Promote when the resolved CLI is one that paints block art. */
+  maybePromoteCanvas(id: string, cli: string): void {
+    if (!cli || !CANVAS_CLIS.has(cli)) return;
+    TerminalManager.promoteCanvas(id, { customGlyphs: wantsCustomGlyphs(cli) });
+  },
+
+  /**
+   * Called after xterm has parsed a chunk. Alt-screen TUIs (Antigravity
+   * /usage included) move to the canvas renderer before the next chunk,
+   * so the full-width quota bars are not laid out as DOM cells.
+   */
+  promoteIfFullScreen(id: string): void {
+    const h = TerminalManager.get(id);
+    if (!h || h.canvasReady || h.canvasPromoting) return;
+    let alt = false;
+    try { alt = h.term.buffer.active !== h.term.buffer.normal; } catch { /* buffer not ready */ }
+    const cli = h.detectedCli || '';
+    if (!alt && !CANVAS_CLIS.has(cli)) return;
+    TerminalManager.promoteCanvas(id, { customGlyphs: wantsCustomGlyphs(cli) });
   },
 
   /** Clears the terminal scrollback buffer and resets active screen (Cmd+K). */
@@ -869,6 +1016,13 @@ export const TerminalManager = {
     } else {
       const hit = entry.byN.get(n);
       if (hit !== undefined) return hit;
+      for (const [cachedN, cachedLines] of entry.byN.entries()) {
+        if (cachedN >= n) {
+          const sliced = cachedLines.slice(-n);
+          entry.byN.set(n, sliced);
+          return sliced;
+        }
+      }
     }
     try {
       const buf = h.term.buffer.active;
@@ -942,9 +1096,9 @@ export const TerminalManager = {
     const resolvedId = TerminalManager.resolveSessionId(id);
     try {
       await ensureTauri();
-      const scrollback = await cachedInvoke('terminal_get_scrollback', { id: resolvedId }) as unknown as number[] | Uint8Array;
-      const u8 = scrollback instanceof Uint8Array ? scrollback : Array.isArray(scrollback) ? new Uint8Array(scrollback) : null;
-      if (u8 && u8.length > 0) {
+      const scrollback = await cachedInvoke('terminal_get_scrollback', { id: resolvedId });
+      const u8 = toUint8Array(scrollback);
+      if (u8 && u8.byteLength > 0) {
         return new TextDecoder().decode(u8);
       }
     } catch {}
@@ -1003,27 +1157,37 @@ export const TerminalManager = {
     const entryCli = entry?.cli || '';
     const cached = _metaCache.get(tty);
 
-    // Fast-path: return cached metadata if checked recently (< 1000ms),
-    // output hasn't changed, and status is not a live-ticking state (running/asking)
+    // Running and asking stay cached while output is unchanged so a 1s status
+    // tick does not re-read the xterm buffer. Duration is recomputed cheaply
+    // from timestamps. Also enforce a 250ms minimum throttle even during active
+    // bursts (e.g. Antigravity streaming every 16ms) so metadata polls don't
+    // repeatedly scan xterm's buffer.
+    const freshMs = cached && (cached.status === 'running' || cached.status === 'asking') ? 800 : 1000;
+    const withinMinThrottle = cached ? now - cached.cachedAt < 250 : false;
+    const withinFreshWindow = cached ? now - cached.cachedAt < freshMs && cached.lastOutputAt === lastOut : false;
     if (
       cached &&
-      now - cached.cachedAt < 1000 &&
-      cached.lastOutputAt === lastOut &&
       cached.entryCli === entryCli &&
-      cached.status !== 'running' &&
-      cached.status !== 'asking'
+      (withinMinThrottle || withinFreshWindow)
     ) {
+      if (h) {
+        h.detectedCli = cached.cli;
+        TerminalManager.maybePromoteCanvas(tty, cached.cli);
+      }
+      const duration = (cached.status === 'running' || cached.status === 'asking')
+        ? durationFn(tty, cached.status as TStatus)
+        : cached.duration as TDuration;
       return {
         cli: cached.cli,
         cliName: cached.cliName,
         status: cached.status as TStatus,
-        duration: cached.duration as TDuration,
+        duration,
         autoName: cached.autoName,
       };
     }
 
-    const lines = h ? TerminalManager.lastLines(tty, 60) : [];
-    const detected = detectCliFn(lines, entry?.cli, entry?.agent);
+    const lines120 = h ? TerminalManager.lastLines(tty, 120) : [];
+    const detected = detectCliFn(lines120.slice(-60), entry?.cli, entry?.agent);
     const status = deriveStatusFn(tty, entry, closed);
 
     // State transition tracking: automatically manage workStartedAt and workEndedAt
@@ -1082,8 +1246,13 @@ export const TerminalManager = {
     }
 
     const autoName = h
-      ? getAutoTerminalName(tty, TerminalManager.lastLines(tty, 120), cli, lastOut)
+      ? getAutoTerminalName(tty, lines120, cli, lastOut)
       : cached?.autoName;
+
+    if (h) {
+      h.detectedCli = cli;
+      TerminalManager.maybePromoteCanvas(tty, cli);
+    }
 
     const result = { cli, cliName, status, duration, autoName };
     _metaCache.set(tty, {

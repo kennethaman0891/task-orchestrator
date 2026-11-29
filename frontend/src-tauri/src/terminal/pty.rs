@@ -94,85 +94,113 @@ pub fn tty_for_pid(pid: u32) -> String {
     }
 }
 
-/// Query the foreground or active child command running in a PTY session.
-/// Returns Some(cli_name) if a child process is running (e.g. "codex", "agy", "opencode", "claude", "gemini", etc.),
-/// or None if the shell is sitting idle.
+/// Query the foreground or active descendant command running in a PTY session (up to depth 4).
+/// Returns Some(cli_name) if ANY CLI or tool child process is running (e.g. "claude", "codex",
+/// "gemini", "opencode", "antigravity", "aider", "cursor", "qwen", "pytest", "cargo", "docker", etc.),
+/// or None if the login shell is sitting idle.
 pub fn active_child_process(shell_pid: u32) -> Option<String> {
     if shell_pid == 0 {
         return None;
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let out = std::process::Command::new("pgrep")
-            .args(["-P", &shell_pid.to_string(), "-l"])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        for line in stdout.lines() {
-            let mut parts = line.split_whitespace();
-            let child_pid_str = match parts.next() {
-                Some(p) => p,
-                None => continue,
-            };
-            if let Some(cmd) = parts.next() {
-                let name = cmd.rsplit('/').next().unwrap_or(cmd).to_lowercase();
-                if name != "zsh" && name != "bash" && name != "sh" && name != "login" {
-                    // If the child is a runner like node, python, bun, npx, pnpm, etc., inspect its full args
-                    if name == "node"
-                        || name == "python"
-                        || name == "python3"
-                        || name == "bun"
-                        || name == "npx"
-                        || name == "pnpm"
-                        || name == "bunx"
-                        || name == "yarn"
-                        || name == "uvx"
-                    {
-                        if let Ok(args_out) = std::process::Command::new("ps")
-                            .args(["-o", "args=", "-p", child_pid_str])
-                            .stdin(std::process::Stdio::null())
-                            .stderr(std::process::Stdio::null())
-                            .output()
-                        {
-                            let args = String::from_utf8_lossy(&args_out.stdout).to_lowercase();
-                            if args.contains("claude") {
-                                return Some("claude".to_string());
-                            } else if args.contains("gemini") {
-                                return Some("gemini".to_string());
-                            } else if args.contains("codex") {
-                                return Some("codex".to_string());
-                            } else if args.contains("opencode") {
-                                return Some("opencode".to_string());
-                            } else if args.contains("qwen") {
-                                return Some("qwen".to_string());
-                            } else if args.contains("prime-agent")
-                                || args.contains("prime_agent")
-                                || args.contains("prime")
-                            {
-                                return Some("prime".to_string());
-                            } else if args.contains("agy") || args.contains("antigravity") {
-                                return Some("antigravity".to_string());
-                            } else if args.contains("cursor") {
-                                return Some("cursor".to_string());
-                            }
-                        }
-                    }
-                    if name == "agy" || name == "antigravity" {
-                        return Some("antigravity".to_string());
-                    }
-                    if name == "prime-agent" || name == "prime" || name == "primeagent" {
-                        return Some("prime".to_string());
-                    }
-                    return Some(name);
+        fn classify_args(args: &str) -> Option<String> {
+            let low = args.to_lowercase();
+            for (needle, canonical) in [
+                ("claude", "claude"),
+                ("codex", "codex"),
+                ("gemini", "gemini"),
+                ("opencode", "opencode"),
+                ("antigravity", "antigravity"),
+                ("agy", "antigravity"),
+                ("jetski", "antigravity"),
+                ("aider", "aider"),
+                ("cursor-agent", "cursor"),
+                ("cursor", "cursor"),
+                ("qwen", "qwen"),
+                ("prime-agent", "prime"),
+                ("prime_agent", "prime"),
+                ("pytest", "pytest"),
+            ] {
+                if low.contains(needle) {
+                    return Some(canonical.to_string());
                 }
             }
+            None
         }
-        None
+
+        fn inspect_tree(parent_pid: u32, depth: u8) -> Option<String> {
+            if depth > 4 || parent_pid == 0 {
+                return None;
+            }
+            let out = std::process::Command::new("pgrep")
+                .args(["-P", &parent_pid.to_string(), "-l"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let mut fallback: Option<String> = None;
+
+            for line in stdout.lines() {
+                let mut parts = line.split_whitespace();
+                let child_pid_str = match parts.next() {
+                    Some(p) => p,
+                    None => continue,
+                };
+                let child_pid: u32 = child_pid_str.parse().unwrap_or(0);
+                let Some(cmd) = parts.next() else { continue };
+                let name = cmd.rsplit('/').next().unwrap_or(cmd).to_lowercase();
+
+                // Always inspect deeper children first (e.g. zsh -> sh/nvm/npx -> node -> claude)
+                if let Some(deeper) = inspect_tree(child_pid, depth + 1) {
+                    if !matches!(deeper.as_str(), "node" | "python" | "python3" | "bun" | "sh" | "zsh" | "bash") {
+                        return Some(deeper);
+                    }
+                    if fallback.is_none() {
+                        fallback = Some(deeper);
+                    }
+                }
+
+                if matches!(name.as_str(), "zsh" | "bash" | "sh" | "fish" | "login") {
+                    continue;
+                }
+
+                // Inspect full command-line args for script runners & wrappers
+                if matches!(
+                    name.as_str(),
+                    "node" | "python" | "python3" | "bun" | "npx" | "pnpm" | "bunx" | "yarn" | "uvx" | "deno" | "env"
+                ) {
+                    if let Ok(args_out) = std::process::Command::new("ps")
+                        .args(["-o", "args=", "-p", child_pid_str])
+                        .stdin(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .output()
+                    {
+                        let args = String::from_utf8_lossy(&args_out.stdout);
+                        if let Some(mapped) = classify_args(&args) {
+                            return Some(mapped);
+                        }
+                    }
+                }
+
+                if name == "agy" || name == "antigravity" || name == "jetski" {
+                    return Some("antigravity".to_string());
+                }
+                if name == "prime-agent" || name == "prime" || name == "primeagent" {
+                    return Some("prime".to_string());
+                }
+                if fallback.is_none() {
+                    fallback = Some(name);
+                }
+            }
+            fallback
+        }
+
+        inspect_tree(shell_pid, 1)
     }
     #[cfg(target_os = "windows")]
     {

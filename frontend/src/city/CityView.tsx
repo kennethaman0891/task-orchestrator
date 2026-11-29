@@ -213,13 +213,15 @@ export function CityView({ terminals, onContinue, onNewSession, onOpenTerminal, 
         <div style={{ position: 'absolute', inset: 0 }} onContextMenu={(e) => e.preventDefault()}>
           <Canvas
             shadows="soft"
-            dpr={[1, 2]}
+            dpr={[1, 1.5]}
+            performance={{ min: 0.5 }}
             camera={{ position: [60, 46, 60], fov: 42, near: 0.5, far: 1200 }}
             gl={{
               antialias: true,
               powerPreference: 'high-performance',
               toneMapping: THREE.ACESFilmicToneMapping,
               toneMappingExposure: 1.08,
+              stencil: false,
             }}
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
           >

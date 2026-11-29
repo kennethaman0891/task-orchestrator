@@ -7,6 +7,12 @@ import type { TerminalEntry, TokenUsage } from '@/types';
 import { getTerminals, wsBase } from '@/lib/api';
 import { withSessionToken } from '@/lib/sessionAuth';
 
+function sameTokenUsage(prev: TokenUsage | null, next: TokenUsage | null): boolean {
+  if (prev === next) return true;
+  if (!prev || !next) return false;
+  return JSON.stringify(prev) === JSON.stringify(next);
+}
+
 export function useTerminals() {
   const [terminals, setTerminals] = useState<Record<string, TerminalEntry>>({});
   const [tokenUsage, setTokenUsage] = useState<TokenUsage | null>(null);
@@ -41,7 +47,10 @@ export function useTerminals() {
               setTerminals(msg.terminals);
               setLastUpdate(Date.now());
             }
-            if (msg.token_usage) setTokenUsage(msg.token_usage);
+            const nextUsage = msg.token_usage as TokenUsage | undefined;
+            if (nextUsage) {
+              setTokenUsage((prev) => (sameTokenUsage(prev, nextUsage) ? prev : nextUsage));
+            }
           }
         } catch {
           /* ignore malformed messages */
@@ -72,7 +81,10 @@ export function useTerminals() {
           setTerminals(data.terminals);
           setLastUpdate(Date.now());
         }
-        if (data.token_usage) setTokenUsage(data.token_usage);
+        const nextUsage = data.token_usage;
+        if (nextUsage) {
+          setTokenUsage((prev) => (sameTokenUsage(prev, nextUsage) ? prev : nextUsage));
+        }
       } catch {
         /* silent — WebSocket will cover it */
       }

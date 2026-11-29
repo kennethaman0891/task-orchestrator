@@ -2,7 +2,7 @@
 
 import { useMemo, useState, useEffect, useCallback, useRef, memo } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
-import { scrollbarStyle } from '@/lib/theme';
+import { scrollbarStyle, getTerminalSurfaceBg } from '@/lib/theme';
 import type { UnifiedTerminal } from '@/types';
 import type { Workspace, Pane, GridMode, TemplateKey, GridDensity } from '@/lib/workspace';
 import { GRID_GAP, TEMPLATES, computeGridLayout, gridTracks, paintedGridSlots } from '@/lib/workspace';
@@ -549,7 +549,7 @@ const GridCard = memo(function GridCard({
               minWidth: 0,
               display: 'flex',
               flexDirection: 'column',
-              background: t.colors.bg.primary,
+              background: getTerminalSurfaceBg(t),
               pointerEvents: isDraggingAny ? 'none' : 'auto',
             }}
           >
@@ -663,7 +663,10 @@ export function GridView({
 
   const savedScrollTopRef = useRef(0);
 
+  const gridVisibilityKey = rawPanes.map((p) => `${p.id}:${p.tty ?? ''}`).join('|');
+
   useEffect(() => {
+    const rawPanes = rawPanesRef.current;
     const filled = rawPanes.filter((p): p is Pane & { tty: string } => Boolean(p.tty));
     const expandedTty = expandedPane
       ? filled.find((p) => p.id === expandedPane)?.tty ?? null
@@ -705,7 +708,7 @@ export function GridView({
       return () => clearTimeout(timer);
     });
     return () => cancelAnimationFrame(rafId);
-  }, [expandedPane, rawPanes]);
+  }, [expandedPane, gridVisibilityKey]);
 
   useEffect(() => {
     return () => {
@@ -830,8 +833,10 @@ export function GridView({
   useEffect(() => {
     const rafId = window.requestAnimationFrame(() => {
       for (const [tty] of TerminalManager.handles) {
+        // Parked hosts sit offscreen. Refreshing them on every grid resize
+        // repaints canvases the user cannot see.
+        if (TerminalManager.isParked(tty)) continue;
         TerminalManager.fitNow(tty);
-        TerminalManager.repaint(tty);
       }
     });
     return () => {

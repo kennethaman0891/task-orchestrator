@@ -1129,9 +1129,21 @@ async def voice_transcribe(request: Request):
 # ── Native Speech Synthesis (TTS) ──────────────────────────────────────────
 _current_say_process = None
 
+def _terminate_say_proc(proc) -> None:
+    if proc is None:
+        return
+    try:
+        # asyncio.subprocess.Process has .returncode; subprocess.Popen has .poll()
+        alive = (proc.poll() is None) if hasattr(proc, "poll") else (getattr(proc, "returncode", None) is None)
+        if alive:
+            proc.terminate()
+    except Exception:
+        pass
+
+
 @app.post("/api/voice/speak")
 async def voice_speak(request: Request):
-    """Synthesize text to speech using macOS native voice for 100% reliable desktop audio with volume control."""
+    """Synthesize text to speech using macOS native voice with optional exact completion await (`wait: true`)."""
     global _current_say_process
     try:
         body = await request.json()
@@ -1140,40 +1152,48 @@ async def voice_speak(request: Request):
     text = (body.get("text") or "").strip()
     if not text:
         return {"ok": False, "error": "Empty text"}
-    
-    # Volume control (0 - 100)
+
+    wait_for_finish = bool(body.get("wait", False))
     volume = body.get("volume", 80)
     try:
         volume = int(volume)
     except Exception:
         volume = 80
     if volume <= 0:
-        return {"ok": True, "muted": True, "volume": 0}
-    
+        return {"ok": True, "muted": True, "volume": 0, "waited": True}
+
     vol_float = max(0.05, min(1.0, float(volume) / 100.0))
     voice = body.get("voice") or "Daniel"
-    
+
     import platform
     if platform.system() == "Darwin":
-        if _current_say_process and _current_say_process.poll() is None:
-            try:
-                _current_say_process.terminate()
-            except Exception:
-                pass
-        
-        # Clean text of quotes and special characters
+        _terminate_say_proc(_current_say_process)
+
         clean_text = text.replace('"', '').replace('`', '').replace('$', '').strip()
-        # Embed native macOS speech volume tag [[volm 0.XX]]
         safe_text = f"[[volm {vol_float:.2f}]] {clean_text}"
+
+        async def _spawn_and_maybe_wait(cmd_args: list[str], method_name: str) -> dict:
+            global _current_say_process
+            proc = await asyncio.create_subprocess_exec(
+                *cmd_args,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            _current_say_process = proc
+            if wait_for_finish:
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=22.0)
+                except asyncio.TimeoutError:
+                    _terminate_say_proc(proc)
+            return {"ok": True, "method": method_name, "voice": voice, "volume": volume, "waited": wait_for_finish}
+
         try:
-            _current_say_process = subprocess.Popen(["/usr/bin/say", "-v", voice, safe_text])
-            return {"ok": True, "method": "say", "voice": voice, "volume": volume}
+            return await _spawn_and_maybe_wait(["/usr/bin/say", "-v", voice, safe_text], "say")
         except Exception as e:
             try:
-                _current_say_process = subprocess.Popen(["/usr/bin/say", safe_text])
-                return {"ok": True, "method": "say_default", "error": str(e), "volume": volume}
+                return await _spawn_and_maybe_wait(["/usr/bin/say", safe_text], "say_default")
             except Exception as e2:
-                return {"ok": False, "error": str(e2)}
+                return {"ok": False, "error": f"{e} | {e2}"}
 
     return {"ok": False, "error": "Native TTS not available on this platform"}
 
@@ -1182,11 +1202,7 @@ async def voice_speak(request: Request):
 async def voice_stop_speak():
     """Stop any currently playing speech."""
     global _current_say_process
-    if _current_say_process and _current_say_process.poll() is None:
-        try:
-            _current_say_process.terminate()
-        except Exception:
-            pass
+    _terminate_say_proc(_current_say_process)
     import platform
     if platform.system() == "Darwin":
         try:
@@ -1216,17 +1232,86 @@ def _parse_jarvis_reason(raw: str) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
+def _deterministic_jarvis_fallback(
+    user_message: str,
+    cli_name: str,
+    cli_id: str,
+    buffer: str,
+    current_activity: str,
+    recent_errors: list,
+    pending_prompt: Optional[dict],
+) -> dict:
+    """Fast, context-grounded fallback when all cloud/local LLMs are unreachable."""
+    msg = user_message.strip()
+    low = msg.lower().rstrip(".!? ")
+    is_ai_cli = bool(re.search(r"\b(antigravity|agy|claude|codex|opencode|prime|cursor|gemini|qwen|aider)\b", f"{cli_id} {cli_name}", re.I))
+
+    if re.match(r"^(hello|hi|hey|hey jarvis|hi jarvis|yo|good morning|good afternoon|good evening)$", low):
+        return {
+            "intent": "advice",
+            "spoken_response": f"Hello. I am monitoring {cli_name}. Right now: {current_activity or 'idle at prompt'}.",
+            "action_command": "",
+            "should_execute": False,
+            "model_ok": False,
+            "analysis": "Greeting fallback",
+        }
+
+    if pending_prompt and isinstance(pending_prompt, dict):
+        q = pending_prompt.get("spokenPrompt") or pending_prompt.get("question") or "Waiting for confirmation."
+        if re.match(r"^(what|why|status|explain|tell me|show me)\b", low):
+            return {
+                "intent": "advice",
+                "spoken_response": str(q),
+                "action_command": "",
+                "should_execute": False,
+                "model_ok": False,
+                "analysis": "Pending prompt summary",
+            }
+
+    if re.search(r"\b(what|why|how|status|happening|going on|doing|screen|error|fail)\b", low) and (
+        low.endswith("?") or re.match(r"^(what|why|how|status|explain|describe|tell me|show me|is there)\b", low)
+    ):
+        if recent_errors:
+            err_str = str(recent_errors[0])[:140]
+            return {
+                "intent": "advice",
+                "spoken_response": f"{cli_name} has a recent error: {err_str}.",
+                "action_command": "",
+                "should_execute": False,
+                "model_ok": False,
+                "analysis": "Reported error from context",
+            }
+        lines = [ln.strip() for ln in (buffer or "").splitlines() if len(ln.strip()) > 3]
+        tail_line = lines[-1][:130] if lines else "no recent output on screen"
+        return {
+            "intent": "advice",
+            "spoken_response": f"{cli_name} status: {current_activity or 'Idle'}. Latest output: {tail_line}.",
+            "action_command": "",
+            "should_execute": False,
+            "model_ok": False,
+            "analysis": "Screen summary fallback",
+        }
+
+    # Action / task dispatch fallback
+    intent = "orchestrate_cli" if is_ai_cli else "execute_shell"
+    return {
+        "intent": intent,
+        "spoken_response": f"Sending that to {cli_name}.",
+        "action_command": msg,
+        "should_execute": True,
+        "model_ok": False,
+        "analysis": "Direct fallback dispatch",
+    }
+
+
 # ── Jarvis Autonomous Agentic Coding Reasoner ──────────────────────────────
 @app.post("/api/jarvis/reason")
 async def jarvis_reason(request: Request):
     """
-    Intelligent Agentic Reasoning for Jarvis per-terminal developer agent.
-    Deeply analyzes live terminal buffer, active CLI (e.g. Antigravity), working memory,
-    and user speech to determine:
-    1. Conversational advice / error explanation / code guidance (spoken, no terminal spam)
-    2. Permission decision / safety evaluation
-    3. Orchestrated coding tasks for Antigravity CLI
-    4. Direct shell command execution
+    Universal CLI Agentic Reasoning for Jarvis per-terminal developer agent.
+    Analyzes live terminal buffer, ANY active CLI or shell (Claude Code, Codex,
+    Gemini CLI, OpenCode, Antigravity, Aider, Cursor, Zsh/Bash, Docker, Python, etc.),
+    working memory, and user input.
     """
     try:
         body = await request.json()
@@ -1235,7 +1320,8 @@ async def jarvis_reason(request: Request):
 
     terminal_id = body.get("terminal_id", "")
     user_message = (body.get("user_message") or "").strip()
-    cli_name = body.get("cli_name") or "Antigravity"
+    cli_id = (body.get("cli_id") or "").strip().lower()
+    cli_name = (body.get("cli_name") or "Terminal").strip() or "Terminal"
     project = body.get("project") or "this project"
     cwd = body.get("cwd") or ""
     buffer = (body.get("buffer") or "").strip()
@@ -1246,105 +1332,124 @@ async def jarvis_reason(request: Request):
     pending_prompt = body.get("pending_prompt") or None
     recent_errors = working_memory.get("errors") or []
     recent_actions = working_memory.get("recent_actions") or []
+    current_activity = working_memory.get("current_activity") or ""
 
     if not user_message:
         return {
             "intent": "advice",
-            "spoken_response": "I'm listening. Ask a question, give a task, or ask about permissions.",
+            "spoken_response": "I'm listening. Ask a question, give a task, or answer a prompt.",
             "action_command": "",
             "should_execute": False,
+            "model_ok": True,
             "analysis": "Empty speech",
         }
 
-    # 1. Quick Local Rule Check for Pending Permissions (Bypass LLM for instant 5ms latency)
-    msg_lower = user_message.lower().strip()
+    # 1. Quick Local Rule Check for Pending Permissions (instant <5ms latency)
+    msg_lower = user_message.lower().strip().rstrip(".!?")
     if pending_prompt:
-        # Check direct confirmation words
         if re.match(r"^(yes|yep|yeah|sure|allow|approve|run|go ahead|proceed|confirm|ok|okay|1|one)$", msg_lower):
             return {
                 "intent": "permission_decision",
-                "spoken_response": "Approved option 1. Running the command now.",
+                "spoken_response": "Approved. Continuing now.",
                 "action_command": "1",
                 "should_execute": True,
-                "analysis": "User approved option 1",
+                "model_ok": True,
+                "analysis": "User approved prompt",
             }
         if re.match(r"^(always|always allow|2|two)$", msg_lower):
             return {
                 "intent": "permission_decision",
-                "spoken_response": "Approved and saved to always allow. Continuing.",
+                "spoken_response": "Approved and set to always allow. Continuing.",
                 "action_command": "2",
                 "should_execute": True,
-                "analysis": "User approved always allow (option 2)",
+                "model_ok": True,
+                "analysis": "User approved always allow",
             }
-        if re.match(r"^(no|nope|cancel|deny|reject|abort|stop|don't|dont|4|four)$", msg_lower):
+        if re.match(r"^(no|nope|cancel|deny|reject|abort|stop|don't|dont)$", msg_lower):
             return {
                 "intent": "permission_decision",
-                "spoken_response": "Cancelled the requested command.",
+                "spoken_response": "Cancelled the requested action.",
                 "action_command": "cancel",
                 "should_execute": True,
-                "analysis": "User cancelled the command",
+                "model_ok": True,
+                "analysis": "User cancelled prompt",
             }
 
-    # 2. System Prompt for Autonomous Agentic Developer Intelligence
-    system_prompt = f"""You are Jarvis, an elite autonomous AI developer and pair programming agent operating inside Task Orchestrator.
-You are directly observing terminal {terminal_id} running {cli_name} in project "{project}" (working directory: {cwd}).
+    is_ai_cli = bool(
+        re.search(
+            r"\b(antigravity|agy|claude|codex|opencode|prime|cursor|gemini|qwen|aider)\b",
+            f"{cli_id} {cli_name}",
+            re.I,
+        )
+    )
+    cli_guidance = (
+        f"This terminal is running the interactive AI coding CLI '{cli_name}'. "
+        f"When intent='orchestrate_cli', formulate a clear, natural-language instruction for {cli_name}."
+        if is_ai_cli
+        else f"This terminal is running '{cli_name}' (a shell or standard CLI, NOT an AI chat agent). "
+        f"When executing an action, use intent='execute_shell' and output a valid executable shell/CLI command in action_command (never natural language prose!)."
+    )
 
-YOUR MISSION:
-You are NOT a simple text conduit or dumb pipe. You possess deep software engineering intelligence and autonomous agency.
-You evaluate the user's voice query against the live terminal buffer, recent errors, and active tool calls.
-You decide whether to:
-1. Answer a question, explain an error, or advise the user (intent="advice", should_execute=false). DO NOT send this to the terminal!
-2. Advise on a pending permission/tool execution (intent="permission_decision").
-3. Orchestrate a coding task for {cli_name} (intent="orchestrate_cli", should_execute=true). Formulate a clear, specific, expert prompt for {cli_name}.
-4. Run an explicit shell command (intent="execute_shell", should_execute=true).
+    # 2. Universal CLI System Prompt
+    system_prompt = f"""You are Jarvis, an autonomous AI developer supervisor inside Task Orchestrator.
+You are monitoring terminal {terminal_id} running {cli_name} in project "{project}" (cwd: {cwd}).
+{cli_guidance}
 
-CURRENT TERMINAL CONTEXT:
+DECISION RULES:
+1. Questions, greetings, status checks, or error explanations -> intent="advice", should_execute=false, action_command="". Answer accurately from the live terminal buffer in 1-2 crisp spoken sentences. NEVER invent output not on screen.
+2. Advising on a pending permission/question -> intent="permission_decision", should_execute=false (unless the user explicitly told you to approve/deny).
+3. Coding task for an AI CLI -> intent="orchestrate_cli", should_execute=true, action_command="<clear prompt for {cli_name}>".
+4. Shell/CLI command -> intent="execute_shell", should_execute=true, action_command="<exact shell command>".
+
+LIVE TERMINAL CONTEXT:
 - Active CLI: {cli_name}
-- Pending Permission/Prompt: {json.dumps(pending_prompt) if pending_prompt else "None"}
-- Recent Detected Errors: {json.dumps(recent_errors[:3]) if recent_errors else "None"}
+- Current Activity: {current_activity or "Idle"}
+- Pending Prompt: {json.dumps(pending_prompt) if pending_prompt else "None"}
+- Recent Errors: {json.dumps(recent_errors[:3]) if recent_errors else "None"}
 - Recent Actions: {json.dumps(recent_actions[:3]) if recent_actions else "None"}
-- Current task: {current_task or "none"}
-- Live Terminal Buffer (recent lines):
+- Current Task: {current_task or "none"}
+- Live Screen Buffer:
 \"\"\"{buffer if buffer else ""}\"\"\"
 
-An empty buffer means the screen has no text. Do not invent a prompt, a task, or an error.
-Questions, explanations, and status answers use intent "advice" and should_execute false.
-Set should_execute true only when the user asked you to act on the terminal.
-
-RESPONSE REQUIREMENTS:
-Output ONLY valid JSON matching this schema:
+Output ONLY valid JSON:
 {{
   "intent": "advice" | "permission_decision" | "orchestrate_cli" | "execute_shell",
-  "spoken_response": "1-2 concise, natural sentences spoken aloud by Jarvis. Professional, direct, developer-focused. NO markdown, NO asterisks.",
-  "action_command": "Refined prompt for {cli_name} (if orchestrate_cli) or shell command (if execute_shell), or empty string",
+  "spoken_response": "1-2 concise, natural sentences spoken aloud by Jarvis. No markdown, no asterisks, no code blocks.",
+  "action_command": "Prompt or command to send if should_execute is true, else empty string",
   "should_execute": true or false,
-  "analysis": "Brief 1-sentence technical reasoning of why you took this action"
+  "analysis": "1-sentence reasoning"
 }}"""
 
-    user_prompt = f"User Voice Input: \"{user_message}\""
+    user_prompt = f'User Input: "{user_message}"'
 
     raw = await asyncio.to_thread(call_llm, system_prompt, user_prompt, OMNIROUTE_SUGGEST_MODEL, 400)
     parsed = _parse_jarvis_reason(raw)
     if not parsed:
-        return {
-            "intent": "advice",
-            "spoken_response": "I could not read a model reply.",
-            "action_command": "",
-            "should_execute": False,
-            "analysis": "Model unavailable",
-        }
+        return _deterministic_jarvis_fallback(
+            user_message=user_message,
+            cli_name=cli_name,
+            cli_id=cli_id,
+            buffer=buffer,
+            current_activity=current_activity,
+            recent_errors=recent_errors,
+            pending_prompt=pending_prompt,
+        )
+
     intent = parsed.get("intent") or "advice"
     if intent not in ("advice", "permission_decision", "orchestrate_cli", "execute_shell"):
         intent = "advice"
     should_execute = bool(parsed.get("should_execute", False))
     if intent == "advice":
         should_execute = False
-    spoken = (parsed.get("spoken_response") or "").strip() or "I could not read a model reply."
+    spoken = (parsed.get("spoken_response") or "").strip()
+    if not spoken:
+        spoken = "On it." if should_execute else f"Monitoring {cli_name}."
     return {
         "intent": intent,
         "spoken_response": spoken,
         "action_command": (parsed.get("action_command") or "").strip(),
         "should_execute": should_execute,
+        "model_ok": True,
         "analysis": (parsed.get("analysis") or "").strip(),
     }
 
@@ -1924,8 +2029,23 @@ def _omniroute_api_key() -> str:
                 return line.split("=", 1)[1].strip().strip('"').strip("'")
     return ""
 
-def call_llm(system: str, user: str, model: str = OMNIROUTE_SUGGEST_MODEL, max_tokens: int = 300) -> str:
-    """Call an OpenAI-compatible endpoint (OmniRoute local, SSE streaming) and return the text."""
+def _tcp_port_open(host: str, port: int, timeout: float = 0.3) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def _call_openai_compatible(
+    url: str,
+    api_key: str,
+    model: str,
+    system: str,
+    user: str,
+    max_tokens: int = 350,
+    timeout: float = 14.0,
+) -> str:
     payload = {
         "model": model,
         "messages": [
@@ -1933,27 +2053,24 @@ def call_llm(system: str, user: str, model: str = OMNIROUTE_SUGGEST_MODEL, max_t
             {"role": "user", "content": user},
         ],
         "max_tokens": max_tokens,
-        "temperature": 0.5,
+        "temperature": 0.3,
     }
-    req = urllib.request.Request(
-        OMNIROUTE_URL,
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {_omniroute_api_key()}"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=90) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-    except Exception:
-        return ""
-    # Non-streaming JSON response
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "Mozilla/5.0 TaskOrchestrator-Jarvis/2.3",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+
     stripped = raw.lstrip()
     if stripped.startswith("{"):
-        try:
-            data = json.loads(raw)
-            return (data.get("choices") or [{}])[0].get("message", {}).get("content", "").strip()
-        except Exception:
-            return ""
-    # SSE streaming response: accumulate delta.content
+        data = json.loads(raw)
+        return ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "").strip()
+
     parts = []
     for line in raw.splitlines():
         line = line.strip()
@@ -1973,6 +2090,143 @@ def call_llm(system: str, user: str, model: str = OMNIROUTE_SUGGEST_MODEL, max_t
                 parts.append(content)
     return "".join(parts).strip()
 
+
+def call_llm(system: str, user: str, model: str = OMNIROUTE_SUGGEST_MODEL, max_tokens: int = 300) -> str:
+    """Multi-provider resilient LLM router for Jarvis & task suggestions:
+    1. Custom TTO_LLM_URL (if configured)
+    2. Groq Cloud (TTO_GROQ_API_KEY / GROQ_API_KEY — sub-second Llama 3.3)
+    3. OpenAI (OPENAI_API_KEY)
+    4. OpenRouter (~/.local/share/opencode/auth.json)
+    5. Fast-probed local runtimes: OmniRoute (:20128), LM Studio (:1234), Ollama (:11434)
+    """
+    # 1. Explicit custom LLM endpoint
+    custom_url = os.environ.get("TTO_LLM_URL", "").strip()
+    if custom_url:
+        custom_key = os.environ.get("TTO_LLM_KEY", "").strip()
+        custom_model = os.environ.get("TTO_LLM_MODEL", "").strip() or model
+        try:
+            res = _call_openai_compatible(custom_url, custom_key, custom_model, system, user, max_tokens, timeout=15.0)
+            if res:
+                return res
+        except Exception:
+            pass
+
+    # 2. Groq fast inference (shares TTO_GROQ_API_KEY with VoiceFlow STT)
+    groq_key = os.environ.get("TTO_GROQ_API_KEY", "").strip() or os.environ.get("GROQ_API_KEY", "").strip()
+    if groq_key:
+        for groq_model in ("llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
+            try:
+                res = _call_openai_compatible(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    groq_key,
+                    groq_model,
+                    system,
+                    user,
+                    max_tokens,
+                    timeout=12.0,
+                )
+                if res:
+                    return res
+            except Exception:
+                continue
+
+    # 3. OpenAI
+    openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if openai_key:
+        try:
+            res = _call_openai_compatible(
+                "https://api.openai.com/v1/chat/completions",
+                openai_key,
+                os.environ.get("TTO_OPENAI_MODEL", "gpt-4o-mini"),
+                system,
+                user,
+                max_tokens,
+                timeout=14.0,
+            )
+            if res:
+                return res
+        except Exception:
+            pass
+
+    # 4. OpenRouter (from opencode auth.json if present)
+    try:
+        auth_path = Path.home() / ".local" / "share" / "opencode" / "auth.json"
+        if auth_path.exists():
+            auth = json.loads(auth_path.read_text())
+            or_key = (auth.get("openrouter") or {}).get("key", "").strip()
+            if or_key:
+                for or_model in ("openai/gpt-4o-mini", "anthropic/claude-3.5-haiku"):
+                    try:
+                        res = _call_openai_compatible(
+                            "https://openrouter.ai/api/v1/chat/completions",
+                            or_key,
+                            or_model,
+                            system,
+                            user,
+                            max_tokens,
+                            timeout=14.0,
+                        )
+                        if res:
+                            return res
+                    except Exception:
+                        continue
+    except Exception:
+        pass
+
+    # 5. Fast-probed local loopback servers (never blocks when offline)
+    parsed_omni = urlparse(OMNIROUTE_URL)
+    omni_host = parsed_omni.hostname or "127.0.0.1"
+    omni_port = parsed_omni.port or 20128
+    if _tcp_port_open(omni_host, omni_port, 0.3):
+        try:
+            res = _call_openai_compatible(OMNIROUTE_URL, _omniroute_api_key(), model, system, user, max_tokens, timeout=15.0)
+            if res:
+                return res
+        except Exception:
+            pass
+
+    if _tcp_port_open("127.0.0.1", 1234, 0.3):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:1234/v1/models", timeout=1.5) as mresp:
+                mdata = json.loads(mresp.read().decode("utf-8", errors="replace"))
+            lm_models = [m.get("id") for m in (mdata.get("data") or []) if isinstance(m, dict) and m.get("id") and "embed" not in m.get("id", "").lower()]
+            if lm_models:
+                res = _call_openai_compatible(
+                    "http://127.0.0.1:1234/v1/chat/completions",
+                    "lm-studio",
+                    lm_models[0],
+                    system,
+                    user,
+                    max_tokens,
+                    timeout=18.0,
+                )
+                if res:
+                    return res
+        except Exception:
+            pass
+
+    if _tcp_port_open("127.0.0.1", 11434, 0.3):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=1.5) as oresp:
+                odata = json.loads(oresp.read().decode("utf-8", errors="replace"))
+            ol_models = [m.get("name") for m in (odata.get("models") or []) if isinstance(m, dict) and m.get("name") and "embed" not in m.get("name", "").lower()]
+            if ol_models:
+                res = _call_openai_compatible(
+                    "http://127.0.0.1:11434/v1/chat/completions",
+                    "ollama",
+                    ol_models[0],
+                    system,
+                    user,
+                    max_tokens,
+                    timeout=18.0,
+                )
+                if res:
+                    return res
+        except Exception:
+            pass
+
+    return ""
+
 def _split_spoken_task(raw: str) -> tuple[str, str]:
     spoken = ""
     task = ""
@@ -1990,16 +2244,16 @@ def _split_spoken_task(raw: str) -> tuple[str, str]:
 
 
 def suggest_next_task_parts(tty: str, screen: str = "", cwd: str = "", cli_name: str = "") -> tuple[str, str]:
-    """Suggest one next task. A non-empty screen is enough; empty context no longer returns blank."""
+    """Suggest one next task. Works both for sidecar-tracked ttys and Rust sessions supplying a screen buffer."""
     t = terminals.get(tty)
-    if not t:
+    if not t and not (screen or "").strip():
         return "", ""
-    context = (t.session_context or "").strip()
-    cur = t.current_task
+    context = (t.session_context or "").strip() if t else ""
+    cur = t.current_task if t else None
     cur_desc = cur.description if cur else ""
     cur_status = cur.status if cur else ""
     history_lines = []
-    for h in t.history[-5:]:
+    for h in (t.history[-5:] if t else []):
         line = f"- {h.description}"
         if h.summary:
             line += f" (done: {h.summary})"
@@ -2020,7 +2274,7 @@ def suggest_next_task_parts(tty: str, screen: str = "", cwd: str = "", cli_name:
     )
     user = (
         f"CLI: {cli_name}\n"
-        f"Folder: {cwd or t.cwd}\n\n"
+        f"Folder: {cwd or (t.cwd if t else '')}\n\n"
         f"Session context:\n{context}\n\n"
         f"Current task: {cur_desc} ({cur_status})\n\n"
         f"Recent work:\n{history}\n\n"
@@ -2423,7 +2677,10 @@ async def output_loop():
         await asyncio.sleep(1)
         changed = False
         for tty, t in list(terminals.items()):
-            pane = tmux_pane_targets.get(tty) or await find_tmux_pane(tty)
+            # scan_terminals already ran list-panes once. Calling find_tmux_pane
+            # here spawned a tmux process per shell every second, including
+            # shells that are not in tmux, and that fork storm lagged the Mac.
+            pane = tmux_pane_targets.get(tty)
             if not pane:
                 continue
             # Capture live_output for all terminals with panes
@@ -2884,8 +3141,55 @@ async def scan_terminals():
     if changed:
         save_state()
 
+_last_broadcast_sig = ""
+
+
+def _broadcast_signature(payload: dict) -> str:
+    """Ignore the timestamp. An unchanged desk must not wake the webview."""
+    parts = []
+    usage = payload.get("token_usage")
+    if usage:
+        parts.append(json.dumps(usage, sort_keys=True, default=str))
+    terms = payload.get("terminals") or {}
+    for tty in sorted(terms):
+        t = terms[tty]
+        status = t.get("opencode_status") or {}
+        task = t.get("current_task") or {}
+        parts.append("\x1f".join([
+            str(tty),
+            str(t.get("cli") or ""),
+            str(t.get("agent") or ""),
+            str(t.get("cwd") or ""),
+            "1" if t.get("is_live") else "0",
+            str(t.get("session_name") or ""),
+            str(t.get("pane_title") or ""),
+            "1" if t.get("pending_cli") else "0",
+            "1" if t.get("paused") else "0",
+            "1" if t.get("opencode_running") else "0",
+            "1" if t.get("claude_running") else "0",
+            "1" if t.get("antigravity_running") else "0",
+            str(status.get("state") or ""),
+            str(status.get("last_update_ms") or ""),
+            str(status.get("session_id") or ""),
+            str(task.get("id") or ""),
+            str(task.get("status") or ""),
+            str(len(t.get("queue") or [])),
+            str(len(t.get("history") or [])),
+            (t.get("live_output") or "")[-160:],
+        ]))
+    orchs = payload.get("orchestrations") or []
+    for orch in orchs:
+        splits = orch.get("splits") or []
+        split_sig = ",".join(
+            f"{s.get('tty')}:{s.get('status')}" for s in splits
+        )
+        parts.append(f"{orch.get('id')}:{orch.get('status')}:{split_sig}")
+    return "\x1e".join(parts)
+
+
 async def broadcast_state():
     """Send current state to all web dashboard connections."""
+    global _last_broadcast_sig
     # Use the TTL-cached aggregation so we don't open a fresh SQLite read and
     # re-aggregate on every 3s broadcast; the cache refreshes on its own TTL.
     payload = {"type": "state", "timestamp": time.time(), "terminals": {}, "token_usage": get_token_usage_cached()}
@@ -2898,6 +3202,10 @@ async def broadcast_state():
         r.model_dump()
         for r in sorted(orchestrations.values(), key=lambda r: r.created_at, reverse=True)[:20]
     ]
+    sig = _broadcast_signature(payload)
+    if sig == _last_broadcast_sig:
+        return
+    _last_broadcast_sig = sig
     await manager.broadcast_to_dashboards(payload)
 
 # --- REST API ---
@@ -5970,8 +6278,6 @@ async def update_token_limits(payload: TokenLimitUpdate):
 async def suggest_task(tty: str, request: Request):
     tty = _resolve_tty(tty)
     """Generate an AI-suggested next task from session context, history, and optional screen text."""
-    if tty not in terminals:
-        raise HTTPException(404, "Terminal not found")
     body = {}
     try:
         body = await request.json()
@@ -5982,10 +6288,12 @@ async def suggest_task(tty: str, request: Request):
     screen = body.get("buffer") or ""
     cwd = body.get("cwd") or ""
     cli_name = body.get("cli_name") or ""
+    if tty not in terminals and not str(screen).strip():
+        raise HTTPException(404, "Terminal not found")
     spoken, suggestion = await asyncio.to_thread(
         suggest_next_task_parts, tty, screen, cwd, cli_name
     )
-    if suggestion:
+    if suggestion and tty in terminals:
         terminals[tty].suggested_task = suggestion
         save_state()
         await broadcast_state()

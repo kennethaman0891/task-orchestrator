@@ -2,13 +2,14 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
-import { isLightTheme } from '@/lib/theme';
+import { buildXtermTheme, darkTheme, getTerminalSurfaceBg } from '@/lib/theme';
 import { isTauri as checkTauri, tauri } from '@/lib/tauri';
 import { TerminalManager } from '@/terminal/TerminalManager';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { patchXtermDecrqm } from '@/terminal/xtermPatches';
 
+export { buildXtermTheme };
 
 /** Style used when a host div is parked in the hidden pool (never measured). */
 const POOL_HOST_STYLE =
@@ -16,68 +17,6 @@ const POOL_HOST_STYLE =
 
 /** Style used when a host div is anchored into a visible container. */
 const ANCHOR_HOST_STYLE = 'position:absolute;left:0;top:0;width:100%;height:100%;';
-
-/**
- * Builds the full xterm.js ITheme — including all 16 ANSI palette colors —
- * from the current app Theme. Without these, xterm falls back to its own
- * defaults and every cell renders monochrome.
- */
-function buildXtermTheme(t: import('@/lib/theme').Theme) {
-  const isLight = isLightTheme(t);
-  const isSystemTerminal = t.name === 'System Terminal';
-
-  if (isSystemTerminal) {
-    return {
-      background: isLight ? '#ffffff' : '#000000',
-      foreground: isLight ? '#000000' : '#f5f5f7',
-      cursor: isLight ? '#000000' : '#00ff00',
-      selectionBackground: isLight ? 'rgba(0,122,255,0.25)' : 'rgba(0,122,255,0.35)',
-      // macOS / System Terminal ANSI 0–7 (standard)
-      black: '#000000',
-      red: '#c91b00',
-      green: '#00c200',
-      yellow: '#c7c400',
-      blue: '#0225c7',
-      magenta: '#c930c7',
-      cyan: '#00c5c7',
-      white: isLight ? '#202020' : '#c7c7c7',
-      // ANSI 8–15 (bright)
-      brightBlack: '#686868',
-      brightRed: '#ff6d67',
-      brightGreen: '#5ff967',
-      brightYellow: '#fefb67',
-      brightBlue: '#6871ff',
-      brightMagenta: '#ff76ff',
-      brightCyan: '#5ffdff',
-      brightWhite: '#ffffff',
-    };
-  }
-
-  return {
-    background: t.colors.bg.primary,
-    foreground: t.colors.text.primary,
-    cursor: t.colors.accent.primary,
-    selectionBackground: t.colors.accent.light,
-    // ANSI 0–7 (standard)
-    black: isLight ? '#1a1a1a' : '#3d3d3d',
-    red: '#f87171',
-    green: '#4ade80',
-    yellow: '#facc15',
-    blue: '#60a5fa',
-    magenta: '#c084fc',
-    cyan: '#22d3ee',
-    white: isLight ? '#374151' : '#e4e4e4',
-    // ANSI 8–15 (bright)
-    brightBlack: isLight ? '#4b5563' : '#6b7280',
-    brightRed: '#fca5a5',
-    brightGreen: '#86efac',
-    brightYellow: '#fde047',
-    brightBlue: '#93c5fd',
-    brightMagenta: '#d8b4fe',
-    brightCyan: '#67e8f9',
-    brightWhite: isLight ? '#111827' : '#ffffff',
-  };
-}
 
 interface PoolProps {
   sessionIds: string[];
@@ -126,7 +65,10 @@ export function TerminalPool({ sessionIds }: PoolProps) {
     for (const handle of TerminalManager.all()) {
       try {
         handle.term.options.theme = buildXtermTheme(theme);
-        handle.term.options.fontFamily = theme.fontFamily.mono;
+        handle.term.options.fontFamily = theme.preserveTerminal
+          ? darkTheme.fontFamily.mono
+          : theme.fontFamily.mono;
+        handle.term.refresh(0, Math.max(0, (handle.term.rows || 1) - 1));
       } catch {}
     }
   }, [theme]);
@@ -170,15 +112,6 @@ export function TerminalPool({ sessionIds }: PoolProps) {
       try {
         const { Terminal } = await import('@xterm/xterm');
         const { Unicode11Addon } = await import('@xterm/addon-unicode11');
-        // Canvas draws block and box glyphs with fillRect, so logo pixels
-        // meet. Import failure keeps the DOM renderer (open() creates it
-        // only when no addon renderer registered during onWillOpen).
-        let CanvasAddon: typeof import('@xterm/addon-canvas').CanvasAddon | null = null;
-        try {
-          CanvasAddon = (await import('@xterm/addon-canvas')).CanvasAddon;
-        } catch (e) {
-          console.warn('[TerminalPool] CanvasAddon unavailable, DOM renderer will be used:', e);
-        }
 
         for (const sessionId of currentIds) {
           if (effectRunIdRef.current !== runId || !containerRef.current || !mountedRef.current) {
@@ -205,7 +138,7 @@ export function TerminalPool({ sessionIds }: PoolProps) {
             // Use latest theme from ref
             const t = themeRef.current;
             const term = new Terminal({
-              fontFamily: t.fontFamily.mono,
+              fontFamily: t.preserveTerminal ? darkTheme.fontFamily.mono : t.fontFamily.mono,
               fontSize: 13,
               // 1.0 is xterm's own default. 1.15 left empty leading around
               // Menlo's block glyphs, so splash logos painted as gapped bricks.
@@ -220,9 +153,9 @@ export function TerminalPool({ sessionIds }: PoolProps) {
               disableStdin: false,
               allowTransparency: false,
               drawBoldTextInBrightColors: true,
-              // Fills ▀▄█ and box-drawing as cell rectangles. Ignored on the
-              // DOM renderer; the canvas addon below is what honors it.
-              customGlyphs: true,
+              // Shells stay on the DOM renderer. Canvas is promoted later for
+              // full-screen CLIs so idle panes do not each own a GPU layer.
+              customGlyphs: false,
             });
 
             const fitAddon = new FitAddon();
@@ -242,27 +175,12 @@ export function TerminalPool({ sessionIds }: PoolProps) {
             host.style.cssText = POOL_HOST_STYLE;
             containerRef.current.appendChild(host);
 
-            // Load before open(). Terminal.open() skips the DOM renderer when
-            // a canvas renderer is already registered from onWillOpen. Loading
-            // after open leaves the DOM row layer in place under the canvas.
-            if (CanvasAddon) {
-              try {
-                term.loadAddon(new CanvasAddon());
-              } catch (e) {
-                console.warn(`[TerminalPool] CanvasAddon load failed for ${sessionId}, DOM renderer will be used:`, e);
-              }
-            }
-
+            // DOM renderer at birth. promoteCanvas() swaps in canvas once the
+            // session is a known agent CLI or enters the alternate screen.
+            // xterm's setRenderer disposes the DOM renderer when that happens.
             term.open(host);
             patchXtermDecrqm(term);
-
-            if (host.querySelector('canvas.xterm-text-layer')) {
-              host.dataset.ttoRenderer = 'canvas';
-              host.classList.add('oc-canvas');
-            } else {
-              host.dataset.ttoRenderer = 'dom';
-              console.warn(`[TerminalPool] Canvas renderer did not attach for ${sessionId}; DOM fallback is active`);
-            }
+            host.dataset.ttoRenderer = 'dom';
 
             // Unicode 11 addon for accurate glyph widths
             try {
@@ -647,6 +565,7 @@ export function TerminalAnchor({ sessionId, className, style }: TerminalAnchorPr
       onClick={() => {
         const handle = TerminalManager.get(sessionId);
         try {
+          TerminalManager.setFocus(sessionId, true).catch(() => {});
           if (handle) {
             handle.term.options.cursorBlink = true;
           }
@@ -667,7 +586,7 @@ export function TerminalAnchor({ sessionId, className, style }: TerminalAnchorPr
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
-        background: theme.colors.bg.primary,
+        background: getTerminalSurfaceBg(theme),
         ...style,
       }}
     />

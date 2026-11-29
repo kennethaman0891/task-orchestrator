@@ -26,7 +26,7 @@ export class VoiceRouter {
     const ctx = sessionContextStore.get(terminalId);
 
     if (agent.status === 'UNASSIGNED') {
-      agent.assign(['OBSERVE', 'READ']);
+      agent.assign(['OBSERVE', 'READ', 'EXECUTE', 'CONTROL'], ctx);
     }
 
     eventBus.emit(

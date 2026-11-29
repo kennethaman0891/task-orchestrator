@@ -52,6 +52,7 @@ export function useWorkspaceNotifications({
   const prevStatusRef = useRef<Map<string, TermStatus>>(new Map());
   // Track notifications that have already triggered an audio/toast alert in their current cycle
   const alertedSetRef = useRef<Set<string>>(new Set());
+  const lastListSigRef = useRef('');
 
   const scan = useCallback(() => {
     const nextList: WorkspaceNotification[] = [];
@@ -84,10 +85,15 @@ export function useWorkspaceNotifications({
         const cleanName = rawName.replace(/^tto\s*[·•-]\s*/i, '');
         const terminalName = p.label || meta.autoName || cleanName;
 
-        // Extract last non-blank line from buffer for preview snippet
-        const lines = TerminalManager.lastLines(p.tty, 15);
-        const nonBlank = lines.map((l) => l.trim()).filter(Boolean);
-        const snippet = nonBlank[nonBlank.length - 1] || 'Agent is waiting for response';
+        // Only terminals that need attention read the buffer. Idle panes used
+        // to copy 15 lines on every 600ms pass.
+        const needsSnippet = status === 'asking' || status === 'stopped' || status === 'over';
+        let snippet = '';
+        if (needsSnippet) {
+          const lines = TerminalManager.lastLines(p.tty, 15);
+          const nonBlank = lines.map((l) => l.trim()).filter(Boolean);
+          snippet = nonBlank[nonBlank.length - 1] || 'Agent is waiting for response';
+        }
 
         const notifId = `${ws.id}-${p.tty}`;
         const alertCycleKey = `${ws.id}-${p.tty}-${status}-${snippet.slice(0, 40)}`;
@@ -144,13 +150,18 @@ export function useWorkspaceNotifications({
       }
     }
 
+    const sig = nextList
+      .map((n) => `${n.id}|${n.status}|${n.snippet}|${n.terminalName}|${n.cli}|${n.duration?.durationStr || ''}`)
+      .join('\n');
+    if (sig === lastListSigRef.current) return;
+    lastListSigRef.current = sig;
     setNotifications(nextList);
   }, [workspaces, terminals, activeWorkspaceId, onToast]);
 
-  // Periodic polling every 600ms
+  // Periodic polling every 1200ms
   useEffect(() => {
     scan();
-    const interval = window.setInterval(scan, 600);
+    const interval = window.setInterval(scan, 1200);
     return () => window.clearInterval(interval);
   }, [scan]);
 

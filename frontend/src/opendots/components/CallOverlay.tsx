@@ -104,7 +104,7 @@ function ActiveCallSession({
     },
   });
 
-  // Terminals that can be added to a new call
+  // Terminals that can be added to a new call (canonical deduplicated contexts)
   const availableToAdd = Object.keys(allContexts).filter((id) => !activeIds.includes(id));
 
   return (
@@ -119,7 +119,7 @@ function ActiveCallSession({
             const ctx = allContexts[tId] || sessionContextStore.get(tId);
             const isFocused = tId === terminalId;
             const termName = ctx?.terminalName || `Terminal ${tId.slice(0, 6)}`;
-            const cli = ctx?.cliName || 'Antigravity';
+            const cli = ctx?.cliName || 'Terminal';
 
             return (
               <button
@@ -187,7 +187,7 @@ function ActiveCallSession({
               {availableToAdd.map((id) => {
                 const c = allContexts[id];
                 const name = c?.terminalName || `Terminal ${id.slice(0, 6)}`;
-                const cli = c?.cliName || 'Antigravity';
+                const cli = c?.cliName || 'Terminal';
                 return (
                   <button
                     key={id}
@@ -215,25 +215,12 @@ function ActiveCallSession({
   );
 }
 
-/** Background active call session to maintain terminal observation and prompt alerts */
-function BackgroundCallSession({ terminalId, entry }: { terminalId: string; entry?: UnifiedTerminal }) {
-  useTerminalCall({
-    terminalId,
-    suggest: false,
-    entry,
-    onSaved: () => {
-      jarvisManager.endCall(terminalId);
-    },
-  });
-  return null;
-}
-
 export function CallOverlay({ terminals }: { terminals: Record<string, UnifiedTerminal> }) {
   const [activeIds, setActiveIds] = useState<string[]>(() =>
-    jarvisManager.getActiveCallTerminalIds()
+    jarvisManager.getActiveCallTerminalIds(),
   );
   const [focusedId, setFocusedId] = useState<string | null>(() =>
-    jarvisManager.getFocusedCallTerminalId()
+    jarvisManager.getFocusedCallTerminalId(),
   );
   const [rect, setRect] = useState<CallRect>(() => loadCallRect());
   const rectRef = useRef(rect);
@@ -251,9 +238,10 @@ export function CallOverlay({ terminals }: { terminals: Record<string, UnifiedTe
     const move = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
-      latest = kind === 'move'
-        ? clampCallRect({ ...origin, left: origin.left + dx, top: origin.top + dy })
-        : clampCallRect({ ...origin, width: origin.width + dx, height: origin.height + dy });
+      latest =
+        kind === 'move'
+          ? clampCallRect({ ...origin, left: origin.left + dx, top: origin.top + dy })
+          : clampCallRect({ ...origin, width: origin.width + dx, height: origin.height + dy });
       setRect(latest);
     };
     const up = () => {
@@ -261,7 +249,7 @@ export function CallOverlay({ terminals }: { terminals: Record<string, UnifiedTe
       window.removeEventListener('pointerup', up);
       try {
         localStorage.setItem(CALL_RECT_KEY, JSON.stringify(latest));
-      } catch { /* ignore quota */ }
+      } catch {}
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
@@ -276,29 +264,21 @@ export function CallOverlay({ terminals }: { terminals: Record<string, UnifiedTe
 
   if (activeIds.length === 0 || !focusedId) return null;
 
-  const backgroundIds = activeIds.filter((id) => id !== focusedId);
-
+  // Background calls are monitored continuously by JarvisManager's central supervisor
+  // without opening competing microphone/VAD streams.
   return (
-    <>
-      {/* Background sessions maintain live observation for all active calls */}
-      {backgroundIds.map((bgId) => (
-        <BackgroundCallSession key={bgId} terminalId={bgId} entry={terminals[bgId]} />
-      ))}
-
-      {/* Foreground focused call session */}
-      <ActiveCallSession
-        key={focusedId}
-        terminalId={focusedId}
-        activeIds={activeIds}
-        entry={terminals[focusedId]}
-        rect={rect}
-        onMove={beginDrag('move')}
-        onResize={beginDrag('resize')}
-        onSwitch={(id) => jarvisManager.switchCall(id)}
-        onEnd={(id) => jarvisManager.endCall(id)}
-        onEndAll={() => jarvisManager.endAllCalls()}
-        onStartCall={(id) => jarvisManager.startCall(id)}
-      />
-    </>
+    <ActiveCallSession
+      key={focusedId}
+      terminalId={focusedId}
+      activeIds={activeIds}
+      entry={terminals[focusedId]}
+      rect={rect}
+      onMove={beginDrag('move')}
+      onResize={beginDrag('resize')}
+      onSwitch={(id) => jarvisManager.switchCall(id)}
+      onEnd={(id) => jarvisManager.endCall(id)}
+      onEndAll={() => jarvisManager.endAllCalls()}
+      onStartCall={(id) => jarvisManager.startCall(id)}
+    />
   );
 }

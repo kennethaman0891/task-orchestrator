@@ -54,7 +54,7 @@ pub async fn terminal_create(
 pub async fn terminal_attach(
     state: State<'_, Arc<AppState>>,
     id: String,
-    on_output: Channel<Vec<u8>>,
+    on_output: Channel<tauri::ipc::InvokeResponseBody>,
     on_exit: Channel<()>,
 ) -> Result<(), String> {
     crate::safe_eprintln!("[IPC] terminal_attach id={}", id);
@@ -75,8 +75,11 @@ pub async fn terminal_detach(state: State<'_, Arc<AppState>>, id: String) -> Res
 pub async fn terminal_get_scrollback(
     state: State<'_, Arc<AppState>>,
     id: String,
-) -> Result<Vec<u8>, String> {
-    state.manager.get_scrollback(&id)
+) -> Result<tauri::ipc::Response, String> {
+    state
+        .manager
+        .get_scrollback(&id)
+        .map(tauri::ipc::Response::new)
 }
 
 /// Space view: secondary read-only mirror channel (primary renderer untouched).
@@ -85,7 +88,7 @@ pub async fn terminal_subscribe(
     state: State<'_, Arc<AppState>>,
     id: String,
     sub_id: u64,
-    on_output: Channel<Vec<u8>>,
+    on_output: Channel<tauri::ipc::InvokeResponseBody>,
 ) -> Result<(), String> {
     state.manager.subscribe(&id, sub_id, on_output)
 }

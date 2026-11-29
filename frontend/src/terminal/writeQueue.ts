@@ -15,9 +15,9 @@ export interface WriteQueueOptions {
   deliver: (data: Uint8Array, done: () => void) => void;
   /** Watchdog fired when a write callback stalls. */
   onStall?: () => void;
-  maxPayload?: number; // bytes — default 256 KB (spec §11 guideline)
+  maxPayload?: number; // bytes — default 32 KB so each xterm.write() stays under a single animation frame
   maxAgeMs?: number; // flush deadline — default 33 ms (≈30 fps live)
-  stallMs?: number; // watchdog timeout — default 1500 ms
+  stallMs?: number; // watchdog timeout — default 5000 ms
 }
 
 export class WriteQueue {
@@ -27,6 +27,8 @@ export class WriteQueue {
 
   private ageTimer: number | null = null;
   private stallTimer: number | null = null;
+  /** Macrotask between flushes so a multi-chunk TUI redraw cannot run as one turn. */
+  private yieldTimer: number | null = null;
 
   private readonly deliver: WriteQueueOptions['deliver'];
   private readonly onStall?: () => void;
@@ -47,9 +49,9 @@ export class WriteQueue {
   constructor(opts: WriteQueueOptions) {
     this.deliver = opts.deliver;
     this.onStall = opts.onStall;
-    this.maxPayload = opts.maxPayload ?? 256 * 1024;
+    this.maxPayload = opts.maxPayload ?? 32 * 1024;
     this.maxAgeMs = opts.maxAgeMs ?? 33;
-    this.stallMs = opts.stallMs ?? 1500;
+    this.stallMs = opts.stallMs ?? 5000;
   }
 
   /** Enqueue renderer bytes (from the Tauri output channel). */
@@ -58,8 +60,9 @@ export class WriteQueue {
     this.pending.push(data);
     this.pendingBytes += data.byteLength;
 
-    if (this.inFlight) {
-      // A write is in progress; the completion callback will flush next.
+    if (this.inFlight || this.yieldTimer !== null) {
+      // A write is in progress or yielding to the browser; the completion/yield
+      // callback will flush next without bypassing the macrotask yield.
       return;
     }
     if (this.pendingBytes >= this.maxPayload) {
@@ -73,13 +76,22 @@ export class WriteQueue {
   onWriteComplete() {
     this.clearStallTimer();
     this.inFlight = false;
-    if (this.pending.length > 0) this.flush();
+    if (this.pending.length === 0) return;
+    // A quota panel redraw arrives as several large chunks. Flushing the
+    // next one inside this callback keeps the main thread inside xterm
+    // until the whole frame is parsed. Yield once so input and paint run.
+    if (this.yieldTimer !== null) return;
+    this.yieldTimer = window.setTimeout(() => {
+      this.yieldTimer = null;
+      if (this.pending.length > 0 && !this.inFlight) this.flush();
+    }, 0);
   }
 
   /** Watchdog recovery: drop queue state so the terminal keeps working. */
   reset() {
     this.clearStallTimer();
     this.clearAgeTimer();
+    this.clearYieldTimer();
     this.pending = [];
     this.pendingBytes = 0;
     this.inFlight = false;
@@ -129,12 +141,19 @@ export class WriteQueue {
     this.deliver(merged, done);
 
     // Watchdog: if the callback never fires, recover the renderer.
-    this.stallTimer = window.setTimeout(() => {
-      if (this.inFlight) {
-        this.inFlight = false;
-        this.onStall?.();
-      }
-    }, this.stallMs);
+    if (!settled) {
+      this.stallTimer = window.setTimeout(() => {
+        if (this.inFlight && !settled) {
+          settled = true;
+          this.inFlight = false;
+          this.stallTimer = null;
+          this.onStall?.();
+          if (this.pending.length > 0 && !this.inFlight) {
+            this.onWriteComplete();
+          }
+        }
+      }, this.stallMs);
+    }
   }
 
   private scheduleAgeFlush() {
@@ -156,6 +175,13 @@ export class WriteQueue {
     if (this.stallTimer !== null) {
       clearTimeout(this.stallTimer);
       this.stallTimer = null;
+    }
+  }
+
+  private clearYieldTimer() {
+    if (this.yieldTimer !== null) {
+      clearTimeout(this.yieldTimer);
+      this.yieldTimer = null;
     }
   }
 }
