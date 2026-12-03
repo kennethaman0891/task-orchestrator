@@ -16,6 +16,7 @@ import { InteriorFloor } from './Interior';
 import { useCityStore } from '@/city/store';
 import { PlazaBots } from './Bots';
 import { BuildingCustomModel } from './BuildingCustomModel';
+import { Logo3D } from './Logo3D';
 import { imageBlobUrl } from '@/lib/api';
 import { patchProject } from '@/city/api';
 import { GRID_SIZE, GRID_SPACING, plotWorldPosition } from './CityGrid';
@@ -1065,6 +1066,16 @@ export function ProjectBuilding({
           </mesh>
         </group>
       )}
+
+      {/* ── Rooftop Parapet 3D Neon Project Sign ── */}
+      <Logo3D
+        text={projectDisplayName(project)}
+        svgMarkup={b.logo && b.logo.trim().startsWith('<svg') ? b.logo : undefined}
+        color={accent}
+        scale={Math.min(0.4, (spec.width * 0.7) / Math.max(3, projectDisplayName(project).length * 0.65))}
+        position={[0, spec.height + 0.72, spec.depth / 2 - 0.02]}
+        backing
+      />
     </group>
   ) : (
     <group rotation={[0, rot, 0]}>
