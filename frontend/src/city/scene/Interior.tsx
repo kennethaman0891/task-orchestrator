@@ -8,12 +8,14 @@ import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { Html } from '@react-three/drei';
 import type { AgentBot, FloorSpec, Project, FloorPlanFloor, FloorPlanObject, TerminalCar } from '@/city/types';
-import { AgentBots } from './Bots';
 import { themeById } from '@/city/themes';
 import { useBuildingMaterials } from './archetypes';
 import { useProjectFloorPlan, generateFallbackFloorPlan } from '@/city/utils/projectScanner';
 import { useCityStore } from '@/city/store';
 import { plotWorldPosition } from './CityGrid';
+import { Logo3D } from './Logo3D';
+import { BuildingCustomModel } from './BuildingCustomModel';
+import { FloorPlanObjectRenderer, type FloorPlanRenderContext } from './interior/objectRegistry';
 
 export function floorName(p: Project, index: number): string {
   const f = p.floors?.[index];
@@ -147,143 +149,6 @@ function makeFloorTexture(
   tex.repeat.set(2, 2);
   tex.needsUpdate = true;
   return tex;
-}
-
-/** Draws live syntax-colored code or live terminal feed onto a workstation monitor canvas */
-function drawWorkstationMonitor(
-  canvas: HTMLCanvasElement,
-  opts: {
-    accentColor: string;
-    fileName: string;
-    codeLines: string[];
-    liveCar?: TerminalCar | null;
-    liveAgent?: AgentBot | null;
-    tick: number;
-    monitorIndex: number;
-  },
-) {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const W = canvas.width;
-  const H = canvas.height;
-
-  // Deep IDE background
-  ctx.fillStyle = '#090d16';
-  ctx.fillRect(0, 0, W, H);
-
-  // Top IDE Tab Bar
-  ctx.fillStyle = '#111827';
-  ctx.fillRect(0, 0, W, 38);
-  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(0, 38);
-  ctx.lineTo(W, 38);
-  ctx.stroke();
-
-  // macOS traffic lights
-  ctx.fillStyle = '#ef4444'; ctx.beginPath(); ctx.arc(20, 19, 5, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#f59e0b'; ctx.beginPath(); ctx.arc(36, 19, 5, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#10b981'; ctx.beginPath(); ctx.arc(52, 19, 5, 0, Math.PI * 2); ctx.fill();
-
-  // Active tab pill
-  ctx.fillStyle = '#1e293b';
-  ctx.fillRect(74, 6, 260, 32);
-  ctx.fillStyle = opts.accentColor || '#38bdf8';
-  ctx.fillRect(74, 6, 260, 2.5);
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 14px ui-monospace, SFMono-Regular, Menlo, monospace';
-  const shortFile = opts.fileName.split('/').pop() || 'App.tsx';
-  ctx.fillText(shortFile, 90, 27);
-
-  // Live indicator badge on right of tab bar
-  const isLive = Boolean(opts.liveCar || opts.liveAgent);
-  ctx.fillStyle = isLive ? 'rgba(16, 185, 129, 0.18)' : 'rgba(56, 189, 248, 0.15)';
-  ctx.fillRect(W - 175, 8, 160, 22);
-  ctx.fillStyle = isLive ? '#34d399' : '#38bdf8';
-  ctx.beginPath();
-  ctx.arc(W - 160, 19, 4, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.font = 'bold 11px ui-monospace, monospace';
-  ctx.fillText(isLive ? 'LIVE PTY CONNECTED' : 'VITE HMR ACTIVE', W - 148, 23);
-
-  // Code lines area
-  const lines =
-    opts.codeLines && opts.codeLines.length > 0
-      ? opts.codeLines
-      : [
-          '// Live Workspace Source Module',
-          'export function WorkspaceModule() {',
-          '  const state = useCityStore();',
-          '  return <InteractiveViewport state={state} />;',
-          '}',
-        ];
-
-  ctx.font = '14px ui-monospace, SFMono-Regular, Menlo, monospace';
-  const maxLines = Math.min(9, lines.length);
-  const activeCursorLine = opts.tick % Math.max(1, maxLines);
-
-  for (let l = 0; l < maxLines; l++) {
-    const y = 68 + l * 24;
-    if (l === activeCursorLine) {
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
-      ctx.fillRect(0, y - 16, W, 22);
-    }
-
-    // Line number
-    ctx.fillStyle = l === activeCursorLine ? '#38bdf8' : '#475569';
-    ctx.fillText(String(l + 1).padStart(2, '0'), 16, y);
-
-    const text = lines[l] || '';
-    if (text.trim().startsWith('//') || text.trim().startsWith('#')) {
-      ctx.fillStyle = '#64748b';
-    } else if (/(import|export|from|return|async|await|def|fn|const|let|function)/.test(text)) {
-      ctx.fillStyle = '#c084fc';
-    } else if (text.includes('(') || text.includes('=') || text.includes('<')) {
-      ctx.fillStyle = '#38bdf8';
-    } else {
-      ctx.fillStyle = '#e2e8f0';
-    }
-    const clipped = text.slice(0, 56);
-    ctx.fillText(clipped, 54, y);
-
-    // Blinking cursor on active line
-    if (l === activeCursorLine && opts.tick % 2 === 0) {
-      const cursorX = 54 + Math.min(clipped.length, 48) * 8.4;
-      ctx.fillStyle = opts.accentColor || '#38bdf8';
-      ctx.fillRect(cursorX, y - 13, 8, 16);
-    }
-  }
-
-  // Bottom Live Terminal Dock inside the monitor
-  const termY = H - 72;
-  ctx.fillStyle = '#050811';
-  ctx.fillRect(0, termY, W, 72);
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
-  ctx.beginPath();
-  ctx.moveTo(0, termY);
-  ctx.lineTo(W, termY);
-  ctx.stroke();
-
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = 'bold 11px ui-monospace, monospace';
-  const termHeader = opts.liveCar
-    ? `TERMINAL · ${opts.liveCar.name.toUpperCase()} (${opts.liveCar.cli || 'zsh'})`
-    : `TERMINAL · ${opts.fileName}`;
-  ctx.fillText(termHeader.slice(0, 62), 16, termY + 20);
-
-  ctx.fillStyle = '#22c55e';
-  ctx.font = '12px ui-monospace, monospace';
-  const taskLine =
-    opts.liveCar?.currentTask?.description ||
-    opts.liveAgent?.currentTask ||
-    `$ watching ${shortFile} · 0 errors · synced`;
-  ctx.fillText(`❯ ${taskLine.slice(0, 60)}`, 16, termY + 42);
-
-  ctx.fillStyle = '#64748b';
-  ctx.font = '11px ui-monospace, monospace';
-  const timeStr = new Date().toLocaleTimeString();
-  ctx.fillText(`UTF-8 · TypeScript React ·Synced ${timeStr}`, 16, termY + 62);
 }
 
 /** Draws the Back-Wall Live Command & Telemetry Center onto a 1024x512 canvas */
@@ -699,74 +564,19 @@ export function InteriorFloor({
   const accent = activePlanFloor.accentColor || b.accentColor || theme.accent;
   const mats = useBuildingMaterials(facade, theme.facadeDark, theme.glass, accent);
 
-  // Resolve objects for all 4 zones so EVERY floor has complete, working 3D stations
-  const workstationObj: FloorPlanObject = useMemo(() => {
-    const found = activePlanFloor.objects?.find(
-      (o) => o.type === 'workstation' || o.type === 'agent_console' || o.type === 'pipeline_station',
-    );
-    if (found) return { ...found, type: 'workstation' };
-    return {
-      id: `floor_${floorIndex}_workstation`,
-      type: 'workstation',
-      title: `${activePlanFloor.name} Workstation`,
-      position: [-width * 0.23, 0.16, depth * 0.08],
-      file: `${activePlanFloor.folder || 'src'}/index.ts`,
-      file2: `${activePlanFloor.folder || 'src'}/module.ts`,
-      codeLines1: [
-        `// ${project.name} — ${activePlanFloor.name}`,
-        `export const floorRole = "${activePlanFloor.role}";`,
-        `export function initFloor() { return true; }`,
-      ],
-      status: 'Live Sync Active · 0 Errors',
-    };
-  }, [activePlanFloor, floorIndex, width, depth, project.name]);
-
-  const serverObj: FloorPlanObject = useMemo(() => {
-    const found = activePlanFloor.objects?.find(
-      (o) => o.type === 'server_pod' || o.type === 'database_pod' || o.type === 'component_gallery',
-    );
-    if (found) return { ...found, type: 'server_pod' };
-    return {
-      id: `floor_${floorIndex}_server_pod`,
-      type: 'server_pod',
-      title: '42U Infrastructure & Service Cluster',
-      position: [width * 0.34, 0.18, -depth * 0.30],
-      endpoints: ['/api/projects', '/api/terminals', '/api/files', '/ws'],
-      details: `Dedicated service rack for ${activePlanFloor.name} (/${activePlanFloor.folder})`,
-      status: 'Online · Port 8765 Healthy',
-    };
-  }, [activePlanFloor, floorIndex, width, depth]);
+  // Resolve dynamic objects for this floor (with deterministic fallback if empty)
+  const fallbackFloor = fallbackPlan.floors[floorIndex] || fallbackPlan.floors[0];
+  const floorObjects: FloorPlanObject[] = useMemo(() => {
+    if (activePlanFloor.objects && activePlanFloor.objects.length > 0) {
+      return activePlanFloor.objects;
+    }
+    return fallbackFloor.objects || [];
+  }, [activePlanFloor.objects, fallbackFloor.objects]);
 
   const blueprintObj = useMemo(
-    () => activePlanFloor.objects?.find((o) => o.type === 'blueprint_board') || null,
-    [activePlanFloor],
+    () => floorObjects.find((o) => o.type === 'blueprint_board') || null,
+    [floorObjects],
   );
-
-  const previewObj: FloorPlanObject = useMemo(() => {
-    const found = activePlanFloor.objects?.find((o) => o.type === 'preview_billboard');
-    if (found) return found;
-    return {
-      id: `floor_${floorIndex}_preview`,
-      type: 'preview_billboard',
-      title: `Live ${activePlanFloor.name} Viewport`,
-      position: [width * 0.27, 0.16, -depth * 0.02],
-      details: `Live workspace monitor for ${project.name} · ${activePlanFloor.role}`,
-      status: `${liveProjectCars.length} Terminals · 60 FPS`,
-    };
-  }, [activePlanFloor, floorIndex, width, depth, project.name, liveProjectCars.length]);
-
-  const loungeObj: FloorPlanObject = useMemo(() => {
-    const found = activePlanFloor.objects?.find((o) => o.type === 'lounge');
-    if (found) return found;
-    return {
-      id: `floor_${floorIndex}_strategy_hub`,
-      type: 'lounge',
-      title: 'Executive Strategy & Agent Standup Lounge',
-      position: [width * 0.24, 0.16, depth * 0.25],
-      status: `${liveProjectAgents.length} Agents Synced · Ready`,
-      details: 'Autonomous Agent Standup, Sprint Retrospectives & Architecture Decisions',
-    };
-  }, [activePlanFloor, floorIndex, width, depth, liveProjectAgents.length]);
 
   const telemetryObj: FloorPlanObject = useMemo(
     () =>
@@ -782,8 +592,6 @@ export function InteriorFloor({
   );
 
   // Live Canvas Refs for real-time redrawing
-  const codeCanvas1Ref = useRef<HTMLCanvasElement | null>(null);
-  const codeCanvas2Ref = useRef<HTMLCanvasElement | null>(null);
   const telemetryCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -791,11 +599,6 @@ export function InteriorFloor({
   const backWallGroupRef = useRef<THREE.Group>(null);
   const leftWallFullRef = useRef<THREE.Group>(null);
   const rightWallFullRef = useRef<THREE.Group>(null);
-
-  // Blinking server LEDs
-  const ledRef1 = useRef<THREE.Mesh>(null);
-  const ledRef2 = useRef<THREE.Mesh>(null);
-  const ledRef3 = useRef<THREE.Mesh>(null);
 
   // Live FPS & waveform tracking
   const frameCountRef = useRef(0);
@@ -807,16 +610,6 @@ export function InteriorFloor({
   const materials = useMemo(() => {
     const floorMap = makeFloorTexture(activePlanFloor.floorStyle || 'oak', accent);
 
-    const c1 = document.createElement('canvas');
-    c1.width = 1024;
-    c1.height = 512;
-    codeCanvas1Ref.current = c1;
-
-    const c2 = document.createElement('canvas');
-    c2.width = 1024;
-    c2.height = 512;
-    codeCanvas2Ref.current = c2;
-
     const cTel = document.createElement('canvas');
     cTel.width = 1024;
     cTel.height = 512;
@@ -827,10 +620,6 @@ export function InteriorFloor({
     cPrev.height = 560;
     previewCanvasRef.current = cPrev;
 
-    const codeMap1 = new THREE.CanvasTexture(c1);
-    codeMap1.colorSpace = THREE.SRGBColorSpace;
-    const codeMap2 = new THREE.CanvasTexture(c2);
-    codeMap2.colorSpace = THREE.SRGBColorSpace;
     const telemetryMap = new THREE.CanvasTexture(cTel);
     telemetryMap.colorSpace = THREE.SRGBColorSpace;
     const previewMap = new THREE.CanvasTexture(cPrev);
@@ -838,8 +627,6 @@ export function InteriorFloor({
 
     return {
       floorMap,
-      codeMap1,
-      codeMap2,
       telemetryMap,
       previewMap,
       floorMesh: new THREE.MeshStandardMaterial({
@@ -918,20 +705,6 @@ export function InteriorFloor({
         color: '#0f172a',
         roughness: 0.25,
         metalness: 0.85,
-      }),
-      codeDisplay1: new THREE.MeshStandardMaterial({
-        map: codeMap1,
-        emissive: new THREE.Color('#ffffff'),
-        emissiveMap: codeMap1,
-        emissiveIntensity: 0.92,
-        roughness: 0.15,
-      }),
-      codeDisplay2: new THREE.MeshStandardMaterial({
-        map: codeMap2,
-        emissive: new THREE.Color('#ffffff'),
-        emissiveMap: codeMap2,
-        emissiveIntensity: 0.92,
-        roughness: 0.15,
       }),
       previewDisplay: new THREE.MeshStandardMaterial({
         map: previewMap,
@@ -1021,33 +794,8 @@ export function InteriorFloor({
     };
   }, [activePlanFloor.floorStyle, activePlanFloor.wallStyle, accent]);
 
-  // Helper to redraw all 4 live canvases
+  // Helper to redraw live telemetry & preview canvases
   const refreshLiveScreens = () => {
-    const tick = tickRef.current;
-    if (codeCanvas1Ref.current) {
-      drawWorkstationMonitor(codeCanvas1Ref.current, {
-        accentColor: accent,
-        fileName: workstationObj.file || 'frontend/src/city/CityView.tsx',
-        codeLines: workstationObj.codeLines1 || [],
-        liveCar: liveProjectCars[0] || null,
-        liveAgent: liveProjectAgents[0] || null,
-        tick,
-        monitorIndex: 0,
-      });
-      materials.codeMap1.needsUpdate = true;
-    }
-    if (codeCanvas2Ref.current) {
-      drawWorkstationMonitor(codeCanvas2Ref.current, {
-        accentColor: '#38bdf8',
-        fileName: workstationObj.file2 || 'frontend/src/city/scene/Interior.tsx',
-        codeLines: workstationObj.codeLines2 || workstationObj.codeLines1 || [],
-        liveCar: liveProjectCars[1] || liveProjectCars[0] || null,
-        liveAgent: liveProjectAgents[1] || liveProjectAgents[0] || null,
-        tick: tick + 1,
-        monitorIndex: 1,
-      });
-      materials.codeMap2.needsUpdate = true;
-    }
     if (telemetryCanvasRef.current) {
       drawLiveTelemetryWall(telemetryCanvasRef.current, {
         projectName: project.name || 'Workspace',
@@ -1059,7 +807,7 @@ export function InteriorFloor({
         waveHistory: waveHistoryRef.current,
         agentCount: liveProjectAgents.length,
         terminalCount: liveProjectCars.length,
-        fileCount: activePlanFloor.objects?.length || 4,
+        fileCount: floorObjects.length,
         isBlueprint: Boolean(blueprintObj),
         docs: blueprintObj?.docs || ['ARCHITECTURE.md', 'README.md'],
       });
@@ -1075,7 +823,7 @@ export function InteriorFloor({
         accentColor: accent,
         cars: liveProjectCars,
         agents: liveProjectAgents,
-        objects: activePlanFloor.objects || [],
+        objects: floorObjects,
         fps: measuredFpsRef.current,
       });
       materials.previewMap.needsUpdate = true;
@@ -1086,14 +834,12 @@ export function InteriorFloor({
   useEffect(() => {
     refreshLiveScreens();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePlanFloor, workstationObj, blueprintObj, liveProjectCars, liveProjectAgents, accent, project.name]);
+  }, [activePlanFloor, floorObjects, blueprintObj, liveProjectCars, liveProjectAgents, accent, project.name]);
 
   useEffect(() => {
     const bag = materials;
     return () => {
       bag.floorMap.dispose();
-      bag.codeMap1.dispose();
-      bag.codeMap2.dispose();
       bag.previewMap.dispose();
       bag.telemetryMap.dispose();
       bag.floorMesh.dispose();
@@ -1105,20 +851,6 @@ export function InteriorFloor({
   useFrame(({ clock, camera }) => {
     const t = clock.elapsedTime;
     frameCountRef.current += 1;
-
-    // Blinking server LEDs
-    if (ledRef1.current) {
-      (ledRef1.current.material as THREE.MeshStandardMaterial).emissiveIntensity =
-        Math.sin(t * 8) > 0.1 ? 2.5 : 0.3;
-    }
-    if (ledRef2.current) {
-      (ledRef2.current.material as THREE.MeshStandardMaterial).emissiveIntensity =
-        Math.cos(t * 6 + 1.2) > 0.2 ? 2.2 : 0.2;
-    }
-    if (ledRef3.current) {
-      (ledRef3.current.material as THREE.MeshStandardMaterial).emissiveIntensity =
-        Math.sin(t * 11 + 2.5) > 0.3 ? 2.8 : 0.4;
-    }
 
     // Smart Camera-Aware 360° Cutaway Walls:
     // Any wall between the camera and the room center automatically drops down in dollhouse/360° mode
@@ -1152,10 +884,8 @@ export function InteriorFloor({
   });
 
   const Y = floorIndex * floorH;
-  const deskX1 = -width * 0.23;
-  const deskZ = depth * 0.08;
 
-  // Interactive hover state
+  // Interactive hover state (for telemetry wall)
   const [hoveredObjectId, setHoveredObjectId] = useState<string | null>(null);
 
   const handlePointerOver = (objId: string) => {
@@ -1167,8 +897,28 @@ export function InteriorFloor({
     document.body.style.cursor = 'auto';
   };
 
-  const devAgents = liveProjectAgents.slice(0, 2);
-  const loungeAgents = liveProjectAgents.slice(2, 4);
+  const devAgents = useMemo(() => liveProjectAgents.slice(0, 2), [liveProjectAgents]);
+  const loungeAgents = useMemo(() => liveProjectAgents.slice(2, 4), [liveProjectAgents]);
+
+  const isSvgLogo = Boolean(b.logo && b.logo.trim().startsWith('<svg'));
+
+  const renderContext = useMemo<FloorPlanRenderContext>(
+    () => ({
+      accentColor: accent,
+      fittedWidth: width,
+      fittedDepth: depth,
+      onInspect: setActiveObjectInspection,
+      devAgents,
+      loungeAgents,
+      previewMaterial: materials.previewDisplay,
+      bezelMaterial: materials.screenBezel,
+      frameMaterial: materials.interiorFrame,
+      coveGlowMaterial: materials.coveGlow,
+      ledGreenMaterial: materials.ledGreen,
+      legMaterial: materials.deskLegs,
+    }),
+    [accent, width, depth, setActiveObjectInspection, devAgents, loungeAgents, materials],
+  );
 
   return (
     <group position={[0, Y, 0]}>
@@ -1303,423 +1053,41 @@ export function InteriorFloor({
             <mesh position={[0, floorH / 2, 0]} material={materials.wallStudio}>
               <boxGeometry args={[0.12, floorH, depth - 0.14]} />
             </mesh>
+            {/* 3D Neon / Extruded Project Logo mounted on the right cutaway wall */}
+            {side === 1 && (
+              <Logo3D
+                text={project.name}
+                svgMarkup={isSvgLogo ? b.logo! : undefined}
+                color={accent}
+                scale={0.3}
+                position={[-0.1, floorH * 0.56, 0]}
+                rotation={[0, -Math.PI / 2, 0]}
+                backing
+              />
+            )}
           </group>
         </group>
       ))}
 
-      {/* ── ZONE 1: Interactive Dual-Monitor Developer Workstation (Left Side) ── */}
-      <group
-        position={[deskX1, 0.14, deskZ]}
-        onPointerOver={(e) => {
-          e.stopPropagation();
-          handlePointerOver(workstationObj.id);
-        }}
-        onPointerOut={handlePointerOut}
-        onClick={(e) => {
-          e.stopPropagation();
-          setActiveObjectInspection(workstationObj);
-        }}
-      >
-        {/* Woven Slate Area Rug with Subtle Contrast Border */}
-        <mesh position={[0, 0.004, 0.08]} receiveShadow material={materials.rugBorder}>
-          <boxGeometry args={[width * 0.43, 0.008, depth * 0.48]} />
-        </mesh>
-        <mesh position={[0, 0.009, 0.08]} receiveShadow material={materials.rugWork}>
-          <boxGeometry args={[width * 0.41, 0.008, depth * 0.46]} />
-        </mesh>
+      {/* ── 5. Dynamic FloorPlan Objects (All 9 FloorPlanObjectTypes via objectRegistry) ── */}
+      {floorObjects.map((obj) => (
+        <FloorPlanObjectRenderer key={obj.id} obj={obj} ctx={renderContext} />
+      ))}
 
-        {/* Warm American Walnut Desk Top (High Contrast Against Slate Rug!) */}
-        <mesh position={[0, 0.42, 0]} material={materials.deskTop} castShadow receiveShadow>
-          <boxGeometry args={[Math.min(3.3, width * 0.39), 0.055, 1.12]} />
-        </mesh>
-
-        {/* Brushed Silver Trestle Legs & Modesty Crossbar */}
-        {[-1.28, 1.28].map((lx) => (
-          <group key={`desk-leg-${lx}`} position={[lx, 0.21, 0]}>
-            <mesh material={materials.deskLegs} castShadow>
-              <boxGeometry args={[0.06, 0.42, 0.92]} />
-            </mesh>
-          </group>
-        ))}
-
-        {/* Dual High-DPI Ultrawide Monitors with Rear Articulated Arms */}
-        {[-0.68, 0.68].map((mx, mi) => (
-          <group
-            key={`monitor-${mi}`}
-            position={[mx, 0.45, -0.22]}
-            rotation={[0, mi === 0 ? 0.12 : -0.12, 0]}
-          >
-            {/* Rear Mounting Arm (Behind screen so nothing blocks display!) */}
-            <mesh position={[0, 0.18, -0.12]} material={materials.deskLegs}>
-              <cylinderGeometry args={[0.022, 0.028, 0.36, 12]} />
-            </mesh>
-            <mesh position={[0, 0.01, -0.12]} material={materials.deskLegs}>
-              <boxGeometry args={[0.22, 0.02, 0.18]} />
-            </mesh>
-            {/* Monitor Bezel */}
-            <mesh position={[0, 0.38, 0]} material={materials.screenBezel} castShadow>
-              <boxGeometry args={[1.12, 0.62, 0.03]} />
-            </mesh>
-            {/* Live Code & Terminal Display */}
-            <mesh
-              position={[0, 0.38, 0.018]}
-              material={mi === 0 ? materials.codeDisplay1 : materials.codeDisplay2}
-            >
-              <planeGeometry args={[1.06, 0.56]} />
-            </mesh>
-          </group>
-        ))}
-
-        {/* Keyboards, Mice & Desk Lamp */}
-        {[-0.68, 0.68].map((kx, ki) => (
-          <group key={`kb-${ki}`} position={[kx, 0.455, 0.18]}>
-            {/* Desk Mat */}
-            <mesh position={[0, -0.004, 0]} material={materials.wallWainscot}>
-              <boxGeometry args={[0.62, 0.006, 0.26]} />
-            </mesh>
-            {/* Mechanical Keyboard */}
-            <mesh position={[-0.05, 0.008, 0]} material={materials.screenBezel}>
-              <boxGeometry args={[0.38, 0.016, 0.14]} />
-            </mesh>
-            {/* Glowing Keycap Strip */}
-            <mesh position={[-0.05, 0.017, 0]} material={materials.coveGlow}>
-              <boxGeometry args={[0.34, 0.004, 0.1]} />
-            </mesh>
-            {/* Wireless Mouse */}
-            <mesh position={[0.21, 0.008, 0.02]} material={materials.chairMetal}>
-              <boxGeometry args={[0.06, 0.016, 0.095]} />
-            </mesh>
-          </group>
-        ))}
-
-        {/* Ergonomic Studio Chairs with Lumbar Backrests, Armrests & Chrome Bases */}
-        {[-0.68, 0.68].map((cx, ci) => (
-          <group key={`chair-${ci}`} position={[cx, 0, 0.58]}>
-            {/* Brushed Aluminum 5-Star Base Disc */}
-            <mesh position={[0, 0.03, 0]} material={materials.chairMetal}>
-              <cylinderGeometry args={[0.24, 0.24, 0.025, 16]} />
-            </mesh>
-            {/* Pneumatic Cylinder */}
-            <mesh position={[0, 0.15, 0]} material={materials.chairMetal}>
-              <cylinderGeometry args={[0.028, 0.028, 0.22, 12]} />
-            </mesh>
-            {/* Contoured Seat Cushion */}
-            <mesh position={[0, 0.27, 0]} material={materials.chairMesh} castShadow>
-              <boxGeometry args={[0.46, 0.065, 0.44]} />
-            </mesh>
-            {/* Armrests */}
-            {[-0.24, 0.24].map((ax) => (
-              <mesh key={`arm-${ax}`} position={[ax, 0.39, 0.02]} material={materials.chairMetal}>
-                <boxGeometry args={[0.035, 0.18, 0.26]} />
-              </mesh>
-            ))}
-            {/* Backrest & Headrest */}
-            <mesh position={[0, 0.56, 0.20]} rotation={[-0.1, 0, 0]} material={materials.chairMesh} castShadow>
-              <boxGeometry args={[0.44, 0.52, 0.045]} />
-            </mesh>
-            <mesh position={[0, 0.86, 0.23]} rotation={[-0.05, 0, 0]} material={materials.chairMesh}>
-              <boxGeometry args={[0.28, 0.14, 0.04]} />
-            </mesh>
-          </group>
-        ))}
-
-        {/* Warm Task Light over Workstation */}
-        <pointLight position={[0, 1.25, 0]} color="#e0f2fe" intensity={1.1} distance={3.5} />
-
-        {/* Live Agent Bots Stationed at Workstations */}
-        <group position={[0, 0.32, 0.58]}>
-          <AgentBots bots={devAgents} small />
+      {/* ── 6. Custom 3D Model Showcase Pedestal (if enabled in BuildingConfig) ── */}
+      {b.customModel3d?.enabled && b.customModel3d?.imageUrl && (
+        <group position={[-width * 0.36, 0.14, depth * 0.32]} scale={0.34}>
+          <mesh position={[0, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]} material={materials.coveGlow}>
+            <ringGeometry args={[1.9, 2.25, 32]} />
+          </mesh>
+          <BuildingCustomModel
+            config={{ ...b.customModel3d, placement: 'rooftop', scale: 1 }}
+            spec={{ width: 2, height: -1.4, depth: 2, slabs: 1, feature: 'parapet', floorH }}
+            accentColor={accent}
+            isNight
+          />
         </group>
-
-        {hoveredObjectId === workstationObj.id && (
-          <Html position={[0, 1.25, 0]} center distanceFactor={10} style={{ pointerEvents: 'none' }}>
-            <div
-              style={{
-                background: 'rgba(9, 13, 22, 0.95)',
-                border: '1px solid #38bdf8',
-                borderRadius: 8,
-                padding: '4px 10px',
-                color: '#f8fafc',
-                fontSize: 11,
-                fontWeight: 700,
-                whiteSpace: 'nowrap',
-                boxShadow: '0 6px 20px rgba(0,0,0,0.6)',
-              }}
-            >
-              {workstationObj.title} · Click to View Live Code
-            </div>
-          </Html>
-        )}
-      </group>
-
-      {/* ── ZONE 2: 42U Server & Cloud Infrastructure Pod (Rear-Right) ── */}
-      <group
-        position={[width * 0.35, 0.15, -depth * 0.31]}
-        rotation={[0, -0.28, 0]}
-        onPointerOver={(e) => {
-          e.stopPropagation();
-          handlePointerOver(serverObj.id);
-        }}
-        onPointerOut={handlePointerOut}
-        onClick={(e) => {
-          e.stopPropagation();
-          setActiveObjectInspection(serverObj);
-        }}
-      >
-        {/* Raised Data Center Plinth */}
-        <mesh position={[0, 0.01, 0]} receiveShadow material={materials.tileServer}>
-          <boxGeometry args={[1.18, 0.03, 1.12]} />
-        </mesh>
-
-        {/* 42U Server Rack Cabinet */}
-        <mesh position={[0, 0.78, 0]} material={materials.serverChassis} castShadow receiveShadow>
-          <boxGeometry args={[0.92, 1.52, 0.86]} />
-        </mesh>
-        {/* Smoked Glass Door */}
-        <mesh position={[0, 0.78, 0.44]} material={materials.interiorGlass}>
-          <planeGeometry args={[0.84, 1.44]} />
-        </mesh>
-        {/* Server Blades */}
-        {Array.from({ length: 6 }, (_, si) => (
-          <mesh key={`blade-${si}`} position={[0, 0.24 + si * 0.21, 0.22]} material={mats.trim}>
-            <boxGeometry args={[0.8, 0.14, 0.42]} />
-          </mesh>
-        ))}
-        {/* Pulsing Status Activity LEDs */}
-        <mesh ref={ledRef1} position={[-0.28, 1.22, 0.45]} material={materials.ledGreen}>
-          <sphereGeometry args={[0.022, 8, 8]} />
-        </mesh>
-        <mesh ref={ledRef2} position={[-0.22, 1.22, 0.45]} material={materials.ledAmber}>
-          <sphereGeometry args={[0.022, 8, 8]} />
-        </mesh>
-        <mesh ref={ledRef3} position={[-0.16, 1.22, 0.45]} material={materials.ledBlue}>
-          <sphereGeometry args={[0.022, 8, 8]} />
-        </mesh>
-
-        {hoveredObjectId === serverObj.id && (
-          <Html position={[0, 1.72, 0]} center distanceFactor={10} style={{ pointerEvents: 'none' }}>
-            <div
-              style={{
-                background: 'rgba(9, 13, 22, 0.95)',
-                border: '1px solid #10b981',
-                borderRadius: 8,
-                padding: '4px 10px',
-                color: '#f8fafc',
-                fontSize: 11,
-                fontWeight: 700,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {serverObj.title} · Click to Inspect Endpoints
-            </div>
-          </Html>
-        )}
-      </group>
-
-      {/* ── ZONE 3: Live Application & Terminal Preview Display (Right Side — Zero Pole Obstruction!) ── */}
-      <group
-        position={[width * 0.26, 0.14, -depth * 0.04]}
-        rotation={[0, -0.38, 0]}
-        onPointerOver={(e) => {
-          e.stopPropagation();
-          handlePointerOver(previewObj.id);
-        }}
-        onPointerOut={handlePointerOut}
-        onClick={(e) => {
-          e.stopPropagation();
-          setActiveObjectInspection(previewObj);
-        }}
-      >
-        {/* Heavy Architectural Floor Base Plate */}
-        <mesh position={[0, 0.015, -0.06]} material={materials.interiorFrame} receiveShadow>
-          <boxGeometry args={[1.3, 0.03, 0.46]} />
-        </mesh>
-        {/* Dual Rear Support Columns (Positioned BEHIND the display and stopping at bottom bezel!) */}
-        {[-0.45, 0.45].map((px) => (
-          <mesh key={`stand-col-${px}`} position={[px, 0.36, -0.08]} material={materials.deskLegs} castShadow>
-            <cylinderGeometry args={[0.032, 0.038, 0.68, 12]} />
-          </mesh>
-        ))}
-
-        {/* Ultra-Thin Metallic Display Frame */}
-        <mesh position={[0, 1.24, 0]} material={materials.screenBezel} castShadow>
-          <boxGeometry args={[2.32, 1.28, 0.05]} />
-        </mesh>
-        {/* Subtle Glowing Rim */}
-        <mesh
-          position={[0, 1.24, -0.01]}
-          material={hoveredObjectId === previewObj.id ? materials.ledGreen : materials.coveGlow}
-        >
-          <boxGeometry args={[2.36, 1.32, 0.025]} />
-        </mesh>
-        {/* Live High-DPI Application & Terminal Viewport Display (Front Face completely clear!) */}
-        <mesh position={[0, 1.24, 0.03]} material={materials.previewDisplay}>
-          <planeGeometry args={[2.22, 1.18]} />
-        </mesh>
-
-        {hoveredObjectId === previewObj.id && (
-          <Html position={[0, 2.02, 0]} center distanceFactor={10} style={{ pointerEvents: 'none' }}>
-            <div
-              style={{
-                background: 'rgba(9, 13, 22, 0.95)',
-                border: '1px solid #38bdf8',
-                borderRadius: 8,
-                padding: '4px 10px',
-                color: '#f8fafc',
-                fontSize: 11,
-                fontWeight: 700,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {previewObj.title} · Click to Open Live Viewport
-            </div>
-          </Html>
-        )}
-      </group>
-
-      {/* ── ZONE 4: Executive Strategy & Agent Collaboration Lounge (Front-Right — Zero Clipping!) ── */}
-      <group
-        position={[width * 0.24, 0.14, depth * 0.25]}
-        onPointerOver={(e) => {
-          e.stopPropagation();
-          handlePointerOver(loungeObj.id);
-        }}
-        onPointerOut={handlePointerOut}
-        onClick={(e) => {
-          e.stopPropagation();
-          setActiveObjectInspection(loungeObj);
-        }}
-      >
-        {/* Soft Woven Lounge Rug */}
-        <mesh position={[0, 0.005, 0.08]} receiveShadow material={materials.rugBorder}>
-          <boxGeometry args={[width * 0.39, 0.008, depth * 0.40]} />
-        </mesh>
-        <mesh position={[0, 0.01, 0.08]} receiveShadow material={materials.rugLounge}>
-          <boxGeometry args={[width * 0.37, 0.008, depth * 0.38]} />
-        </mesh>
-
-        {/* L-Shaped Cognac Leather Sectional Sofa (Positioned cleanly at z = -0.22) */}
-        <group position={[-0.08, 0, -0.22]}>
-          {/* Main Walnut Plinth */}
-          <mesh position={[0, 0.045, 0]} material={materials.loungeWood} castShadow>
-            <boxGeometry args={[1.54, 0.07, 0.64]} />
-          </mesh>
-          {/* Chaise Walnut Plinth */}
-          <mesh position={[0.49, 0.045, 0.62]} material={materials.loungeWood} castShadow>
-            <boxGeometry args={[0.56, 0.07, 0.62]} />
-          </mesh>
-
-          {/* Main Seat Cushion (z spans -0.30 to +0.30 in local group -> -0.52 to +0.08 in lounge group) */}
-          <mesh position={[0, 0.16, 0]} material={materials.loungeLeather} castShadow receiveShadow>
-            <boxGeometry args={[1.5, 0.16, 0.60]} />
-          </mesh>
-          {/* Chaise Return Cushion (x spans +0.21 to +0.77, z spans +0.30 to +0.92 in local group) */}
-          <mesh position={[0.49, 0.16, 0.61]} material={materials.loungeLeather} castShadow receiveShadow>
-            <boxGeometry args={[0.54, 0.16, 0.62]} />
-          </mesh>
-
-          {/* Main Backrest */}
-          <mesh position={[0, 0.36, -0.24]} material={materials.loungeLeather} castShadow>
-            <boxGeometry args={[1.5, 0.28, 0.14]} />
-          </mesh>
-          {/* Left & Right Armrests */}
-          <mesh position={[-0.70, 0.28, 0]} material={materials.loungeLeather} castShadow>
-            <boxGeometry args={[0.12, 0.24, 0.60]} />
-          </mesh>
-          <mesh position={[0.72, 0.28, 0.30]} material={materials.loungeLeather} castShadow>
-            <boxGeometry args={[0.12, 0.24, 1.20]} />
-          </mesh>
-
-          {/* Accent Throw Pillows */}
-          <mesh position={[-0.50, 0.30, -0.10]} rotation={[0, 0.25, 0]} material={materials.loungePillow}>
-            <boxGeometry args={[0.24, 0.22, 0.08]} />
-          </mesh>
-          <mesh position={[0.46, 0.30, -0.10]} rotation={[0, -0.2, 0]} material={materials.screenBezel}>
-            <boxGeometry args={[0.24, 0.22, 0.08]} />
-          </mesh>
-        </group>
-
-        {/* Honed Carrara Marble Coffee Table — Placed cleanly in front of sofa at x = -0.38, z = 0.44 (ZERO CLIPPING!) */}
-        <group position={[-0.38, 0, 0.44]}>
-          <mesh position={[0, 0.22, 0]} material={materials.marble} castShadow receiveShadow>
-            <cylinderGeometry args={[0.26, 0.26, 0.032, 32]} />
-          </mesh>
-          {/* Brushed Brass Legs */}
-          {[
-            [-0.14, -0.12],
-            [0.14, -0.12],
-            [0, 0.15],
-          ].map(([lx, lz], li) => (
-            <mesh key={`t-leg-${li}`} position={[lx, 0.11, lz]} material={materials.brass}>
-              <cylinderGeometry args={[0.012, 0.008, 0.21, 10]} />
-            </mesh>
-          ))}
-          {/* Interactive Live Strategy Tablet on Table */}
-          <mesh position={[-0.04, 0.242, 0]} rotation={[0, 0.18, 0]} material={materials.telemetryDisplay}>
-            <boxGeometry args={[0.22, 0.01, 0.15]} />
-          </mesh>
-          {/* Ceramic Espresso Cup */}
-          <mesh position={[0.12, 0.255, 0.06]} material={materials.plantPot}>
-            <cylinderGeometry args={[0.025, 0.02, 0.042, 12]} />
-          </mesh>
-        </group>
-
-        {/* Architectural Multi-Stem Ficus Tree in Ribbed Ceramic Planter */}
-        <group position={[0.78, 0, -0.36]}>
-          {/* Ceramic Planter */}
-          <mesh position={[0, 0.18, 0]} material={materials.plantPot} castShadow>
-            <cylinderGeometry args={[0.16, 0.12, 0.34, 20]} />
-          </mesh>
-          {/* Soil Bed */}
-          <mesh position={[0, 0.34, 0]} material={materials.loungeWood}>
-            <cylinderGeometry args={[0.145, 0.145, 0.02, 16]} />
-          </mesh>
-          {/* Natural Woody Trunks */}
-          <mesh position={[0, 0.50, 0]} rotation={[0.08, 0, -0.06]} material={materials.loungeWood} castShadow>
-            <cylinderGeometry args={[0.022, 0.032, 0.38, 8]} />
-          </mesh>
-          <mesh position={[0.04, 0.54, 0.02]} rotation={[-0.1, 0, 0.14]} material={materials.loungeWood}>
-            <cylinderGeometry args={[0.016, 0.024, 0.32, 8]} />
-          </mesh>
-          {/* Layered Polyhedral Foliage Canopy */}
-          <mesh position={[-0.04, 0.72, 0]} material={materials.plantLeaf} castShadow>
-            <dodecahedronGeometry args={[0.18, 1]} />
-          </mesh>
-          <mesh position={[0.08, 0.78, 0.05]} material={materials.plantLeafLight} castShadow>
-            <dodecahedronGeometry args={[0.15, 1]} />
-          </mesh>
-          <mesh position={[0.0, 0.88, -0.03]} material={materials.plantLeaf} castShadow>
-            <dodecahedronGeometry args={[0.14, 1]} />
-          </mesh>
-        </group>
-
-        {/* Warm Ambient Lounge Point Light */}
-        <pointLight position={[-0.15, 1.2, 0.2]} color="#fef3c7" intensity={1.3} distance={3.8} />
-
-        {/* Live Bots in Lounge */}
-        <group position={[-0.15, 0.24, -0.22]}>
-          <AgentBots bots={loungeAgents} small />
-        </group>
-
-        {hoveredObjectId === loungeObj.id && (
-          <Html position={[-0.1, 1.05, 0.1]} center distanceFactor={10} style={{ pointerEvents: 'none' }}>
-            <div
-              style={{
-                background: 'rgba(9, 13, 22, 0.95)',
-                border: '1px solid #f59e0b',
-                borderRadius: 8,
-                padding: '4px 10px',
-                color: '#f8fafc',
-                fontSize: 11,
-                fontWeight: 700,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {loungeObj.title} · Click to Open Standup
-            </div>
-          </Html>
-        )}
-      </group>
+      )}
     </group>
   );
 }
