@@ -12,9 +12,13 @@ import shlex
 import socket
 import struct
 import subprocess
+import logging
+import secrets
 import sys
 import time
+import mimetypes
 import shutil
+import platform
 import urllib.error
 import urllib.request
 from urllib.parse import urlparse, urljoin, quote
@@ -36,6 +40,10 @@ else:
     fcntl = None  # type: ignore[misc]
     pty = None  # type: ignore[misc]
     termios = None  # type: ignore[misc]
+
+# Collab (remote collaboration) — stdlib + local modules
+from collab_store import get_collab_store
+from audit import get_audit_recorder, audit_event
 
 
 def _ensure_path_environment() -> None:
@@ -65,25 +73,82 @@ _ensure_path_environment()
 
 
 def _load_dotenv_file() -> None:
-    """Minimal .env loader (no dependency): reads KEY=VALUE lines from a .env
-    next to this file and fills any env vars that aren't already set."""
-    try:
-        env_path = Path(__file__).resolve().parent / ".env"
-        if not env_path.exists():
-            return
-        for line in env_path.read_text().splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
+    """Minimal .env loader: reads KEY=VALUE lines from .env files and fills any env vars."""
+    candidates = [
+        Path(__file__).resolve().parent / ".env",
+        Path.cwd() / "backend" / ".env",
+        Path.cwd() / ".env",
+        Path.home() / "VoiceFlow" / ".env",
+        Path.home() / ".tto" / ".env",
+    ]
+    for env_path in candidates:
+        try:
+            if not env_path.exists():
                 continue
-            key, _, val = line.partition("=")
-            key = key.strip()
-            if key and key not in os.environ:
-                os.environ[key] = val.strip().strip('"').strip("'")
-    except Exception:
-        pass
+            for line in env_path.read_text().splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, val = line.partition("=")
+                key = key.strip()
+                if key and key not in os.environ:
+                    os.environ[key] = val.strip().strip('"').strip("'")
+        except Exception:
+            pass
 
 
 _load_dotenv_file()
+
+# Desktop session token. The Tauri parent generates this and passes it in the
+# sidecar environment. A child cannot write the parent's environment, so a
+# direct `python main.py` launch mints a token for this process only.
+# Loopback clients must send it (header or `session_token` query). The value
+# is never returned by an HTTP route.
+def _load_session_token() -> str:
+    token = (os.environ.get("TTO_SESSION_TOKEN") or "").strip()
+    if not token:
+        token = secrets.token_urlsafe(32)
+        os.environ["TTO_SESSION_TOKEN"] = token
+        print(f"[security] Session token generated: {token[:8]}...", flush=True)
+    return token
+
+
+SESSION_TOKEN = _load_session_token()
+
+# Exact paths a loopback client may call without the session token.
+# `/api/health` stays open so the desktop health probe can identify the sidecar.
+_PUBLIC_API_PATHS = frozenset({
+    "/api/health",
+    "/api/version",
+    "/api/collab/login",
+    "/api/token-usage",
+})
+
+
+def _is_loopback_client(host: Optional[str]) -> bool:
+    """True for this machine and for Starlette's TestClient (`testclient`)."""
+    return (host or "") in ("127.0.0.1", "::1", "localhost", "testclient")
+
+
+def _session_token_ok(presented: Optional[str]) -> bool:
+    if not presented or not SESSION_TOKEN:
+        return False
+    try:
+        return secrets.compare_digest(presented, SESSION_TOKEN)
+    except Exception:
+        return False
+
+
+def _presented_session_token(headers, query) -> str:
+    # Header names cannot contain spaces. Uvicorn rejects
+    # "X-Task Orchestrator-Token" before the app runs, so the wire name is
+    # hyphenated. The spaced name is still read for in-process ASGI callers.
+    return (
+        headers.get("x-task-orchestrator-token")
+        or headers.get("x-task orchestrator-token")
+        or query.get("session_token")
+        or ""
+    )
 
 
 def _kill_pid(pid: int, force: bool = False):
@@ -171,17 +236,73 @@ _allowed_origins = set(_cors_origins)
 _cors_wildcard = "*" in _allowed_origins
 
 
-def _origin_allowed(origin: Optional[str]) -> bool:
+def _origin_allowed(origin: Optional[str], request_host: Optional[str] = None) -> bool:
     """Whether a browser Origin may talk to this server.
 
     Missing/empty Origin is allowed on purpose: native clients (the Rust relay,
     the Python agent, curl) send no Origin.  Browsers ALWAYS send Origin on
     cross-site requests, so a page on evil.com hitting localhost:8765 is
     rejected.  TTO_CORS_ORIGINS=* disables the check.
+
+    When LAN access is enabled, an origin is allowed only if its port is the
+    sidecar port and its host is the request Host or a literal IP. A name like
+    ``http://evil.example:8765`` is not accepted just because the port matches.
     """
     if _cors_wildcard or not origin:
         return True
-    return origin in _allowed_origins
+    if origin in _allowed_origins:
+        return True
+    try:
+        store = get_collab_store()
+        if not store.is_lan_allowed():
+            return False
+        parsed = urlparse(origin)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        origin_host = parsed.hostname
+        origin_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if origin_port != int(os.environ.get("TTO_PORT", "8765")):
+            return False
+        req_host = (request_host or "").split(":")[0].strip().lower()
+        # Bracketed IPv6 in the Host header: "[::1]:8765" → the split above is
+        # wrong; compare the hostname form as well.
+        req_name = (request_host or "").strip().lower()
+        if origin_host.lower() == req_host or f"[{origin_host.lower()}]" in req_name:
+            return True
+        try:
+            ipaddress.ip_address(origin_host)
+            return True
+        except ValueError:
+            return False
+    except Exception:
+        return False
+
+
+def _is_valid_host(host_header: Optional[str]) -> bool:
+    """Validate Host header to prevent DNS rebinding attacks.
+
+    Rejects requests where the Host header resolves to external or rebinding domains.
+    Allows localhost, 127.0.0.1, ::1, testserver, and *.localhost.
+    When LAN access is enabled in collab settings, numeric IP addresses are also permitted.
+    """
+    if not host_header:
+        return False
+    host = host_header.split(":")[0].strip().lower()
+    allowed_default = {"localhost", "127.0.0.1", "::1", "testserver"}
+    if host in allowed_default or host.endswith(".localhost"):
+        return True
+    try:
+        store = get_collab_store()
+        if store.is_lan_allowed():
+            import ipaddress
+            try:
+                ipaddress.ip_address(host)
+                return True
+            except ValueError:
+                pass
+    except Exception:
+        pass
+    return False
 
 
 app.add_middleware(
@@ -191,6 +312,30 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def _trusted_host_guard(request: Request, call_next):
+    """Enforce trusted host header to defend against DNS rebinding."""
+    host = request.headers.get("host")
+    if not _is_valid_host(host):
+        return JSONResponse({"detail": "invalid host header"}, status_code=400)
+    return await call_next(request)
+# Security headers middleware
+@app.middleware("http")
+async def _security_headers_middleware(request: Request, call_next):
+    """Add security headers and prevent stale WebKit caching on API responses."""
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    if request.url.path.startswith("/api/") and "Cache-Control" not in response.headers:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
 
 
 @app.middleware("http")
@@ -205,20 +350,103 @@ async def _origin_guard(request: Request, call_next):
     Requests with no Origin (native clients) always pass.
     """
     if request.method not in ("GET", "HEAD", "OPTIONS"):
-        if not _origin_allowed(request.headers.get("origin")):
+        if not _origin_allowed(request.headers.get("origin"), request.headers.get("host")):
             return JSONResponse({"detail": "origin not allowed"}, status_code=403)
     return await call_next(request)
 
 
+# Collab: Token auth middleware for non-loopback API requests
+# This runs AFTER origin guard so origin is already validated
+@app.middleware("http")
+async def _collab_auth_middleware(request: Request, call_next):
+    """
+    Require valid collab token for non-loopback API requests.
+    
+    - Loopback (127.0.0.1, ::1, localhost): no token required (owner/desktop app)
+    - Non-loopback: token required for /api/* except public endpoints
+    - Public endpoints: /api/health, /api/collab/login, /api/version
+    - Attaches collab_user to request.state if authenticated
+    """
+    client_host = request.client.host if request.client else "unknown"
+    is_loopback = _is_loopback_client(client_host)
+    
+    # Skip non-API paths
+    if not request.url.path.startswith("/api/"):
+        return await call_next(request)
+    
+    # Public endpoints that don't require auth
+    public_paths = ("/api/health", "/api/collab/login", "/api/version")
+    if request.url.path in public_paths:
+        return await call_next(request)
+    
+    # For non-loopback, require token
+    if not is_loopback:
+        # Check for token
+        auth = request.headers.get("Authorization", "")
+        token = None
+        if auth.startswith("Bearer "):
+            token = auth[7:]
+        else:
+            token = request.query_params.get("token")
+        
+        if not token:
+            return JSONResponse({"detail": "Authentication required"}, status_code=401)
+        
+        store = get_collab_store()
+        user = store.validate_token(token)
+        if not user:
+            return JSONResponse({"detail": "Invalid or expired token"}, status_code=401)
+        
+        # Attach user to request state for endpoints to use
+        request.state.collab_user = {
+            "username": user.username,
+            "permission": user.permission,
+            "allowed_workspaces": user.allowed_workspaces,
+        }
+    
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def _session_token_middleware(request: Request, call_next):
+    """Require the desktop session token on loopback /api calls.
+
+    Non-loopback clients keep the collab bearer check above. Health and the
+    other public paths stay open so the process probe and LAN login work.
+    Starlette HTTP middleware does not cover WebSockets; those check the
+    token in ``_require_session_token``.
+    """
+    # Browsers send a preflight OPTIONS without the session header. Rejecting it
+    # blocks every real call from the webview. CORS answers the preflight.
+    if request.method == "OPTIONS":
+        return await call_next(request)
+    path = request.url.path
+    if path.startswith("/api/") and path not in _PUBLIC_API_PATHS:
+        client_host = request.client.host if request.client else ""
+        if _is_loopback_client(client_host):
+            presented = _presented_session_token(request.headers, request.query_params)
+            if not _session_token_ok(presented):
+                return JSONResponse({"detail": "Invalid session token"}, status_code=401)
+    return await call_next(request)
+
+
 async def _ws_origin_ok(websocket: WebSocket) -> bool:
-    """Reject a WebSocket handshake from a disallowed browser Origin.
+    """Reject a WebSocket handshake from a disallowed Host or browser Origin.
 
     WebSockets are NOT covered by CORS, so without this any web page could open
     ws://localhost:8765/... and drive terminals.  Same policy as the HTTP guard:
     a present-but-disallowed Origin is refused; a missing Origin (native Rust
     relay / Python agent clients) is allowed."""
+    host = websocket.headers.get("host")
+    if not _is_valid_host(host):
+        print(f"[ws] REJECTED invalid host={host!r} path={websocket.url.path}", flush=True)
+        try:
+            await websocket.close(code=1008, reason="invalid host header")
+        except Exception:
+            pass
+        return False
     origin = websocket.headers.get("origin")
-    if _origin_allowed(origin):
+    if _origin_allowed(origin, host):
         return True
     print(f"[ws] REJECTED origin={origin!r} allowed={_cors_origins} path={websocket.url.path}", flush=True)
     try:
@@ -227,9 +455,146 @@ async def _ws_origin_ok(websocket: WebSocket) -> bool:
         pass
     return False
 
+
+async def _ws_collab_auth(websocket: WebSocket) -> Optional[Dict]:
+    """
+    Validate collab token for non-loopback websocket connections.
+    
+    Returns collab_user dict if authenticated, None if loopback (owner),
+    raises WebSocketDisconnect (closes connection) if auth required but missing/invalid.
+    """
+    client_host = websocket.client.host if websocket.client else "unknown"
+    is_loopback = _is_loopback_client(client_host)
+    
+    if is_loopback:
+        return None  # Owner - session token is checked separately
+    
+    # Non-loopback: require token in query params (WS doesn't have headers easily)
+    token = websocket.headers.get("authorization", "").replace("Bearer ", "") or websocket.query_params.get("token")
+    if not token:
+        # Also check Authorization header (some clients support it)
+        auth = websocket.headers.get("authorization", "") or websocket.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            token = auth[7:]
+    
+    if not token:
+        print(f"[ws] REJECTED no token from {client_host} path={websocket.url.path}", flush=True)
+        try:
+            await websocket.close(code=1008, reason="authentication required")
+        except Exception:
+            pass
+        return None  # Will be treated as rejected
+    
+    store = get_collab_store()
+    user = store.validate_token(token)
+    if not user:
+        print(f"[ws] REJECTED invalid token from {client_host} path={websocket.url.path}", flush=True)
+        try:
+            await websocket.close(code=1008, reason="invalid or expired token")
+        except Exception:
+            pass
+        return None
+    
+    return {
+        "username": user.username,
+        "permission": user.permission,
+        "allowed_workspaces": user.allowed_workspaces,
+    }
+
+
+async def _require_session_token(websocket: WebSocket) -> bool:
+    """Close a loopback WebSocket that did not present the session token.
+
+    Call before ``accept``. Non-loopback sockets are left to ``_ws_collab_auth``.
+    """
+    client_host = websocket.client.host if websocket.client else ""
+    if not _is_loopback_client(client_host):
+        return True
+    presented = _presented_session_token(websocket.headers, websocket.query_params)
+    if _session_token_ok(presented):
+        return True
+    print(f"[ws] REJECTED missing session token path={websocket.url.path}", flush=True)
+    try:
+        await websocket.close(code=1008, reason="invalid session token")
+    except Exception:
+        pass
+    return False
+
+
+_SERVER_BOOT_TIME = time.time()
+
 @app.get("/api/health")
 async def health():
     return JSONResponse({"status": "ok", "time": datetime.now(timezone.utc).isoformat() + "Z"})
+
+@app.get("/api/system/info")
+@app.get("/api/system/diagnostics")
+async def system_diagnostics():
+    """Return comprehensive system diagnostics, host specifications, and runtime info."""
+    cpu_brand = platform.processor() or platform.machine()
+    if platform.system() == "Darwin":
+        try:
+            out = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], timeout=1).decode().strip()
+            if out:
+                cpu_brand = out
+        except Exception:
+            pass
+
+    total_ram_gb = None
+    if platform.system() == "Darwin":
+        try:
+            out = subprocess.check_output(["sysctl", "-n", "hw.memsize"], timeout=1).decode().strip()
+            total_ram_gb = round(int(out) / (1024**3), 1)
+        except Exception:
+            pass
+    elif hasattr(os, "sysconf") and "SC_PAGE_SIZE" in os.sysconf_names and "SC_PHYS_PAGES" in os.sysconf_names:
+        try:
+            total_ram_gb = round((os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")) / (1024**3), 1)
+        except Exception:
+            pass
+
+    disk = shutil.disk_usage("/")
+    uptime_sec = int(time.time() - _SERVER_BOOT_TIME)
+    hours, remainder = divmod(uptime_sec, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    uptime_str = f"{hours}h {minutes}m {seconds}s" if hours else f"{minutes}m {seconds}s"
+
+    version_data = {}
+    try:
+        version_data = json.loads(_VERSION_PATH.read_text())
+    except Exception:
+        pass
+
+    return JSONResponse({
+        "status": "ok",
+        "timestamp": datetime.now(timezone.utc).isoformat() + "Z",
+        "host": {
+            "os": platform.system(),
+            "os_release": platform.release(),
+            "platform": platform.platform(),
+            "machine": platform.machine(),
+            "hostname": platform.node(),
+            "cpu_brand": cpu_brand,
+            "cpu_cores": os.cpu_count() or 1,
+            "total_ram_gb": total_ram_gb,
+            "disk_total_gb": round(disk.total / (1024**3), 1),
+            "disk_free_gb": round(disk.free / (1024**3), 1),
+            "disk_used_gb": round((disk.total - disk.free) / (1024**3), 1),
+            "disk_used_percent": round(((disk.total - disk.free) / disk.total) * 100, 1),
+        },
+        "runtime": {
+            "version": version_data.get("version", "2.3.1"),
+            "python_version": platform.python_version(),
+            "python_executable": sys.executable,
+            "pid": os.getpid(),
+            "uptime_seconds": uptime_sec,
+            "uptime_formatted": uptime_str,
+            "cwd": os.getcwd(),
+            "home": str(Path.home()),
+            "collab_store": str(Path.home() / ".local" / "share" / "tto" / "collab"),
+            "sidecar_port": int(os.environ.get("TTO_PORT", "8765")),
+        }
+    })
 
 # --- Version / Downloads -----------------------------------------------------
 
@@ -498,7 +863,7 @@ def _stt_provider() -> dict:
             "model": os.environ.get("TTO_STT_MODEL", "").strip(),
             "provider": "custom",
         }
-    groq_key = os.environ.get("TTO_GROQ_API_KEY", "").strip()
+    groq_key = os.environ.get("TTO_GROQ_API_KEY", "").strip() or os.environ.get("GROQ_API_KEY", "").strip()
     if groq_key:
         return {
             "url": "https://api.groq.com/openai/v1/audio/transcriptions",
@@ -506,6 +871,15 @@ def _stt_provider() -> dict:
             "model": os.environ.get("TTO_STT_MODEL", "").strip() or "whisper-large-v3-turbo",
             "provider": "groq",
             "label": "VoiceFlow",
+        }
+    openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if openai_key:
+        return {
+            "url": "https://api.openai.com/v1/audio/transcriptions",
+            "key": openai_key,
+            "model": os.environ.get("TTO_STT_MODEL", "").strip() or "whisper-1",
+            "provider": "openai",
+            "label": "OpenAI Whisper",
         }
     try:
         auth_path = Path.home() / ".local" / "share" / "opencode" / "auth.json"
@@ -528,6 +902,8 @@ def _stt_model_candidates(prov: dict) -> list:
     model first, then a few audio-capable chat models, so a single 404 /
     'model not found' doesn't kill the mic button. Groq (VoiceFlow) tries the
     configured Whisper model first, then smaller Whisper models."""
+    if prov.get("provider") == "openai":
+        return [prov.get("model") or "whisper-1"]
     if prov.get("provider") == "openrouter":
         falls = [
             "openai/gpt-audio-mini",
@@ -577,6 +953,11 @@ def _stt_to_wav(audio: bytes) -> bytes:
     try:
         exe = shutil.which("ffmpeg")
         if not exe or not os.path.exists(exe):
+            for cand in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"):
+                if os.path.exists(cand):
+                    exe = cand
+                    break
+        if not exe or not os.path.exists(exe):
             return audio
         proc = subprocess.run(
             [exe, "-nostdin", "-loglevel", "error", "-i", "-",
@@ -590,12 +971,8 @@ def _stt_to_wav(audio: bytes) -> bytes:
     return audio
 
 
-def _stt_transcribe_groq(key: str, wav: bytes, model: str) -> str:
-    """VoiceFlow path: upload the raw WAV to Groq's Whisper endpoint
-    (multipart form — same request voiceflow-app/whisperflow.rs builds).
-
-    Returns the plain transcript on success; raises urllib.error.HTTPError
-    (with a Groq error message in 'reason') otherwise."""
+def _stt_transcribe_multipart(url: str, key: str, wav: bytes, model: str) -> str:
+    """Multipart form upload to OpenAI-compatible Whisper endpoints (Groq, OpenAI)."""
     boundary = "----TTOVoiceFlowBoundary"
     parts: list = []
     parts.append(
@@ -614,13 +991,11 @@ def _stt_transcribe_groq(key: str, wav: bytes, model: str) -> str:
     body = b"".join(parts)
 
     req = urllib.request.Request(
-        "https://api.groq.com/openai/v1/audio/transcriptions",
+        url,
         data=body,
         headers={
             "Authorization": "Bearer %s" % key,
             "Content-Type": "multipart/form-data; boundary=%s" % boundary,
-            # Groq sits behind Cloudflare which 403s the default
-            # Python-urllib UA (error 1010); send a browser-like one.
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
             "AppleWebKit/605.1.15 (KHTML, like Gecko) VoiceFlow-TTO/2.3",
             "Accept": "application/json",
@@ -631,6 +1006,10 @@ def _stt_transcribe_groq(key: str, wav: bytes, model: str) -> str:
         data = json.loads(resp.read().decode("utf-8", "replace"))
     text = (data or {}).get("text") or ""
     return text.strip()
+
+
+def _stt_transcribe_groq(key: str, wav: bytes, model: str) -> str:
+    return _stt_transcribe_multipart("https://api.groq.com/openai/v1/audio/transcriptions", key, wav, model)
 
 
 def _stt_error(status_code: int, model: str, provider: str = "voice provider", extra: str = "") -> str:
@@ -651,14 +1030,7 @@ def _stt_error(status_code: int, model: str, provider: str = "voice provider", e
 
 @app.post("/api/voice/transcribe")
 async def voice_transcribe(request: Request):
-    """Transcribe an audio blob (webm/ogg/wav) to text for the mic button."""
-    prov = _stt_provider()
-    if not prov:
-        raise HTTPException(
-            503,
-            "No speech-to-text provider configured. Add an OpenRouter key in "
-            "opencode (opencode auth login) or set TTO_STT_URL/TTO_STT_KEY.",
-        )
+    """Transcribe an audio blob (webm/ogg/wav/mp4) to text."""
     ctype = request.headers.get("content-type", "application/octet-stream")
     audio = await request.body()
     if not audio:
@@ -666,81 +1038,447 @@ async def voice_transcribe(request: Request):
     if len(audio) > 25 * 1024 * 1024:
         raise HTTPException(413, "Audio too large (25 MB max)")
 
-    # Normalize to WAV so provider format hangs disappear; fall back to the
-    # original content type when normalization isn't possible.
+    # Normalize to WAV so provider format hangs disappear
     wav = _stt_to_wav(audio)
     b64 = base64.b64encode(wav).decode("ascii")
     fmt = "wav" if wav is not audio else _stt_format(ctype)
 
-    candidates = _stt_model_candidates(prov)
-    if not candidates:
-        raise HTTPException(502, "Voice provider has no STT model configured.")
-
+    prov = _stt_provider()
     errors: list = []
-    if prov.get("provider") == "groq":
-        # ── VoiceFlow path: multipart WAV upload to Groq Whisper ──────────
-        for model in candidates:
-            try:
-                text = _stt_transcribe_groq(prov["key"], wav, model)
-                if text:
-                    return {"ok": True, "text": text, "provider": "groq", "model": model}
-                errors.append(f"{model}: provider returned no text")
-            except urllib.error.HTTPError as he:
-                extra = ""
+
+    if prov:
+        candidates = _stt_model_candidates(prov)
+        if prov.get("provider") in ("groq", "openai"):
+            for model in candidates:
                 try:
-                    err_json = json.loads(he.read().decode("utf-8", "replace"))
-                    msg = (err_json.get("error") or {}).get("message") or ""
-                    if msg:
-                        extra = msg[:220]
+                    endpoint = prov.get("url") or "https://api.groq.com/openai/v1/audio/transcriptions"
+                    text = _stt_transcribe_multipart(endpoint, prov["key"], wav, model)
+                    if text:
+                        return {"ok": True, "text": text, "provider": prov["provider"], "model": model}
+                    errors.append(f"{model}: provider returned no text")
+                except urllib.error.HTTPError as he:
+                    extra = ""
+                    try:
+                        err_json = json.loads(he.read().decode("utf-8", "replace"))
+                        msg = (err_json.get("error") or {}).get("message") or ""
+                        if msg:
+                            extra = msg[:220]
+                    except Exception:
+                        pass
+                    errors.append(_stt_error(he.code, model, prov["provider"], extra))
+                except Exception as exc:
+                    errors.append(f"{model}: {exc}")
+        elif prov.get("provider") == "openrouter":
+            for model in candidates:
+                payload = {
+                    "model": model,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": "Transcribe this audio. Reply with ONLY the exact words spoken, no commentary."},
+                                {"type": "input_audio", "input_audio": {"data": b64, "format": fmt}},
+                            ],
+                        }
+                    ],
+                    "max_tokens": 800,
+                }
+                req = urllib.request.Request(
+                    prov["url"],
+                    data=json.dumps(payload).encode(),
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {prov['key']}"},
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=60) as resp:
+                        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                    text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "").strip()
+                    if text:
+                        return {"ok": True, "text": text, "provider": prov["provider"], "model": model}
+                    errors.append(f"{model}: provider returned no text")
+                except urllib.error.HTTPError as he:
+                    errors.append(_stt_error(he.code, model, prov.get("provider", "")))
+                except Exception as exc:
+                    errors.append(f"{model}: {exc}")
+
+    # Fallback to local faster-whisper if cloud providers failed or aren't configured
+    try:
+        import tempfile
+        from remote.whisper_local import _transcribe_audio
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+            tf.write(wav)
+            tf.flush()
+            tmp_path = tf.name
+        try:
+            local_text = _transcribe_audio(tmp_path)
+            if local_text and local_text.strip():
+                return {"ok": True, "text": local_text.strip(), "provider": "local_whisper", "model": "faster-whisper"}
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
                 except Exception:
                     pass
-                if he.code in (401, 402, 403, 429):
-                    raise HTTPException(502, _stt_error(he.code, model, "groq", extra))
-                errors.append(_stt_error(he.code, model, "groq", extra))
-            except Exception as exc:  # network / timeout / parse
-                errors.append(f"{model}: {exc}")
-        raise HTTPException(502, "Voice transcription failed: " + " | ".join(errors))
+    except Exception as exc:
+        errors.append(f"local_whisper: {exc}")
 
-    for model in candidates:
-        payload = {
-            "model": model,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "Transcribe this audio. Reply with ONLY the exact words spoken, no commentary."},
-                        {"type": "input_audio", "input_audio": {"data": b64, "format": fmt}},
-                    ],
-                }
-            ],
-            "max_tokens": 800,
-        }
-        req = urllib.request.Request(
-            prov["url"],
-            data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {prov['key']}"},
+    if not prov and not errors:
+        raise HTTPException(
+            503,
+            "No speech-to-text provider configured. Add an OpenRouter/Groq key in .env or set TTO_STT_URL.",
         )
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "").strip()
-            if text:
-                return {"ok": True, "text": text, "provider": prov["provider"], "model": model}
-            errors.append(f"{model}: provider returned no text")
-        except urllib.error.HTTPError as he:
-            # Hard stops: retrying other models won't fix bad keys or missing
-            # credits. Soft stops (404 model / 400 format) try the next model.
-            if he.code in (401, 402, 403, 429):
-                raise HTTPException(502, _stt_error(he.code, model, prov.get("provider", "")))
-            errors.append(_stt_error(he.code, model, prov.get("provider", "")))
-        except Exception as exc:  # network / timeout / parse
-            errors.append(f"{model}: {exc}")
-
     raise HTTPException(502, "Voice transcription failed: " + " | ".join(errors))
 
 
+# ── Native Speech Synthesis (TTS) ──────────────────────────────────────────
+_current_say_process = None
+
+def _terminate_say_proc(proc) -> None:
+    if proc is None:
+        return
+    try:
+        # asyncio.subprocess.Process has .returncode; subprocess.Popen has .poll()
+        alive = (proc.poll() is None) if hasattr(proc, "poll") else (getattr(proc, "returncode", None) is None)
+        if alive:
+            proc.terminate()
+    except Exception:
+        pass
+
+
+@app.post("/api/voice/speak")
+async def voice_speak(request: Request):
+    """Synthesize text to speech using macOS native voice with optional exact completion await (`wait: true`)."""
+    global _current_say_process
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    text = (body.get("text") or "").strip()
+    if not text:
+        return {"ok": False, "error": "Empty text"}
+
+    wait_for_finish = bool(body.get("wait", False))
+    volume = body.get("volume", 80)
+    try:
+        volume = int(volume)
+    except Exception:
+        volume = 80
+    if volume <= 0:
+        return {"ok": True, "muted": True, "volume": 0, "waited": True}
+
+    vol_float = max(0.05, min(1.0, float(volume) / 100.0))
+    voice = body.get("voice") or "Daniel"
+
+    import platform
+    if platform.system() == "Darwin":
+        _terminate_say_proc(_current_say_process)
+
+        clean_text = text.replace('"', '').replace('`', '').replace('$', '').strip()
+        safe_text = f"[[volm {vol_float:.2f}]] {clean_text}"
+
+        async def _spawn_and_maybe_wait(cmd_args: list[str], method_name: str) -> dict:
+            global _current_say_process
+            proc = await asyncio.create_subprocess_exec(
+                *cmd_args,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            _current_say_process = proc
+            if wait_for_finish:
+                try:
+                    await asyncio.wait_for(proc.wait(), timeout=22.0)
+                except asyncio.TimeoutError:
+                    _terminate_say_proc(proc)
+            return {"ok": True, "method": method_name, "voice": voice, "volume": volume, "waited": wait_for_finish}
+
+        try:
+            return await _spawn_and_maybe_wait(["/usr/bin/say", "-v", voice, safe_text], "say")
+        except Exception as e:
+            try:
+                return await _spawn_and_maybe_wait(["/usr/bin/say", safe_text], "say_default")
+            except Exception as e2:
+                return {"ok": False, "error": f"{e} | {e2}"}
+
+    return {"ok": False, "error": "Native TTS not available on this platform"}
+
+
+@app.post("/api/voice/stop_speak")
+async def voice_stop_speak():
+    """Stop any currently playing speech."""
+    global _current_say_process
+    _terminate_say_proc(_current_say_process)
+    import platform
+    if platform.system() == "Darwin":
+        try:
+            subprocess.run(["pkill", "-f", "/usr/bin/say"], stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+    return {"ok": True}
+
+
+def _parse_jarvis_reason(raw: str) -> Optional[dict]:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?", "", text, flags=re.IGNORECASE).strip()
+        text = re.sub(r"```$", "", text).strip()
+    try:
+        data = json.loads(text)
+    except Exception:
+        match = re.search(r"\{.*\}", text, re.S)
+        if not match:
+            return None
+        try:
+            data = json.loads(match.group(0))
+        except Exception:
+            return None
+    return data if isinstance(data, dict) else None
+
+
+def _deterministic_jarvis_fallback(
+    user_message: str,
+    cli_name: str,
+    cli_id: str,
+    buffer: str,
+    current_activity: str,
+    recent_errors: list,
+    pending_prompt: Optional[dict],
+) -> dict:
+    """Fast, context-grounded fallback when all cloud/local LLMs are unreachable."""
+    msg = user_message.strip()
+    low = msg.lower().rstrip(".!? ")
+    is_ai_cli = bool(re.search(r"\b(antigravity|agy|claude|codex|opencode|prime|cursor|gemini|qwen|aider)\b", f"{cli_id} {cli_name}", re.I))
+
+    if re.match(r"^(hello|hi|hey|hey jarvis|hi jarvis|yo|good morning|good afternoon|good evening)$", low):
+        return {
+            "intent": "advice",
+            "spoken_response": f"Hello. I am monitoring {cli_name}. Right now: {current_activity or 'idle at prompt'}.",
+            "action_command": "",
+            "should_execute": False,
+            "model_ok": False,
+            "analysis": "Greeting fallback",
+        }
+
+    if pending_prompt and isinstance(pending_prompt, dict):
+        q = pending_prompt.get("spokenPrompt") or pending_prompt.get("question") or "Waiting for confirmation."
+        if re.match(r"^(what|why|status|explain|tell me|show me)\b", low):
+            return {
+                "intent": "advice",
+                "spoken_response": str(q),
+                "action_command": "",
+                "should_execute": False,
+                "model_ok": False,
+                "analysis": "Pending prompt summary",
+            }
+
+    if re.search(r"\b(what|why|how|status|happening|going on|doing|screen|error|fail)\b", low) and (
+        low.endswith("?") or re.match(r"^(what|why|how|status|explain|describe|tell me|show me|is there)\b", low)
+    ):
+        if recent_errors:
+            err_str = str(recent_errors[0])[:140]
+            return {
+                "intent": "advice",
+                "spoken_response": f"{cli_name} has a recent error: {err_str}.",
+                "action_command": "",
+                "should_execute": False,
+                "model_ok": False,
+                "analysis": "Reported error from context",
+            }
+        lines = [ln.strip() for ln in (buffer or "").splitlines() if len(ln.strip()) > 3]
+        tail_line = lines[-1][:130] if lines else "no recent output on screen"
+        return {
+            "intent": "advice",
+            "spoken_response": f"{cli_name} status: {current_activity or 'Idle'}. Latest output: {tail_line}.",
+            "action_command": "",
+            "should_execute": False,
+            "model_ok": False,
+            "analysis": "Screen summary fallback",
+        }
+
+    # Action / task dispatch fallback
+    intent = "orchestrate_cli" if is_ai_cli else "execute_shell"
+    return {
+        "intent": intent,
+        "spoken_response": f"Sending that to {cli_name}.",
+        "action_command": msg,
+        "should_execute": True,
+        "model_ok": False,
+        "analysis": "Direct fallback dispatch",
+    }
+
+
+# ── Jarvis Autonomous Agentic Coding Reasoner ──────────────────────────────
+@app.post("/api/jarvis/reason")
+async def jarvis_reason(request: Request):
+    """
+    Universal CLI Agentic Reasoning for Jarvis per-terminal developer agent.
+    Analyzes live terminal buffer, ANY active CLI or shell (Claude Code, Codex,
+    Gemini CLI, OpenCode, Antigravity, Aider, Cursor, Zsh/Bash, Docker, Python, etc.),
+    working memory, and user input.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+
+    terminal_id = body.get("terminal_id", "")
+    user_message = (body.get("user_message") or "").strip()
+    cli_id = (body.get("cli_id") or "").strip().lower()
+    cli_name = (body.get("cli_name") or "Terminal").strip() or "Terminal"
+    project = body.get("project") or "this project"
+    cwd = body.get("cwd") or ""
+    buffer = (body.get("buffer") or "").strip()
+    if len(buffer) > 4000:
+        buffer = buffer[-4000:]
+    current_task = (body.get("current_task") or "").strip()
+    working_memory = body.get("working_memory") or {}
+    pending_prompt = body.get("pending_prompt") or None
+    recent_errors = working_memory.get("errors") or []
+    recent_actions = working_memory.get("recent_actions") or []
+    current_activity = working_memory.get("current_activity") or ""
+
+    if not user_message:
+        return {
+            "intent": "advice",
+            "spoken_response": "I'm listening. Ask a question, give a task, or answer a prompt.",
+            "action_command": "",
+            "should_execute": False,
+            "model_ok": True,
+            "analysis": "Empty speech",
+        }
+
+    # 1. Quick Local Rule Check for Pending Permissions (instant <5ms latency)
+    msg_lower = user_message.lower().strip().rstrip(".!?")
+    if pending_prompt:
+        if re.match(r"^(yes|yep|yeah|sure|allow|approve|run|go ahead|proceed|confirm|ok|okay|1|one)$", msg_lower):
+            return {
+                "intent": "permission_decision",
+                "spoken_response": "Approved. Continuing now.",
+                "action_command": "1",
+                "should_execute": True,
+                "model_ok": True,
+                "analysis": "User approved prompt",
+            }
+        if re.match(r"^(always|always allow|2|two)$", msg_lower):
+            return {
+                "intent": "permission_decision",
+                "spoken_response": "Approved and set to always allow. Continuing.",
+                "action_command": "2",
+                "should_execute": True,
+                "model_ok": True,
+                "analysis": "User approved always allow",
+            }
+        if re.match(r"^(no|nope|cancel|deny|reject|abort|stop|don't|dont)$", msg_lower):
+            return {
+                "intent": "permission_decision",
+                "spoken_response": "Cancelled the requested action.",
+                "action_command": "cancel",
+                "should_execute": True,
+                "model_ok": True,
+                "analysis": "User cancelled prompt",
+            }
+
+    is_ai_cli = bool(
+        re.search(
+            r"\b(antigravity|agy|claude|codex|opencode|prime|cursor|gemini|qwen|aider)\b",
+            f"{cli_id} {cli_name}",
+            re.I,
+        )
+    )
+    cli_guidance = (
+        f"This terminal is running the interactive AI coding CLI '{cli_name}'. "
+        f"When intent='orchestrate_cli', formulate a clear, natural-language instruction for {cli_name}."
+        if is_ai_cli
+        else f"This terminal is running '{cli_name}' (a shell or standard CLI, NOT an AI chat agent). "
+        f"When executing an action, use intent='execute_shell' and output a valid executable shell/CLI command in action_command (never natural language prose!)."
+    )
+
+    # 2. Universal CLI System Prompt
+    system_prompt = f"""You are Jarvis, an autonomous AI developer supervisor inside Task Orchestrator.
+You are monitoring terminal {terminal_id} running {cli_name} in project "{project}" (cwd: {cwd}).
+{cli_guidance}
+
+DECISION RULES:
+1. Questions, greetings, status checks, or error explanations -> intent="advice", should_execute=false, action_command="". Answer accurately from the live terminal buffer in 1-2 crisp spoken sentences. NEVER invent output not on screen.
+2. Advising on a pending permission/question -> intent="permission_decision", should_execute=false (unless the user explicitly told you to approve/deny).
+3. Coding task for an AI CLI -> intent="orchestrate_cli", should_execute=true, action_command="<clear prompt for {cli_name}>".
+4. Shell/CLI command -> intent="execute_shell", should_execute=true, action_command="<exact shell command>".
+
+LIVE TERMINAL CONTEXT:
+- Active CLI: {cli_name}
+- Current Activity: {current_activity or "Idle"}
+- Pending Prompt: {json.dumps(pending_prompt) if pending_prompt else "None"}
+- Recent Errors: {json.dumps(recent_errors[:3]) if recent_errors else "None"}
+- Recent Actions: {json.dumps(recent_actions[:3]) if recent_actions else "None"}
+- Current Task: {current_task or "none"}
+- Live Screen Buffer:
+\"\"\"{buffer if buffer else ""}\"\"\"
+
+Output ONLY valid JSON:
+{{
+  "intent": "advice" | "permission_decision" | "orchestrate_cli" | "execute_shell",
+  "spoken_response": "1-2 concise, natural sentences spoken aloud by Jarvis. No markdown, no asterisks, no code blocks.",
+  "action_command": "Prompt or command to send if should_execute is true, else empty string",
+  "should_execute": true or false,
+  "analysis": "1-sentence reasoning"
+}}"""
+
+    user_prompt = f'User Input: "{user_message}"'
+
+    raw = await asyncio.to_thread(call_llm, system_prompt, user_prompt, OMNIROUTE_SUGGEST_MODEL, 400)
+    parsed = _parse_jarvis_reason(raw)
+    if not parsed:
+        return _deterministic_jarvis_fallback(
+            user_message=user_message,
+            cli_name=cli_name,
+            cli_id=cli_id,
+            buffer=buffer,
+            current_activity=current_activity,
+            recent_errors=recent_errors,
+            pending_prompt=pending_prompt,
+        )
+
+    intent = parsed.get("intent") or "advice"
+    if intent not in ("advice", "permission_decision", "orchestrate_cli", "execute_shell"):
+        intent = "advice"
+    should_execute = bool(parsed.get("should_execute", False))
+    if intent == "advice":
+        should_execute = False
+    spoken = (parsed.get("spoken_response") or "").strip()
+    if not spoken:
+        spoken = "On it." if should_execute else f"Monitoring {cli_name}."
+    return {
+        "intent": intent,
+        "spoken_response": spoken,
+        "action_command": (parsed.get("action_command") or "").strip(),
+        "should_execute": should_execute,
+        "model_ok": True,
+        "analysis": (parsed.get("analysis") or "").strip(),
+    }
+
+
+def _browse_target_is_loopback(target_url: str) -> bool:
+    """True when a browse target is localhost or resolves to a loopback address."""
+    hostname = (urlparse(target_url).hostname or "").lower()
+    if hostname in ("localhost", "127.0.0.1", "::1"):
+        return True
+    if not hostname:
+        return False
+    try:
+        infos = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
+    except Exception:
+        return False
+    for *_rest, sockaddr in infos:
+        try:
+            if ipaddress.ip_address(sockaddr[0]).is_loopback:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 @app.get("/api/browse")
-async def browse_proxy(url: str = ""):
+async def browse_proxy(request: Request, url: str = ""):
     """Proxy a URL for embedding in the app iframe.
 
     Strips X-Frame-Options and Content-Security-Policy headers so the page
@@ -757,6 +1495,14 @@ async def browse_proxy(url: str = ""):
         target_url = _validate_browse_url(url.strip())
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+
+    # Loopback targets are the developer's own services. A missing or foreign
+    # Origin must not be able to ride this proxy into them. Match the allowlist
+    # (do not use startswith — "http://localhost.evil" would pass).
+    if _browse_target_is_loopback(target_url):
+        origin = request.headers.get("origin")
+        if not origin or not _origin_allowed(origin, request.headers.get("host")):
+            raise HTTPException(403, "Loopback proxy requires valid Origin")
 
     # ── Fetch with manual redirect following to prevent SSRF bypass ──
     MAX_REDIRECTS = 10
@@ -800,6 +1546,15 @@ async def browse_proxy(url: str = ""):
     except Exception as exc:
         return JSONResponse({"error": f"Failed to fetch target: {exc}"}, status_code=502)
 
+    # ── Size limit: 10MB max response ──
+    MAX_RESPONSE_SIZE = 10 * 1024 * 1024  # 10MB
+    content_length = len(resp.content)
+    if content_length > MAX_RESPONSE_SIZE:
+        return JSONResponse(
+            {"error": f"Response too large: {content_length} bytes (max 10MB)"},
+            status_code=413
+        )
+
     # ── Build response headers (strip frame-busters) ──
     resp_headers: Dict[str, str] = {}
     for key, value in resp.headers.items():
@@ -841,6 +1596,15 @@ async def browse_proxy(url: str = ""):
             body = html.encode(charset, errors="replace")
         except Exception:
             pass  # Non-decodable HTML — serve as-is
+
+    # SEC-FIX SEC-07: add frame-ancestors so the proxied page can only be
+    # embedded inside this app (not by a third-party page for clickjacking).
+    # Override the global X-Frame-Options: DENY from _security_headers_middleware —
+    # the browse endpoint is intentionally rendered inside an <iframe> in the UI.
+    resp_headers["Content-Security-Policy"] = (
+        "frame-ancestors 'self' tauri://localhost https://tauri.localhost"
+    )
+    resp_headers["X-Frame-Options"] = "SAMEORIGIN"
 
     return StreamingResponse(
         io.BytesIO(body),
@@ -999,21 +1763,29 @@ def _clean_model_field(model: str) -> str:
     return model.strip()
 
 
-def get_session_tokens(directory: str):
-    """Read token usage for the most recent opencode session in a directory."""
+# --- Session Tokens Cache ---
+_session_tokens_cache: Dict[str, tuple[float, dict]] = {}
+_SESSION_TOKENS_TTL = 15.0
+_session_tokens_pending: set = set()
+
+
+def _read_session_tokens_db(directory: str) -> dict:
+    """Read token usage for the most recent opencode session in a directory with safe cleanup."""
+    empty = {"tokens_input": 0, "tokens_output": 0, "cost": 0.0, "model": "", "session_title": ""}
     if not OPencode_DB.exists() or not directory:
-        return {"tokens_input": 0, "tokens_output": 0, "cost": 0.0, "model": "", "session_title": ""}
+        return empty
+    conn = None
     try:
         import sqlite3
-        conn = sqlite3.connect(f"file:{OPencode_DB}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"file:{OPencode_DB}?mode=ro", uri=True, timeout=2.0)
         conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA busy_timeout=1000")
         row = conn.execute(
             "SELECT tokens_input, tokens_output, cost, model, title "
             "FROM session WHERE parent_id IS NULL AND directory=? "
             "ORDER BY time_updated DESC LIMIT 1",
             (directory,)
         ).fetchone()
-        conn.close()
         if row:
             return {
                 "tokens_input": row[0] or 0,
@@ -1024,7 +1796,51 @@ def get_session_tokens(directory: str):
             }
     except Exception:
         pass
-    return {"tokens_input": 0, "tokens_output": 0, "cost": 0.0, "model": "", "session_title": ""}
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return empty
+
+
+def _update_session_tokens_cache(directory: str) -> None:
+    try:
+        result = _read_session_tokens_db(directory)
+        _session_tokens_cache[directory] = (time.time(), result)
+    finally:
+        _session_tokens_pending.discard(directory)
+
+
+def get_session_tokens(directory: str) -> dict:
+    """Read token usage for the most recent opencode session in a directory (cached)."""
+    empty = {"tokens_input": 0, "tokens_output": 0, "cost": 0.0, "model": "", "session_title": ""}
+    if not directory:
+        return empty
+    now = time.time()
+    cached = _session_tokens_cache.get(directory)
+    if cached and (now - cached[0] < _SESSION_TOKENS_TTL):
+        return cached[1]
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+
+    if loop and loop.is_running():
+        # Perform cached off-thread reads via asyncio.to_thread so it never blocks the event loop
+        if directory not in _session_tokens_pending:
+            _session_tokens_pending.add(directory)
+            loop.create_task(asyncio.to_thread(_update_session_tokens_cache, directory))
+        if cached:
+            return cached[1]
+        return empty
+    else:
+        # Synchronous execution (tests, scripts)
+        result = _read_session_tokens_db(directory)
+        _session_tokens_cache[directory] = (now, result)
+        return result
 
 # --- Token Usage Dashboard ---
 TOKEN_THRESHOLD = 100_000  # hide models that have used fewer tokens than this
@@ -1058,19 +1874,26 @@ def aggregate_token_usage() -> dict:
     they are reused tokens, not new consumption)."""
     groups: Dict[str, dict] = {}
     if OPencode_DB.exists():
+        conn = None
         try:
             import sqlite3
-            conn = sqlite3.connect(f"file:{OPencode_DB}?mode=ro", uri=True)
+            conn = sqlite3.connect(f"file:{OPencode_DB}?mode=ro", uri=True, timeout=2.0)
             conn.execute("PRAGMA query_only=ON")
+            conn.execute("PRAGMA busy_timeout=1000")
             rows = conn.execute(
                 "SELECT model, "
                 "COALESCE(SUM(tokens_input),0)+COALESCE(SUM(tokens_output),0)"
                 "+COALESCE(SUM(tokens_reasoning),0) "
                 "FROM session WHERE parent_id IS NULL GROUP BY model"
             ).fetchall()
-            conn.close()
         except Exception:
             rows = []
+        finally:
+            if conn:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
         for model_json, used in rows:
             mid, provider = _parse_model(model_json)
             if provider == "omniroute":
@@ -1209,8 +2032,23 @@ def _omniroute_api_key() -> str:
                 return line.split("=", 1)[1].strip().strip('"').strip("'")
     return ""
 
-def call_llm(system: str, user: str, model: str = OMNIROUTE_SUGGEST_MODEL, max_tokens: int = 300) -> str:
-    """Call an OpenAI-compatible endpoint (OmniRoute local, SSE streaming) and return the text."""
+def _tcp_port_open(host: str, port: int, timeout: float = 0.3) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def _call_openai_compatible(
+    url: str,
+    api_key: str,
+    model: str,
+    system: str,
+    user: str,
+    max_tokens: int = 350,
+    timeout: float = 14.0,
+) -> str:
     payload = {
         "model": model,
         "messages": [
@@ -1218,27 +2056,24 @@ def call_llm(system: str, user: str, model: str = OMNIROUTE_SUGGEST_MODEL, max_t
             {"role": "user", "content": user},
         ],
         "max_tokens": max_tokens,
-        "temperature": 0.5,
+        "temperature": 0.3,
     }
-    req = urllib.request.Request(
-        OMNIROUTE_URL,
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {_omniroute_api_key()}"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=90) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-    except Exception:
-        return ""
-    # Non-streaming JSON response
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "Mozilla/5.0 TaskOrchestrator-Jarvis/2.3",
+    }
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+
     stripped = raw.lstrip()
     if stripped.startswith("{"):
-        try:
-            data = json.loads(raw)
-            return (data.get("choices") or [{}])[0].get("message", {}).get("content", "").strip()
-        except Exception:
-            return ""
-    # SSE streaming response: accumulate delta.content
+        data = json.loads(raw)
+        return ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "").strip()
+
     parts = []
     for line in raw.splitlines():
         line = line.strip()
@@ -1258,35 +2093,206 @@ def call_llm(system: str, user: str, model: str = OMNIROUTE_SUGGEST_MODEL, max_t
                 parts.append(content)
     return "".join(parts).strip()
 
-def suggest_next_task(tty: str) -> str:
-    """Generate a next-task suggestion from session context + current task + history."""
-    t = terminals[tty]
-    context = (t.session_context or "").strip()
-    cur = t.current_task
+
+def call_llm(system: str, user: str, model: str = OMNIROUTE_SUGGEST_MODEL, max_tokens: int = 300) -> str:
+    """Multi-provider resilient LLM router for Jarvis & task suggestions:
+    1. Custom TTO_LLM_URL (if configured)
+    2. Groq Cloud (TTO_GROQ_API_KEY / GROQ_API_KEY — sub-second Llama 3.3)
+    3. OpenAI (OPENAI_API_KEY)
+    4. OpenRouter (~/.local/share/opencode/auth.json)
+    5. Fast-probed local runtimes: OmniRoute (:20128), LM Studio (:1234), Ollama (:11434)
+    """
+    # 1. Explicit custom LLM endpoint
+    custom_url = os.environ.get("TTO_LLM_URL", "").strip()
+    if custom_url:
+        custom_key = os.environ.get("TTO_LLM_KEY", "").strip()
+        custom_model = os.environ.get("TTO_LLM_MODEL", "").strip() or model
+        try:
+            res = _call_openai_compatible(custom_url, custom_key, custom_model, system, user, max_tokens, timeout=15.0)
+            if res:
+                return res
+        except Exception:
+            pass
+
+    # 2. Groq fast inference (shares TTO_GROQ_API_KEY with VoiceFlow STT)
+    groq_key = os.environ.get("TTO_GROQ_API_KEY", "").strip() or os.environ.get("GROQ_API_KEY", "").strip()
+    if groq_key:
+        for groq_model in ("llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
+            try:
+                res = _call_openai_compatible(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    groq_key,
+                    groq_model,
+                    system,
+                    user,
+                    max_tokens,
+                    timeout=12.0,
+                )
+                if res:
+                    return res
+            except Exception:
+                continue
+
+    # 3. OpenAI
+    openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    if openai_key:
+        try:
+            res = _call_openai_compatible(
+                "https://api.openai.com/v1/chat/completions",
+                openai_key,
+                os.environ.get("TTO_OPENAI_MODEL", "gpt-4o-mini"),
+                system,
+                user,
+                max_tokens,
+                timeout=14.0,
+            )
+            if res:
+                return res
+        except Exception:
+            pass
+
+    # 4. OpenRouter (from opencode auth.json if present)
+    try:
+        auth_path = Path.home() / ".local" / "share" / "opencode" / "auth.json"
+        if auth_path.exists():
+            auth = json.loads(auth_path.read_text())
+            or_key = (auth.get("openrouter") or {}).get("key", "").strip()
+            if or_key:
+                for or_model in ("openai/gpt-4o-mini", "anthropic/claude-3.5-haiku"):
+                    try:
+                        res = _call_openai_compatible(
+                            "https://openrouter.ai/api/v1/chat/completions",
+                            or_key,
+                            or_model,
+                            system,
+                            user,
+                            max_tokens,
+                            timeout=14.0,
+                        )
+                        if res:
+                            return res
+                    except Exception:
+                        continue
+    except Exception:
+        pass
+
+    # 5. Fast-probed local loopback servers (never blocks when offline)
+    parsed_omni = urlparse(OMNIROUTE_URL)
+    omni_host = parsed_omni.hostname or "127.0.0.1"
+    omni_port = parsed_omni.port or 20128
+    if _tcp_port_open(omni_host, omni_port, 0.3):
+        try:
+            res = _call_openai_compatible(OMNIROUTE_URL, _omniroute_api_key(), model, system, user, max_tokens, timeout=15.0)
+            if res:
+                return res
+        except Exception:
+            pass
+
+    if _tcp_port_open("127.0.0.1", 1234, 0.3):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:1234/v1/models", timeout=1.5) as mresp:
+                mdata = json.loads(mresp.read().decode("utf-8", errors="replace"))
+            lm_models = [m.get("id") for m in (mdata.get("data") or []) if isinstance(m, dict) and m.get("id") and "embed" not in m.get("id", "").lower()]
+            if lm_models:
+                res = _call_openai_compatible(
+                    "http://127.0.0.1:1234/v1/chat/completions",
+                    "lm-studio",
+                    lm_models[0],
+                    system,
+                    user,
+                    max_tokens,
+                    timeout=18.0,
+                )
+                if res:
+                    return res
+        except Exception:
+            pass
+
+    if _tcp_port_open("127.0.0.1", 11434, 0.3):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=1.5) as oresp:
+                odata = json.loads(oresp.read().decode("utf-8", errors="replace"))
+            ol_models = [m.get("name") for m in (odata.get("models") or []) if isinstance(m, dict) and m.get("name") and "embed" not in m.get("name", "").lower()]
+            if ol_models:
+                res = _call_openai_compatible(
+                    "http://127.0.0.1:11434/v1/chat/completions",
+                    "ollama",
+                    ol_models[0],
+                    system,
+                    user,
+                    max_tokens,
+                    timeout=18.0,
+                )
+                if res:
+                    return res
+        except Exception:
+            pass
+
+    return ""
+
+def _split_spoken_task(raw: str) -> tuple[str, str]:
+    spoken = ""
+    task = ""
+    for line in (raw or "").splitlines():
+        upper = line.strip()
+        if upper.upper().startswith("SPOKEN:"):
+            spoken = upper.split(":", 1)[1].strip()
+        elif upper.upper().startswith("TASK:"):
+            task = upper.split(":", 1)[1].strip()
+    if not task:
+        task = _extract_next_task(raw)
+    if not spoken and task:
+        spoken = task
+    return spoken[:280], task[:400]
+
+
+def suggest_next_task_parts(tty: str, screen: str = "", cwd: str = "", cli_name: str = "") -> tuple[str, str]:
+    """Suggest one next task. Works both for sidecar-tracked ttys and Rust sessions supplying a screen buffer."""
+    t = terminals.get(tty)
+    if not t and not (screen or "").strip():
+        return "", ""
+    context = (t.session_context or "").strip() if t else ""
+    cur = t.current_task if t else None
     cur_desc = cur.description if cur else ""
     cur_status = cur.status if cur else ""
     history_lines = []
-    for h in t.history[-5:]:
+    for h in (t.history[-5:] if t else []):
         line = f"- {h.description}"
         if h.summary:
             line += f" (done: {h.summary})"
         history_lines.append(line)
     history = "\n".join(history_lines)
-    if not context and not cur_desc and not history:
-        return ""
+    screen = (screen or "").strip()
+    if len(screen) > 4000:
+        screen = screen[-4000:]
+    if not context and not cur_desc and not history and not screen:
+        return "", ""
     system = (
-        "You are a task planner for an AI coding terminal. Based on the session context, "
-        "the current task, and recent completed work, suggest the single most valuable NEXT task. "
-        "Respond with ONLY the task description: 1-2 sentences, actionable and specific, "
-        "written as a shell-friendly instruction. No preamble, no bullets, no quotes, no code blocks."
+        "You watch a live coding terminal. The user has not given you a task. "
+        "Read the screen and name one next task. "
+        "Reply with exactly two lines:\n"
+        "SPOKEN: one short sentence about what the session is doing and the next step.\n"
+        "TASK: one actionable task sentence.\n"
+        "Do not invent files, errors, or commands that are not on the screen. No markdown."
     )
     user = (
+        f"CLI: {cli_name}\n"
+        f"Folder: {cwd or (t.cwd if t else '')}\n\n"
         f"Session context:\n{context}\n\n"
         f"Current task: {cur_desc} ({cur_status})\n\n"
         f"Recent work:\n{history}\n\n"
-        f"What should the next task be?"
+        f"Live screen:\n{screen}\n"
     )
-    return _extract_next_task(call_llm(system, user))
+    raw = call_llm(system, user, max_tokens=220)
+    if not raw.strip():
+        return "", ""
+    return _split_spoken_task(raw)
+
+
+def suggest_next_task(tty: str, screen: str = "", cwd: str = "", cli_name: str = "") -> str:
+    """Generate a next-task suggestion from session context, history, and an optional screen."""
+    _spoken, task = suggest_next_task_parts(tty, screen, cwd, cli_name)
+    return task
 
 def generate_session_summary(tty: str) -> str:
     """Generate a short 'what was done in this session' label from context + history."""
@@ -1312,6 +2318,77 @@ def generate_session_summary(tty: str) -> str:
     label = re.sub(r"[*_#`\"'()\[\]{}]|\s+", lambda m: "" if m.group(0) in "*_#`\"'()[]{}" else " ", raw).strip()
     label = re.sub(r"\s+", " ", label)
     return label[:60]
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+
+
+def generate_session_title(tty: str, screen: str = "", cli_name: str = "") -> str:
+    """Generate a concise 2-5 word title by understanding the whole terminal session.
+
+    Mirrors OpenCode's `ensureTitle` / `title` agent: inspects the full session
+    context (user prompts, assistant responses, tasks, history, and live buffer)
+    rather than literally truncating the first words of the prompt.
+    """
+    t = terminals.get(tty)
+    context = (t.session_context or "").strip() if t else ""
+    cur = t.current_task if t else None
+    cur_desc = cur.description if cur else ""
+    cur_status = cur.status if cur else ""
+    history_lines = []
+    for h in (t.history[-8:] if t else []):
+        line = f"- {h.description}"
+        if h.summary:
+            line += f" (done: {h.summary})"
+        history_lines.append(line)
+    history = "\n".join(history_lines)
+
+    raw_screen = screen or (t.live_output if t else "") or ""
+    clean_screen = _ANSI_RE.sub("", raw_screen).strip()
+    if len(clean_screen) > 4500:
+        # Keep the beginning (initial prompt/goal) + most recent activity
+        clean_screen = clean_screen[:1200] + "\n...\n" + clean_screen[-3200:]
+
+    if not context and not cur_desc and not history and not clean_screen:
+        return ""
+
+    # If OpenCode already generated a non-default human title, prefer it
+    if t:
+        try:
+            oc = _opencode_live_status(tty)
+            oc_title = (oc.get("session_title") or "").strip()
+            if oc_title and not oc_title.lower().startswith("new session -"):
+                return oc_title[:36]
+        except Exception:
+            pass
+
+    system = (
+        "You are a title generator. You output ONLY a short thread title. Nothing else.\n"
+        "Read the entire terminal session (user prompts, assistant replies, tasks, commands, and file edits) "
+        "and understand what the user is actually trying to accomplish.\n"
+        "Rules:\n"
+        "- 2 to 5 words, maximum 32 characters.\n"
+        "- Title Case, preserving technical acronyms (API, UI, CSS, DB, SQL, PTY, SSH, etc.).\n"
+        "- No quotes, no markdown, no trailing punctuation, no filler words.\n"
+        "- Summarize the core topic/goal of the whole session, not literal conversational phrasing."
+    )
+    user = (
+        f"CLI: {cli_name or (t.info.cli if t else '')}\n"
+        f"Folder: {t.info.cwd if t else ''}\n"
+        f"Session context: {context}\n"
+        f"Current task: {cur_desc} ({cur_status})\n"
+        f"Recent tasks:\n{history}\n\n"
+        f"Session transcript:\n{clean_screen}\n"
+    )
+    try:
+        raw = call_llm(system, user, max_tokens=24)
+    except Exception:
+        return ""
+    raw = raw.strip().splitlines()[0] if raw.strip() else ""
+    title = re.sub(r"[*_#`\"'()\[\]{}]", "", raw).strip()
+    title = re.sub(r"[,:;!?.]+$", "", title).strip()
+    title = re.sub(r"\s+", " ", title)
+    return title[:36]
 
 class Task(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4())[:8])
@@ -1394,11 +2471,85 @@ class ConnectionManager:
         return False
 
 manager = ConnectionManager()
+
+# ── Developer City: project registry (3D city data foundation) ───────────────
+# The city registry is additive: new /api/projects endpoints + a
+# `projects_changed` message on the existing /ws dashboard channel.
+# Any failure here must never break core sidecar boot.
+try:
+    from routers import projects as _projects_mod
+    app.include_router(_projects_mod.router)
+    _projects_mod.set_broadcaster(manager.broadcast_to_dashboards)
+    print("[projects] registry mounted (/api/projects)")
+except Exception as _e:  # noqa: BLE001
+    print(f"[projects] registry init FAILED (city data layer disabled): {_e!r}")
+
+# Developer City: fixed car/street mesh specs. Additive; never breaks core boot.
+try:
+    from routers import city_spec as _city_spec_mod
+    app.include_router(_city_spec_mod.router)
+    print("[city-spec] router mounted (/api/city/car-spec)")
+except Exception as _e:  # noqa: BLE001
+    print(f"[city-spec] router init FAILED: {_e!r}")
+
+# Nero: spatial memory graph. Additive; never breaks core sidecar boot.
+try:
+    from routers import neurocity as _neurocity_mod
+    app.include_router(_neurocity_mod.router)
+    print("[neurocity] router mounted (/api/neurocity)")
+except Exception as _e:  # noqa: BLE001
+    print(f"[neurocity] router init FAILED (memory layer disabled): {_e!r}")
+
+# Collab (remote collaboration) — additive, never breaks core boot
+# Ensure backend directory is on sys.path so routers can import collab_store, audit
+import sys
+_backend_dir = Path(__file__).resolve().parent
+if str(_backend_dir) not in sys.path:
+    sys.path.insert(0, str(_backend_dir))
+
+try:
+    from routers import collab as _collab_mod
+    app.include_router(_collab_mod.router)
+    print("[collab] router mounted (/api/collab)")
+except Exception as _e:  # noqa: BLE001
+    print(f"[collab] router init FAILED (collab disabled): {_e!r}")
+
+
+
+# Voice WebRTC Pipeline (fully local STT+LLM+TTS) — additive, never breaks core boot
+try:
+    from voice.pipeline import VoicePipeline, VoiceConfig, get_voice_pipeline
+    from voice.webrtc_handler import VoiceWebRTCHandler, create_voice_webrtc_handler
+    from routers import voice_webrtc as _voice_webrtc_mod
+    
+    # Create voice pipeline with config from environment
+    voice_config = VoiceConfig.from_env()
+    voice_pipeline = VoicePipeline(voice_config)
+    
+    # Create and start WebRTC handler
+    voice_handler = VoiceWebRTCHandler(voice_pipeline)
+    
+    # Register with router
+    _voice_webrtc_mod.set_voice_handler(voice_handler)
+    
+    # Include router
+    app.include_router(_voice_webrtc_mod.router)
+    
+    # Start handler (will be awaited in startup)
+    # We store it for later startup/shutdown
+    app.state.voice_handler = voice_handler
+    app.state.voice_pipeline = voice_pipeline
+    
+    print("[voice-webrtc] router mounted (/api/voice)")
+except Exception as _e:  # noqa: BLE001
+    print(f"[voice-webrtc] router init FAILED (voice pipeline disabled): {_e!r}")
+
 terminals: Dict[str, TerminalState] = {}
 terminal_windows: Dict[str, str] = {}  # tty -> Terminal.app window id
 pending_cli: Dict[str, bool] = {}      # tty -> waiting for user to launch a CLI
 tmux_pane_targets: Dict[str, str] = {} # tty -> tmux pane target (e.g. "session:0.0")
 tmux_info: Dict[str, dict] = {}        # tty -> tmux session/window/pane info
+_tmux_skip_until = 0.0                 # monotonic deadline; skip list-panes while tmux is down
 _closed_ttys: set = set()              # ttys the user closed — scanner must not resurrect them
 # tty -> model the running opencode was launched with ('' = bare/default launch).
 # Refreshed by scan_terminals; lets the frontend watcher decide /exit + relaunch
@@ -1412,6 +2563,8 @@ opencode_pids: Dict[str, int] = {}
 # frontend to show ASKING when the CLI pauses for a permission/question
 # inside its TUI (Claude Code stores sessions separately from opencode).
 claude_pids: Dict[str, int] = {}
+# tty -> pid of Antigravity running on that tty (0 = none).
+antigravity_pids: Dict[str, int] = {}
 
 # Native Rust sessions pushed by the desktop app: session_id -> {tty, cwd, agent}.
 # Lets API calls that arrive with a Rust session id (e.g. from the mobile web
@@ -1452,6 +2605,8 @@ def terminal_payload(tty: str, t: TerminalState) -> dict:
         "opencode_pid": opencode_pids.get(tty, 0),
         "claude_running": tty in claude_pids,
         "claude_pid": claude_pids.get(tty, 0),
+        "antigravity_running": tty in antigravity_pids,
+        "antigravity_pid": antigravity_pids.get(tty, 0),
         "opencode_status": _opencode_live_status(tty),
         "current_task": t.current_task.model_dump() if t.current_task else None,
         "next_task": t.next_task.model_dump() if t.next_task else None,
@@ -1534,6 +2689,24 @@ async def startup():
     start_agent_loop()  # start the agentic monitoring loop
     # File watcher started on-demand per workspace (not global home dir)
     print(f"[startup] remote_loop check: enabled={_remote_cfg.enabled if _remote_cfg else '??'}", flush=True)
+    # Start collab audit recorder
+    try:
+        recorder = get_audit_recorder()
+        await recorder.start()
+        print("[collab] audit recorder started", flush=True)
+
+
+    except Exception as e:
+        print(f"[collab] audit recorder failed to start: {e}", flush=True)
+
+    # Start voice WebRTC handler
+    try:
+        if hasattr(app.state, 'voice_handler') and app.state.voice_handler:
+            await app.state.voice_handler.start()
+            print("[voice-webrtc] handler started", flush=True)
+    except Exception as e:
+        print(f"[voice-webrtc] handler start failed: {e}", flush=True)
+
 
 
 @app.on_event("shutdown")
@@ -1545,9 +2718,23 @@ async def shutdown():
         sleep_mod.allow_sleep()
     except Exception:
         pass
+    # Stop collab audit recorder
+    try:
+        recorder = get_audit_recorder()
+        await recorder.stop()
+        print("[collab] audit recorder stopped", flush=True)
+    except Exception as e:
+        print(f"[collab] audit recorder stop error: {e}", flush=True)
+    # Stop voice WebRTC handler
+    try:
+        if hasattr(app.state, 'voice_handler') and app.state.voice_handler:
+            await app.state.voice_handler.stop()
+            print("[voice-webrtc] handler stopped", flush=True)
+    except Exception as e:
+        print(f"[voice-webrtc] handler stop error: {e}", flush=True)
+
     for task in list(_background_tasks.values()):
         task.cancel()
-
 async def scanner_loop():
     """Periodically scan for active terminals and update state.  The 1s
     cadence keeps the frontend status badges near-instant: the opencode live
@@ -1564,7 +2751,10 @@ async def output_loop():
         await asyncio.sleep(1)
         changed = False
         for tty, t in list(terminals.items()):
-            pane = tmux_pane_targets.get(tty) or await find_tmux_pane(tty)
+            # scan_terminals already ran list-panes once. Calling find_tmux_pane
+            # here spawned a tmux process per shell every second, including
+            # shells that are not in tmux, and that fork storm lagged the Mac.
+            pane = tmux_pane_targets.get(tty)
             if not pane:
                 continue
             # Capture live_output for all terminals with panes
@@ -1585,6 +2775,7 @@ def detect_agent(cmd: str) -> str:
     if "agent.py" in cmd_lower: return "tto-agent"
     if "opencode" in cmd_lower: return "opencode"
     if "prime-agent" in cmd_lower: return "prime-agent"
+    if "antigravity" in cmd_lower or "agy" in cmd_lower or "jetski" in cmd_lower: return "antigravity"
     if "claude" in cmd_lower:
         # Guard against merely mentioning claude (e.g. `echo hello claude`,
         # scripts that take a path under a claude-named dir) when it isn't an
@@ -1605,6 +2796,9 @@ def detect_agent(cmd: str) -> str:
     if "gemini" in cmd_lower: return "gemini"
     if "deepcode" in cmd_lower: return "deepcode"
     if "aider" in cmd_lower: return "aider"
+    if "cursor" in cmd_lower: return "cursor"
+    if "qwen" in cmd_lower: return "qwen"
+    if "ollama" in cmd_lower: return "ollama"
     return ""
 
 # General CLI detection — matches ANY recognizable terminal foreground tool by
@@ -1644,7 +2838,12 @@ def detect_cli(cmd: str) -> str:
         "ls": "ls", "cat": "cat", "man": "man", "less": "less", "more": "less",
         "kubectl": "kubectl", "minikube": "kubernetes",
         "code": "vscode", "cursor": "cursor",
+        "grok": "grok",
+        # Cursor's agent CLI is the `agent` binary, not `cursor`.
+        "agent": "cursor",
         # AI / coding agents
+        "agy": "antigravity", "antigravity": "antigravity", "jetski": "antigravity",
+        "qwen": "qwen", "ollama": "ollama",
         "freebuff": "freebuff", "atomic-agent": "atomic-agent",
         "codeium": "codeium", "continue": "continue", "amp": "amp",
         "zed": "zed",
@@ -1762,23 +2961,35 @@ def normalize_claude_fresh(command: str) -> str:
     return shlex.join(out)
 
 
+_cwd_cache: Dict[str, tuple[float, str]] = {}
+_CWD_CACHE_TTL = 15.0  # seconds
+
+
 def _lsof_cwd(pid: str) -> str:
     """Best-effort resolve the current working directory of a process via lsof,
-    run in a worker thread. Returns '' on any error."""
+    run in a worker thread. Cached for 15s to prevent process storms."""
+    now = time.time()
+    cached = _cwd_cache.get(pid)
+    if cached and (now - cached[0]) < _CWD_CACHE_TTL:
+        return cached[1]
+    cwd = ""
     try:
         r = subprocess.run(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"],
                            capture_output=True, text=True, timeout=2)
         for line in r.stdout.splitlines():
             if line.startswith("n"):
-                return line[1:]
+                cwd = line[1:]
+                break
     except Exception:
         pass
-    return ""
+    if cwd or not cached:
+        _cwd_cache[pid] = (now, cwd)
+    return cwd or (cached[1] if cached else "")
 
 
 async def scan_terminals():
     """Scan running processes for terminals with AI agents."""
-    global tmux_info
+    global tmux_info, _tmux_skip_until
     import subprocess, re
     try:
         ps = await asyncio.wait_for(
@@ -1795,28 +3006,39 @@ async def scan_terminals():
         print("[scan] ps timed out — skipping cycle", flush=True)
         return
     
-    # Get tmux pane info: tty, session_name, window_name, pane_title, pane_target
+    # Get tmux pane info: tty, session_name, window_name, pane_title, pane_target.
+    # If the previous list-panes failed (tmux not running), skip the spawn for ~10s.
     tmux_info = {}
-    try:
-        tmux_out = await asyncio.to_thread(
-            lambda: subprocess.run(
-                ["tmux", "list-panes", "-a", "-F",
-                 "#{pane_tty}|#{session_name}|#{window_name}|#{pane_title}|#{session_name}:#{window_index}.#{pane_index}"],
-                capture_output=True, text=True, timeout=2
-            ).stdout
-        )
-        for line in tmux_out.splitlines():
-            parts = line.strip().split("|")
-            if len(parts) >= 6:
-                tty = parts[0].replace("/dev/", "")
-                tmux_info[tty] = {
-                    "session_name": parts[1],
-                    "window_name": parts[2],
-                    "pane_title": parts[3],
-                    "pane_target": parts[5],
-                }
-    except Exception as exc:
-        print(f"[scan] tmux parse failed: {exc}", flush=True)
+    if time.monotonic() >= _tmux_skip_until:
+        tmux_bin = shutil.which("tmux")
+        if not tmux_bin:
+            _tmux_skip_until = time.monotonic() + 60
+        else:
+            try:
+                tmux_result = await asyncio.to_thread(
+                    lambda: subprocess.run(
+                        [tmux_bin, "list-panes", "-a", "-F",
+                         "#{pane_tty}|#{session_name}|#{window_name}|#{pane_title}|#{session_name}:#{window_index}.#{pane_index}"],
+                        capture_output=True, text=True, timeout=2
+                    )
+                )
+                if tmux_result.returncode != 0:
+                    _tmux_skip_until = time.monotonic() + 10
+                else:
+                    for line in tmux_result.stdout.splitlines():
+                        parts = line.strip().split("|")
+                        if len(parts) >= 5:
+                            tty = parts[0].replace("/dev/", "")
+                            tmux_info[tty] = {
+                                "session_name": parts[1],
+                                "window_name": parts[2],
+                                "pane_title": parts[3],
+                                "pane_target": parts[4],
+                            }
+            except Exception as exc:
+                _tmux_skip_until = time.monotonic() + 30
+                if not isinstance(exc, FileNotFoundError):
+                    print(f"[scan] tmux parse failed: {exc}", flush=True)
     by_tty = {}
     for line in ps.splitlines():
         line = line.strip()
@@ -1829,9 +3051,12 @@ async def scan_terminals():
     # Which ttys run opencode right now, and with what model ('-m X' arg, or
     # '' for a bare launch = opencode's default model).  Ground truth for the
     # frontend delivery watcher's /exit + relaunch decision.
+    # Track previous opencode_models to invalidate cache for newly detected ttys
+    prev_opencode_models = dict(opencode_models)
     opencode_models.clear()
     opencode_pids.clear()
     claude_pids.clear()
+    antigravity_pids.clear()
     for tty, procs in by_tty.items():
         for p in procs:
             args = p["cmd"].split()
@@ -1839,11 +3064,22 @@ async def scan_terminals():
                 continue
             # Match the opencode binary itself (argv[0]) OR a runner like
             # `npx opencode` / `bunx opencode` (argv[1]).
-            base0 = args[0].split("/")[-1]
-            arg1 = args[1].split("/")[-1] if len(args) >= 2 else ""
-            is_claude = base0 == "claude" or (
-                base0 in ("npx", "bunx", "npm", "yarn", "pnpm", "node", "bun", "deno")
-                and arg1 == "claude"
+            base0 = args[0].split("/")[-1].lower()
+            arg1 = args[1].split("/")[-1].lower() if len(args) >= 2 else ""
+
+            is_antigravity = (
+                base0 in ("agy", "antigravity", "jetski")
+                or "antigravity" in base0
+                or (base0 in ("npx", "bunx", "npm", "yarn", "pnpm", "node", "bun", "deno", "python", "python3") and ("antigravity" in arg1 or "agy" in arg1))
+            )
+            if is_antigravity:
+                antigravity_pids[tty] = p["pid"]
+
+            is_claude = not is_antigravity and (
+                base0 == "claude" or (
+                    base0 in ("npx", "bunx", "npm", "yarn", "pnpm", "node", "bun", "deno")
+                    and arg1 == "claude"
+                )
             )
             if is_claude:
                 claude_pids[tty] = p["pid"]
@@ -1863,6 +3099,17 @@ async def scan_terminals():
             if not prev or prev[0] != p["pid"]:
                 _opencode_boot[tty] = (p["pid"], time.time())
             break
+    # Invalidate cache for ttys that newly have opencode running
+    # (prevents stale "off" state from being served after opencode starts)
+    for tty in opencode_models:
+        if tty not in prev_opencode_models:
+            _opencode_live_cache.pop(tty, None)
+    # Also invalidate cache for ttys where opencode is running but cache has "off"
+    # (handles case where opencode was already running before sidecar restart)
+    for tty in opencode_models:
+        cached = _opencode_live_cache.get(tty)
+        if cached and cached[1].get("state") == "off":
+            _opencode_live_cache.pop(tty, None)
     # A tty whose opencode CLI exited (or restarted under a new PID) must
     # forget its old session commitment + boot anchor so the next launch
     # re-attributes to its own fresh session.
@@ -1968,8 +3215,55 @@ async def scan_terminals():
     if changed:
         save_state()
 
+_last_broadcast_sig = ""
+
+
+def _broadcast_signature(payload: dict) -> str:
+    """Ignore the timestamp. An unchanged desk must not wake the webview."""
+    parts = []
+    usage = payload.get("token_usage")
+    if usage:
+        parts.append(json.dumps(usage, sort_keys=True, default=str))
+    terms = payload.get("terminals") or {}
+    for tty in sorted(terms):
+        t = terms[tty]
+        status = t.get("opencode_status") or {}
+        task = t.get("current_task") or {}
+        parts.append("\x1f".join([
+            str(tty),
+            str(t.get("cli") or ""),
+            str(t.get("agent") or ""),
+            str(t.get("cwd") or ""),
+            "1" if t.get("is_live") else "0",
+            str(t.get("session_name") or ""),
+            str(t.get("pane_title") or ""),
+            "1" if t.get("pending_cli") else "0",
+            "1" if t.get("paused") else "0",
+            "1" if t.get("opencode_running") else "0",
+            "1" if t.get("claude_running") else "0",
+            "1" if t.get("antigravity_running") else "0",
+            str(status.get("state") or ""),
+            str(status.get("last_update_ms") or ""),
+            str(status.get("session_id") or ""),
+            str(task.get("id") or ""),
+            str(task.get("status") or ""),
+            str(len(t.get("queue") or [])),
+            str(len(t.get("history") or [])),
+            (t.get("live_output") or "")[-160:],
+        ]))
+    orchs = payload.get("orchestrations") or []
+    for orch in orchs:
+        splits = orch.get("splits") or []
+        split_sig = ",".join(
+            f"{s.get('tty')}:{s.get('status')}" for s in splits
+        )
+        parts.append(f"{orch.get('id')}:{orch.get('status')}:{split_sig}")
+    return "\x1e".join(parts)
+
+
 async def broadcast_state():
     """Send current state to all web dashboard connections."""
+    global _last_broadcast_sig
     # Use the TTL-cached aggregation so we don't open a fresh SQLite read and
     # re-aggregate on every 3s broadcast; the cache refreshes on its own TTL.
     payload = {"type": "state", "timestamp": time.time(), "terminals": {}, "token_usage": get_token_usage_cached()}
@@ -1982,6 +3276,10 @@ async def broadcast_state():
         r.model_dump()
         for r in sorted(orchestrations.values(), key=lambda r: r.created_at, reverse=True)[:20]
     ]
+    sig = _broadcast_signature(payload)
+    if sig == _last_broadcast_sig:
+        return
+    _last_broadcast_sig = sig
     await manager.broadcast_to_dashboards(payload)
 
 # --- REST API ---
@@ -2210,13 +3508,26 @@ class CommandRequest(BaseModel):
 @app.post("/api/terminals/{tty}/send-file")
 async def send_file_to_terminal(tty: str, payload: SendFileRequest):
     """Send a file's contents into the terminal's PTY."""
+    # SEC-FIX NEW-02: validate the tty identifier before looking it up,
+    # mirroring the _valid_tty guard used on /ws/terminal/{tty}.
+    if not _valid_tty(tty):
+        raise HTTPException(400, "Invalid tty identifier")
     if tty not in terminals:
         raise HTTPException(404, "Terminal not found")
     file_path = payload.file_path.strip()
     if not file_path:
         raise HTTPException(400, "file_path is required")
+    # SEC-FIX SEC-06: resolve the path and block sensitive files before reading.
+    # Previously this endpoint read any path supplied with no restriction at all,
+    # allowing exfiltration of ~/.ssh/id_rsa, .env, AWS credentials, etc.
     try:
-        content = Path(file_path).read_bytes()
+        p = _safe_path(file_path)
+    except HTTPException:
+        raise
+    if _is_blocked_path(p):
+        raise HTTPException(403, "Access denied: sensitive file")
+    try:
+        content = p.read_bytes()
     except FileNotFoundError:
         raise HTTPException(404, f"File not found: {file_path}")
     except PermissionError:
@@ -2354,8 +3665,8 @@ async def find_tmux_pane(tty: str):
         )
         for line in result.splitlines():
             parts = line.strip().split("|")
-            if len(parts) == 6 and parts[0].replace("/dev/", "") == tty:
-                return parts[5]
+            if len(parts) >= 5 and parts[0].replace("/dev/", "") == tty:
+                return parts[4]
     except Exception:
         pass
     return None
@@ -2418,7 +3729,7 @@ async def send_to_terminal_shell(tty: str, command: str):
     # (new tab — guaranteed delivery, imprecise) and then keystroke typing.
     wid, tab_idx = _find_tab_by_tty(tty)
     if not wid:
-        wid = terminal_windows.get(tty) or await _find_window_by_tty(tty)
+        wid = terminal_windows.get(tty) or _find_window_by_tty(tty)
     if wid:
         escaped = _as_script_str(command)
         if tab_idx is not None:
@@ -2653,21 +3964,22 @@ def _norm_text(s: str) -> str:
     return re.sub(r"\s+", " ", s or "").strip()
 
 
-def _opencode_db():
+def _opencode_db(timeout: float = 2.0):
     """Read-only connection to opencode's session DB, or None."""
     import sqlite3
     db = Path.home() / ".local/share/opencode/opencode.db"
     if not db.exists():
         return None
     try:
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=timeout)
         conn.execute("PRAGMA query_only=ON")
+        conn.execute("PRAGMA busy_timeout=1000")
         return conn
     except Exception:
         return None
 
 
-def _session_for_task(tty: str, task: Task) -> Optional[str]:
+def _session_for_task(tty: str, task: Task, conn: Optional[Any] = None) -> Optional[str]:
     """Find the opencode session that received this task's delivered prompt.
 
     Matches a user text part whose text starts with the task description
@@ -2682,47 +3994,79 @@ def _session_for_task(tty: str, task: Task) -> Optional[str]:
     if len(prefix) < 8:
         return None
     start_s = task.started_at or task.created_at or (time.time() - 30)
-    conn = _opencode_db()
+    start_ms = int(start_s * 1000)
+
+    close_conn = False
+    if conn is None:
+        conn = _opencode_db()
+        close_conn = True
+
     if not conn:
         return None
     try:
-        rows = conn.execute(
+        # Step 1: Query only candidate sessions created around or after task start
+        # (with a 5s buffer to account for clock skew), ordered newest-first.
+        # This avoids scanning the huge 320k+ row part table!
+        sessions = conn.execute(
             """
-            SELECT p.session_id, p.time_created, p.data
-            FROM part p
-            WHERE p.session_id IN (
+            SELECT id FROM session
+            WHERE parent_id IS NULL AND directory = ? AND time_created >= ?
+            ORDER BY time_created DESC LIMIT 10
+            """,
+            (t.info.cwd, start_ms - 5000),
+        ).fetchall()
+
+        if not sessions:
+            # Fallback for resumed session: check newest updated sessions in directory
+            sessions = conn.execute(
+                """
                 SELECT id FROM session
                 WHERE parent_id IS NULL AND directory = ?
-            )
-              AND p.time_created >= ?
-              AND json_extract(p.data, '$.type') = 'text'
-              AND EXISTS (
-                  SELECT 1 FROM message m
-                  WHERE m.id = p.message_id
-                    AND json_extract(m.data, '$.role') = 'user'
-              )
-            ORDER BY p.time_created DESC
-            LIMIT 500
-            """,
-            (t.info.cwd, int(start_s * 1000)),
-        ).fetchall()
-        best = None
-        for sid, tc, data in rows:
-            try:
-                text = _norm_text(json.loads(data).get("text", ""))
-            except Exception:
-                continue
-            if text.startswith(prefix):
-                best = sid
-                break  # rows are ordered newest-first
-        return best
+                ORDER BY time_updated DESC LIMIT 5
+                """,
+                (t.info.cwd,),
+            ).fetchall()
+
+        if not sessions:
+            return None
+
+        # Step 2: Only check parts for these specific candidate sessions with strict limit
+        for (sid,) in sessions:
+            part_rows = conn.execute(
+                """
+                SELECT p.data
+                FROM part p
+                WHERE p.session_id = ?
+                  AND p.time_created >= ?
+                  AND json_extract(p.data, '$.type') = 'text'
+                  AND EXISTS (
+                      SELECT 1 FROM message m
+                      WHERE m.id = p.message_id
+                        AND json_extract(m.data, '$.role') = 'user'
+                  )
+                ORDER BY p.time_created DESC
+                LIMIT 20
+                """,
+                (sid, start_ms - 10000),
+            ).fetchall()
+
+            for (p_data,) in part_rows:
+                try:
+                    text = _norm_text(json.loads(p_data).get("text", ""))
+                except Exception:
+                    continue
+                if text.startswith(prefix):
+                    return sid  # First matching session (newest-first)
+
+        return None
     except Exception:
         return None
     finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
+        if close_conn and conn:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _turn_finished(sid: str, after_s: float) -> bool:
@@ -2773,7 +4117,7 @@ def _turn_finished(sid: str, after_s: float) -> bool:
 _opencode_live_cache: Dict[str, tuple] = {}  # tty -> (ts, result)
 _OPC_LIVE_TTL_S = 0.8
 _OPC_LIVE_WORKING_MS = 12_000  # part update freshness => actively streaming
-_OPC_LIVE_SESSION_MAX_MS = 20 * 60_000  # only sessions active in last 20 min
+_OPC_LIVE_SESSION_MAX_MS = 24 * 60 * 60_000  # only sessions active in last 24 hours
 # ── Per-terminal session attribution ────────────────────────────────────────
 # Each terminal's opencode CLI shows ONE session.  Multiple terminals in the
 # SAME directory must NOT share a status: terminal-2 done must stay STOPPED
@@ -2792,6 +4136,8 @@ _OPC_SESSION_HOLD_MS = 15 * 60_000
 def _commit_opencode_session(tty: str, sid: str) -> None:
     if sid:
         _opencode_term_session[tty] = (time.time(), sid)
+
+_opencode_term_task: Dict[str, str] = {}        # tty -> task_id for pinned task session
 
 def _opencode_session_alive(conn, sid: str, cwd: str, now_s: float) -> bool:
     """Committed session still usable: exists, matches the terminal's cwd,
@@ -2874,10 +4220,12 @@ def _opencode_live_status(tty: str) -> dict:
     # gate, every shell sitting in a directory with an active opencode
     # session would wrongly report the session's state.
     ct = t.current_task if t else None
-    known_opencode = tty in opencode_models or (ct is not None and ct.status == "running")
+    cli_is_opencode = (t.info.cli or "").lower() == "opencode"
+    known_opencode = tty in opencode_models or cli_is_opencode or (ct is not None and ct.status == "running")
     if not known_opencode:
         _opencode_live_cache[tty] = (now, result)
         return result
+
     # Open the DB only when we have a directory to match (avoids leaking a
     # read-only sqlite fd for bare/unknown terminals on every 1s broadcast).
     conn = _opencode_db() if cwd else None
@@ -2887,35 +4235,37 @@ def _opencode_live_status(tty: str) -> dict:
     try:
         sid = ""
         sess_ts = 0
+        committed = _opencode_term_session.get(tty)
+        committed_sid = committed[1] if committed else ""
+
         # 1) App task in flight → pin to the session holding its delivered
-        #    prompt (unique per delivery) and commit it.  Correct under
-        #    parallel same-cwd sessions.  Never steal a session that another
-        #    tty already committed as its anchor (identical-prompt delivery).
+        #    prompt (unique per delivery) and commit it.
         if ct and ct.status == "running" and ct.description:
-            try:
-                sid = _session_for_task(tty, ct) or ""
-            except Exception:
-                sid = ""
-            if sid:
-                others_take = {
-                    s for t, (_, s) in _opencode_term_session.items() if t != tty and s
-                }
-                if sid in others_take:
+            if _opencode_term_task.get(tty) == ct.id and committed_sid and _opencode_session_alive(conn, committed_sid, cwd, now):
+                sid = committed_sid
+            else:
+                try:
+                    sid = _session_for_task(tty, ct, conn=conn) or ""
+                except Exception:
                     sid = ""
-            if sid:
-                _commit_opencode_session(tty, sid)
+                if sid:
+                    others_take = {
+                        s for ot, (_, s) in _opencode_term_session.items() if ot != tty and s
+                    }
+                    if sid in others_take:
+                        sid = ""
+                if sid:
+                    _commit_opencode_session(tty, sid)
+                    _opencode_term_task[tty] = ct.id
+        else:
+            _opencode_term_task.pop(tty, None)
+
         # 2) Otherwise the session committed to THIS terminal — used as-is
-        #    while it is still alive.  This is the isolation guarantee: a
-        #    second terminal working in the same directory never moves the
-        #    first one, because we never look at "the freshest session"
-        #    again.
-        committed_sid = ""
-        if not sid:
-            committed = _opencode_term_session.get(tty)
-            if committed:
-                committed_sid = committed[1]
-                if _opencode_session_alive(conn, committed_sid, cwd, now):
-                    sid = committed_sid
+        #    while it is still alive.
+        if not sid and committed_sid:
+            if _opencode_session_alive(conn, committed_sid, cwd, now):
+                sid = committed_sid
+
         # 3) No task, no live commitment → attribute from THIS terminal's
         #    boot anchor (never a sibling's), back-porting the own committed
         #    session even when stale, and commit it.
@@ -3018,7 +4368,6 @@ def _opencode_live_status(tty: str) -> dict:
             pass
     _opencode_live_cache[tty] = (now, result)
     return result
-
 
 async def completion_loop():
     """Every 3s: auto-complete running tasks whose agent turn finished.
@@ -3822,6 +5171,297 @@ async def stop_agent():
     return {"ok": True, "running": False}
 
 
+# --- Qwen Prime Orchestrator Endpoints ---------------------------------------
+try:
+    from qwen_orchestrator import (
+        get_hardware_profile,
+        OllamaEngine,
+        PrimeIntelligenceEngine,
+        QwenTaskRouter,
+        ollama_profile_section,
+        discover_local_runtimes,
+        read_prefs,
+        write_prefs,
+        QwenMemory,
+    )
+except ImportError:
+    from backend.qwen_orchestrator import (
+        get_hardware_profile,
+        OllamaEngine,
+        PrimeIntelligenceEngine,
+        QwenTaskRouter,
+        ollama_profile_section,
+        discover_local_runtimes,
+        read_prefs,
+        write_prefs,
+        QwenMemory,
+    )
+
+_qwen_ollama = OllamaEngine()
+_qwen_intelligence = PrimeIntelligenceEngine(ollama_engine=_qwen_ollama)
+_qwen_router = QwenTaskRouter()
+_qwen_memory = QwenMemory()
+
+
+class QwenTarget(BaseModel):
+    session_id: str
+    label: Optional[str] = ""
+    cli: Optional[str] = ""
+
+
+class QwenOrchestrateRequest(BaseModel):
+    prompt: str
+    workspace_id: Optional[str] = ""
+    workspace_name: Optional[str] = ""
+    project_path: Optional[str] = ""
+    target_ttys: Optional[List[str]] = []
+    targets: Optional[List[QwenTarget]] = None
+    model: Optional[str] = ""
+    runtime: Optional[str] = "ollama"
+    runtime_url: Optional[str] = ""
+    strategy: Optional[str] = "fastest"  # fastest | reasoning
+
+
+class QwenDispatchResult(BaseModel):
+    id: str
+    status: str
+    error: Optional[str] = ""
+
+
+class QwenDispatchRequest(BaseModel):
+    plan_id: str
+    subtask_ids: Optional[List[str]] = None
+    results: Optional[List[QwenDispatchResult]] = None
+
+
+class QwenPrefRequest(BaseModel):
+    runtime: str = ""
+    model: str = ""
+
+
+class QwenBenchmarkRequest(BaseModel):
+    model_name: Optional[str] = ""
+
+
+def _qwen_profile_payload():
+    """Hardware, one Ollama probe, and the other local servers that answered."""
+    hw = get_hardware_profile()
+    section = ollama_profile_section(_qwen_ollama)
+    local_models = section["models"]
+    qwen_models = [m for m in local_models if m.is_qwen]
+    fastest_model = (
+        _qwen_ollama.select_optimal_model(strategy="fastest", installed=local_models, hardware=hw)
+        if local_models else ""
+    )
+    reasoning_model = (
+        _qwen_ollama.select_optimal_model(strategy="reasoning", installed=local_models, hardware=hw)
+        if local_models else ""
+    )
+    for model in local_models:
+        model.is_fastest = bool(fastest_model) and model.model_name == fastest_model
+    runtimes = discover_local_runtimes(section)
+    return {
+        "hardware": hw.model_dump(),
+        "ollama": section["ollama"],
+        "qwen_models": [m.model_dump() for m in qwen_models],
+        "local_models": [m.model_dump() for m in local_models],
+        "models_status": section["models_status"],
+        "inventory_error": section["inventory_error"],
+        "recommendations": {
+            "fastest": fastest_model,
+            "reasoning": reasoning_model,
+        },
+        "runtimes": [row.model_dump() for row in runtimes],
+        "prefs": read_prefs(),
+    }
+
+
+@app.get("/api/qwen/profile")
+async def get_qwen_system_profile():
+    """Return hardware specs, Ollama connection status, and installed local models."""
+    return await asyncio.to_thread(_qwen_profile_payload)
+
+
+@app.post("/api/qwen/pref")
+async def save_qwen_pref(req: QwenPrefRequest):
+    """Remember the runtime and model the user picked. Not written into state.json."""
+    saved = write_prefs(req.runtime or "", req.model or "")
+    return {"ok": True, "prefs": saved}
+
+
+@app.post("/api/qwen/benchmark")
+async def run_qwen_benchmark(req: QwenBenchmarkRequest = QwenBenchmarkRequest()):
+    """Benchmark single or all installed Qwen models measuring tokens/sec."""
+    if req.model_name and req.model_name.strip():
+        bench = await asyncio.to_thread(_qwen_ollama.benchmark_model, req.model_name.strip())
+        return {"ok": bench.status == "benchmarked", "benchmark": bench.model_dump()}
+
+    benchmarks = await asyncio.to_thread(_qwen_ollama.benchmark_all_qwen_models)
+    hw = await asyncio.to_thread(get_hardware_profile)
+    installed = await asyncio.to_thread(_qwen_ollama.get_installed_models)
+    fastest = _qwen_ollama.select_optimal_model(strategy="fastest", installed=installed, hardware=hw)
+    for model in installed:
+        model.is_fastest = bool(fastest) and model.model_name == fastest
+    return {
+        "ok": True,
+        "benchmarks": [b.model_dump() for b in benchmarks],
+        "local_models": [m.model_dump() for m in installed],
+        "fastest": fastest,
+    }
+
+
+@app.post("/api/qwen/orchestrate")
+async def qwen_orchestrate_task(req: QwenOrchestrateRequest):
+    """Analyze prompt with reverse-engineered Prime-Agent intelligence and return plan."""
+    prompt = req.prompt.strip()
+    if not prompt:
+        raise HTTPException(400, "Prompt cannot be empty")
+
+    # Find matching workspace. The desktop does not push workspaces, so the
+    # request name and project path are enough when the sidecar has no copy.
+    ws_dict = None
+    if req.workspace_id:
+        for w in stored_workspaces:
+            if w.get("id") == req.workspace_id:
+                ws_dict = dict(w)
+                break
+    if ws_dict is None and req.workspace_name:
+        for w in stored_workspaces:
+            if w.get("name") == req.workspace_name:
+                ws_dict = dict(w)
+                break
+    if ws_dict is None and (req.workspace_id or req.workspace_name or req.project_path):
+        ws_dict = {
+            "id": req.workspace_id or "",
+            "name": req.workspace_name or "Workspace",
+            "projectPath": req.project_path or "",
+        }
+    elif ws_dict is not None and req.project_path and not (ws_dict.get("projectPath") or ws_dict.get("path")):
+        ws_dict["projectPath"] = req.project_path
+
+    # Roster is exactly the panes the client checked. The id is the Rust
+    # session id. CLI comes from the client. A miss is "unknown", not "shell".
+    target_terms = []
+    roster: List[str] = []
+    seen_ttys = set()
+    supplied = req.targets or []
+    if supplied:
+        pairs = [(item.session_id, item.label or "", item.cli or "") for item in supplied]
+    else:
+        pairs = [(raw, "", "") for raw in (req.target_ttys or [])]
+    for raw, label, cli in pairs:
+        tty = (raw or "").strip()
+        if not tty or tty in seen_ttys:
+            continue
+        seen_ttys.add(tty)
+        roster.append(tty)
+        resolved = _resolve_tty(tty)
+        t = terminals.get(tty) or terminals.get(resolved)
+        known_cli = (cli or "").strip()
+        if not known_cli and t and (t.info.cli or "").strip():
+            known_cli = t.info.cli.strip()
+        target_terms.append({
+            "tty": tty,
+            "label": (label or "").strip() or ((t.info.window_name or t.session_name or tty) if t else tty),
+            "cli": known_cli or "unknown",
+            "cwd": ((t.info.cwd or "") if t else "") or (req.project_path or ""),
+            "current_task": t.current_task.description if t and t.current_task else None,
+        })
+
+    requested_model = (req.model or "").strip()
+    if requested_model.lower().startswith("ollama/"):
+        requested_model = requested_model.split("/", 1)[1]
+
+    memory_text = _qwen_memory.prompt_block(
+        workspace_id=(req.workspace_id or "").strip(),
+        project_path=(req.project_path or "").strip(),
+    )
+    hw = await asyncio.to_thread(get_hardware_profile)
+    plan = await asyncio.to_thread(
+        _qwen_intelligence.orchestrate_task,
+        user_prompt=prompt,
+        workspace=ws_dict,
+        terminals=target_terms,
+        model=requested_model or None,
+        strategy=req.strategy or "fastest",
+        runtime=(req.runtime or "ollama").strip() or "ollama",
+        runtime_url=(req.runtime_url or "").strip(),
+        hardware_summary=hw.hardware_summary,
+        memory_text=memory_text,
+    )
+
+    allowed = set(roster)
+    plan.subtasks = [s for s in plan.subtasks if s.target_tty in allowed]
+    plan.allowed_ttys = roster
+    _qwen_router.register_plan(plan)
+    _qwen_memory.record_run(
+        plan_id=plan.plan_id,
+        workspace_id=(req.workspace_id or "").strip(),
+        workspace_name=(req.workspace_name or "").strip(),
+        project_path=(req.project_path or "").strip(),
+        runtime=(req.runtime or "ollama").strip() or "ollama",
+        model=plan.selected_model,
+        strategy=(req.strategy or "fastest").strip(),
+        user_goal=plan.user_goal,
+        plan_json=plan.model_dump_json(),
+        status=plan.status,
+    )
+    return {"ok": True, "plan": plan.model_dump()}
+
+
+@app.get("/api/qwen/plans")
+async def list_qwen_plans():
+    """List recent orchestration plans."""
+    plans = _qwen_router.list_plans()
+    return {"plans": [p.model_dump() for p in plans]}
+
+
+@app.get("/api/qwen/plan/{plan_id}")
+async def get_qwen_plan(plan_id: str):
+    """Get single plan by ID."""
+    plan = _qwen_router.get_plan(plan_id)
+    if not plan:
+        raise HTTPException(404, "Plan not found")
+    return {"ok": True, "plan": plan.model_dump()}
+
+
+@app.post("/api/qwen/dispatch")
+async def dispatch_qwen_plan(req: QwenDispatchRequest):
+    """Record sends the desktop already typed into the checked session ids.
+
+    This route does not call send_to_terminal_shell. A second writer there
+    targets tmux and Terminal.app by OS tty and double-types the pane.
+    """
+    plan = _qwen_router.get_plan(req.plan_id)
+    if not plan:
+        raise HTTPException(404, "Plan not found")
+
+    rows = [item.model_dump() for item in (req.results or [])]
+    if req.subtask_ids:
+        allowed_ids = set(req.subtask_ids)
+        rows = [row for row in rows if row.get("id") in allowed_ids]
+    result = _qwen_router.apply_client_results(req.plan_id, rows)
+    updated = _qwen_router.get_plan(req.plan_id)
+    if updated is not None:
+        _qwen_memory.record_steps(
+            updated.plan_id,
+            [
+                {
+                    "session_id": step.target_tty,
+                    "cli": step.cli,
+                    "action_type": step.action_type,
+                    "command": step.command,
+                    "outcome": step.status,
+                    "error": step.error or "",
+                }
+                for step in updated.subtasks
+            ],
+        )
+        _qwen_memory.update_status(updated.plan_id, updated.status)
+    return result
+
+
+
 async def _execute_delivery(tty: str, task: Task, plan: list[tuple[float, str]], ws_sent: bool):
     """Run the delivery plan in the background so the task API returns
     immediately.  Delivers to sidecar-discovered terminals (Terminal.app
@@ -4221,6 +5861,18 @@ async def update_session_name(tty: str, session_name: str):
     asyncio.create_task(broadcast_state())
     return {"ok": True}
 
+
+@app.post("/api/terminals/{tty}/auto-title")
+async def generate_auto_title(tty: str, payload: Optional[dict] = None):
+    """Analyze the whole terminal session and generate a concise OpenCode-style title."""
+    body = payload or {}
+    screen = str(body.get("screen") or "")
+    cli_name = str(body.get("cli") or "")
+    if tty not in terminals and not screen.strip():
+        raise HTTPException(404, "Terminal not found")
+    title = await asyncio.to_thread(generate_session_title, tty, screen, cli_name)
+    return {"ok": True, "title": title}
+
 class TokenLimitUpdate(BaseModel):
     key: str
     limit: Optional[int] = None
@@ -4274,6 +5926,7 @@ async def get_models():
     data = {"models": models, "recent": recent, "updated_at": now}
     _models_cache = {"data": data, "ts": now}
     return data
+
 
 # --- Model context/output limits (emergency to-do → fitted prompt) -----------
 _limits_cache: Dict[str, Any] = {"data": None, "ts": 0.0}
@@ -4708,16 +6361,29 @@ async def update_token_limits(payload: TokenLimitUpdate):
     return get_token_usage_cached()
 
 @app.post("/api/terminals/{tty}/suggest-task")
-async def suggest_task(tty: str):
+async def suggest_task(tty: str, request: Request):
     tty = _resolve_tty(tty)
-    """Generate an AI-suggested next task from session context + history."""
-    if tty not in terminals:
+    """Generate an AI-suggested next task from session context, history, and optional screen text."""
+    body = {}
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    screen = body.get("buffer") or ""
+    cwd = body.get("cwd") or ""
+    cli_name = body.get("cli_name") or ""
+    if tty not in terminals and not str(screen).strip():
         raise HTTPException(404, "Terminal not found")
-    suggestion = await asyncio.to_thread(suggest_next_task, tty)
-    terminals[tty].suggested_task = suggestion
-    save_state()
-    await broadcast_state()
-    return {"ok": True, "suggestion": suggestion}
+    spoken, suggestion = await asyncio.to_thread(
+        suggest_next_task_parts, tty, screen, cwd, cli_name
+    )
+    if suggestion and tty in terminals:
+        terminals[tty].suggested_task = suggestion
+        save_state()
+        await broadcast_state()
+    return {"ok": True, "suggestion": suggestion, "spoken": spoken}
 
 @app.post("/api/terminals/{tty}/suggest-task/accept")
 async def accept_suggestion(tty: str):
@@ -4931,14 +6597,11 @@ async def _spawn_pty(session_name: str, cols: int, rows: int) -> tuple[int, asyn
 
 class FileContent(BaseModel):
     path: str
-    content: str
+    content: str = ""
 
 def _allowed_roots() -> List[Path]:
-    """Home + each registered workspace project path (workspaces may live
-    outside ~, e.g. /Applications/XAMPP/xamppfiles/htdocs/...).  Roots are
-    derived from stored_workspaces, so they auto-update on workspace save
-    and persist via state.json — no new persistence needed."""
-    roots = [Path.home()]
+    """Finder-accessible roots: Home + Volumes + registered workspace project paths."""
+    roots = [Path.home(), Path("/Volumes")]
     for ws in stored_workspaces:
         pp = (ws or {}).get("projectPath") or ""
         if pp:
@@ -4948,67 +6611,60 @@ def _allowed_roots() -> List[Path]:
                 pass
     return roots
 
-def _is_blocked_path(p: Path) -> bool:
-    """Check if a resolved path contains any blocked fragments (.env, .ssh, etc.).
+# Operating system critical directories that cannot be deleted
+_PROTECTED_SYSTEM_DIRS = {
+    "/", "/bin", "/sbin", "/usr", "/usr/bin", "/usr/sbin",
+    "/System", "/Library", "/private", "/private/etc", "/etc",
+}
 
-    This protects sensitive files from being read, written, or listed via the
-    /api/file, /api/files, /api/file/blob, /api/file/create, /api/file/rename,
-    /api/file/delete, and /api/dir/delete endpoints.  The same fragment list
-    used by the remote-control subsystem (remote/config.py) is reused here.
-    """
+
+def _is_path_in_allowed_roots(path: Path) -> bool:
+    """Check if a resolved path is within allowed roots (Home, Volumes, workspaces)."""
     try:
-        # Normalize: check all path components (including filename)
-        parts = p.parts
-        for part in parts:
-            if part in BLOCKED_PATH_FRAGMENTS:
-                return True
-            # Also block any file that IS a .env file (exact name match)
-            if part.startswith(".env") or part == ".env":
-                return True
+        resolved = path.resolve()
     except Exception:
-        pass
-    return False
-
-
-def _safe_path(p: str) -> Path:
-    """Resolve a home-relative path, preventing directory traversal.
-
-    Containment is checked on the un-resolved path (via relative_to), not a
-    string prefix: a plain startswith() would wrongly accept a sibling like
-    /Users/<home>-evil.  Also rejects '..' escapes.
-
-    The path is allowed if it is under the home directory OR under any
-    registered workspace project root (workspaces may live outside ~).
-
-    We check BEFORE following symlinks so that in-home symlinks are allowed
-    to point outside the home tree (e.g. ~/portfolio-link → /Applications/…).
-    """
-    # Check the path as-written is under home or an allowed workspace root
-    # (prevents ../../etc/passwd etc.).
+        return False
+    
     for root in _allowed_roots():
         try:
-            (root / p).relative_to(root)
+            resolved.relative_to(root.resolve())
+            return True
         except ValueError:
             continue
-        # Collapse any '..' lexically (normpath does NOT touch the filesystem
-        # or follow symlinks) so a traversal like ../../etc that escapes the
-        # root is still rejected even though relative_to() treats '..' as a
-        # literal component name.
-        norm = os.path.normpath(os.path.join(str(root), p))
-        if norm != str(root) and not norm.startswith(str(root) + os.sep):
-            continue
-        # Now resolve symlinks and return the final target
-        return Path(norm).resolve()
-    raise HTTPException(403, "Access denied: path outside home")
+    return False
+
+def _is_blocked_path(p: Path) -> bool:
+    """Security check for destructive or sensitive operations.
+    Blocks access to sensitive files/directories (SSH keys, credentials, .env, etc.)
+    while allowing project configuration files in user workspace."""
+    path_str = str(p)
+    for fragment in BLOCKED_PATH_FRAGMENTS:
+        if fragment in path_str:
+            return True
+    return False
+
+def _safe_path(p: str) -> Path:
+    """Resolve any path accessible in macOS Finder.
+
+    Expands '~', normalizes path traversal ('..'), and resolves symlinks.
+    Supports absolute paths anywhere across the macOS filesystem accessible
+    by the user (including /Users, /Volumes, /tmp, external disks, project roots)
+    as well as relative paths.
+    """
+    if not p or not str(p).strip():
+        raise HTTPException(400, "Path cannot be empty")
+
+    clean = str(p).strip()
+    expanded = os.path.expanduser(clean)
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(str(Path.home()), expanded)
+
+    norm = os.path.normpath(expanded)
+    return Path(norm).resolve()
 
 def _display_path(p: Path) -> str:
-    """Return a stable path string for API responses: home-relative when the
-    path lies under home, otherwise the absolute path (e.g. a workspace
-    project root outside ~ like /Applications/XAMPP/xamppfiles/htdocs/been)."""
-    try:
-        return str(p.relative_to(Path.home().resolve()))
-    except ValueError:
-        return str(p)
+    """Return the absolute canonical path string for API responses."""
+    return str(p.resolve())
 
 @app.get("/api/files")
 async def list_files(path: str = ""):
@@ -5028,18 +6684,25 @@ async def list_files(path: str = ""):
         ]}
     items = []
     try:
-        for child in sorted(p.iterdir(), key=lambda c: (not c.is_dir(), c.name.lower())):
+        entries = list(p.iterdir())
+    except PermissionError:
+        raise HTTPException(403, "Permission denied")
+    for child in entries:
+        try:
             if _is_blocked_path(child):
                 continue  # hide sensitive files from directory listings
+            is_dir = child.is_dir()
             st = child.stat()
             items.append({
                 "name": child.name,
-                "is_dir": child.is_dir(),
-                "size": st.st_size if child.is_file() else None,
+                "is_dir": is_dir,
+                "size": st.st_size if not is_dir else None,
                 "mtime": st.st_mtime,
             })
-    except PermissionError:
-        raise HTTPException(403, "Permission denied")
+        except OSError:
+            # Skip broken symlinks, transiently deleted entries, or unreadable items
+            continue
+    items.sort(key=lambda item: (not item["is_dir"], item["name"].lower()))
     return {"path": _display_path(p), "files": items}
 
 _DJANGO_SKIP_DIRS = {
@@ -5047,6 +6710,86 @@ _DJANGO_SKIP_DIRS = {
     ".idea", ".vscode", "dist", "build", "target", "site-packages",
     "Library", ".Trash", ".claude", ".cache", "node_modules.asar",
 }
+
+
+@app.get("/api/files/search")
+async def search_project_files(path: str = "", query: str = "", limit: int = 100):
+    """Recursively search for files matching a query within `path`.
+    Returns matching files up to `limit`, pruning hidden/heavy directories."""
+    if not path or not path.strip():
+        raise HTTPException(400, "Path is required")
+    if not query or not query.strip():
+        return {"query": query, "results": [], "total": 0}
+
+    root = _safe_path(path)
+    if _is_blocked_path(root):
+        raise HTTPException(403, "Access denied")
+    if not root.exists() or not root.is_dir():
+        raise HTTPException(404, "Directory not found")
+
+    q = query.strip().lower()
+    matches = []
+    max_scan = 6000
+    scanned = 0
+
+    try:
+        for dirpath, dirnames, filenames in os.walk(str(root)):
+            # Prune skipped directories in-place so os.walk does not descend
+            dirnames[:] = [
+                d for d in dirnames
+                if d not in _DJANGO_SKIP_DIRS and not d.startswith(".")
+            ]
+
+            for d in list(dirnames):
+                if q in d.lower():
+                    full_d = Path(dirpath) / d
+                    if _is_blocked_path(full_d):
+                        continue
+                    try:
+                        rel = os.path.relpath(str(full_d), str(root))
+                    except ValueError:
+                        rel = d
+                    matches.append({
+                        "name": d,
+                        "path": str(full_d),
+                        "rel_path": rel,
+                        "is_dir": True,
+                    })
+                    if len(matches) >= limit:
+                        break
+
+            for fname in filenames:
+                scanned += 1
+                if scanned > max_scan:
+                    break
+                if fname in {".DS_Store", "Thumbs.db"} or fname.endswith(".tmp") or fname.endswith(".swp"):
+                    continue
+
+                if q in fname.lower():
+                    full_p = Path(dirpath) / fname
+                    if _is_blocked_path(full_p):
+                        continue
+                    try:
+                        rel = os.path.relpath(str(full_p), str(root))
+                    except ValueError:
+                        rel = fname
+                    matches.append({
+                        "name": fname,
+                        "path": str(full_p),
+                        "rel_path": rel,
+                        "is_dir": False,
+                    })
+                    if len(matches) >= limit:
+                        break
+
+            if len(matches) >= limit or scanned > max_scan:
+                break
+    except PermissionError:
+        pass
+    except Exception as e:
+        logger.warning(f"Error during file search in {path}: {e}")
+
+    return {"query": query, "results": matches, "total": len(matches)}
 
 
 @app.get("/api/django-root")
@@ -5105,10 +6848,27 @@ async def get_file(path: str):
     if not p.exists() or not p.is_file():
         raise HTTPException(404, "File not found")
     try:
-        content = p.read_text(encoding="utf-8", errors="replace")
+        # Check first 8KB for null byte to safely detect binary files
+        with open(p, "rb") as f:
+            chunk = f.read(8192)
+            if b"\x00" in chunk:
+                return {
+                    "path": _display_path(p),
+                    "content": "",
+                    "is_binary": True,
+                    "size": p.stat().st_size,
+                }
+        content = p.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return {
+            "path": _display_path(p),
+            "content": "",
+            "is_binary": True,
+            "size": p.stat().st_size,
+        }
     except Exception as e:
         raise HTTPException(400, str(e))
-    return {"path": _display_path(p), "content": content}
+    return {"path": _display_path(p), "content": content, "is_binary": False}
 
 @app.put("/api/file")
 async def put_file(payload: FileContent):
@@ -5119,8 +6879,9 @@ async def put_file(payload: FileContent):
     p.write_text(payload.content, encoding="utf-8")
     return {"ok": True, "path": _display_path(p)}
 
-# MIME type map for common image extensions
-_IMAGE_MIME = {
+# MIME type map for common media (image, video, audio) extensions
+_MEDIA_MIME = {
+    # Images
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -5130,15 +6891,32 @@ _IMAGE_MIME = {
     ".bmp": "image/bmp",
     ".ico": "image/x-icon",
     ".avif": "image/avif",
+    # Video
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".ogg": "video/ogg",
+    ".ogv": "video/ogg",
+    ".mov": "video/quicktime",
+    ".m4v": "video/mp4",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    # Audio
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+    ".oga": "audio/ogg",
 }
+_IMAGE_MIME = _MEDIA_MIME
 
 
 @app.get("/api/file/blob")
 async def get_file_blob(path: str):
-    """Serve a file as raw binary — used for images and other non-text files.
+    """Serve a file as raw binary / media stream — used for images, video, audio,
+    and other binary files. Supports HTTP Range requests (crucial for video streaming/seeking).
     Returns 403 for sensitive paths and 404 for missing files, with
-    Cache-Control: no-store to prevent the browser/webview from caching
-    error responses (the main cause of 'images sometimes don't open').
+    Cache-Control headers configured for safe revalidation.
     """
     try:
         if not path or not path.startswith('/'):
@@ -5155,18 +6933,26 @@ async def get_file_blob(path: str):
         raise HTTPException(404, "File not found")
     if not p.exists() or not p.is_file():
         raise HTTPException(status_code=404, detail="File not found")
-    data = p.read_bytes()
     ext = p.suffix.lower()
-    media_type = _IMAGE_MIME.get(ext, "application/octet-stream")
-    # ETag from mtime+size lets the browser skip re-fetching unchanged images.
-    import hashlib
-    stat = p.stat()
-    etag_val = hashlib.md5(f"{stat.st_mtime_ns}-{stat.st_size}".encode()).hexdigest()
-    resp = StreamingResponse(io.BytesIO(data), media_type=media_type)
-    resp.headers["Cache-Control"] = "private, max-age=0, must-revalidate"
-    resp.headers["ETag"] = f'"{etag_val}"'
-    resp.headers["Content-Length"] = str(stat.st_size)
-    return resp
+    media_type = _MEDIA_MIME.get(ext) or mimetypes.guess_type(str(p))[0] or "application/octet-stream"
+    return FileResponse(
+        str(p),
+        media_type=media_type,
+        headers={"Cache-Control": "private, max-age=0, must-revalidate"},
+    )
+
+async def _broadcast_file_change(path: Path, event_type: str, is_dir: bool = False) -> None:
+    """Notify connected dashboards immediately after a file/folder mutation."""
+    try:
+        await manager.broadcast_to_dashboards({
+            "type": "file_changed",
+            "path": str(path),
+            "event": event_type,
+            "is_dir": is_dir,
+        })
+    except Exception:
+        pass
+
 
 @app.post("/api/file/rename")
 async def rename_file(payload: dict):
@@ -5201,7 +6987,9 @@ async def rename_file(payload: dict):
         if new.exists():
             raise HTTPException(409, "A file with that name already exists")
 
+        was_dir = old.is_dir()
         old.rename(new)
+        await _broadcast_file_change(new, "modified", is_dir=was_dir)
         return JSONResponse({"ok": True, "path": _display_path(new)})
     except HTTPException:
         raise
@@ -5214,14 +7002,15 @@ async def delete_dir(path: str = Query(...)):
     """Recursively delete a directory."""
     try:
         p = _safe_path(path)
-        if _is_blocked_path(p):
-            raise HTTPException(403, "Access denied: sensitive file")
+        if str(p) in _PROTECTED_SYSTEM_DIRS or str(p) == "/":
+            raise HTTPException(403, "Cannot delete protected system directory")
         if not p.exists():
             raise HTTPException(404, "Directory not found")
         if not p.is_dir():
             raise HTTPException(400, "Not a directory")
         import shutil
         shutil.rmtree(p)
+        await _broadcast_file_change(p, "deleted", is_dir=True)
         return {"ok": True}
     except HTTPException:
         raise
@@ -5234,12 +7023,12 @@ async def delete_dir(path: str = Query(...)):
 @app.post("/api/file/create")
 async def create_file(payload: FileContent):
     """Create a new file. Parent directories are auto-created.
-    payload.path must be an absolute path (starting with /).
+    payload.path must be an absolute path (starting with / or ~).
     payload.content is optional — empty string if omitted.
     """
     try:
-        if not payload.path or not payload.path.startswith('/'):
-            raise HTTPException(422, "Path must be absolute (start with /)")
+        if not payload.path or not (payload.path.startswith('/') or payload.path.startswith('~')):
+            raise HTTPException(422, "Path must be absolute (start with / or ~)")
         p = _safe_path(payload.path)
         if _is_blocked_path(p):
             raise HTTPException(403, "Access denied: sensitive file")
@@ -5248,6 +7037,7 @@ async def create_file(payload: FileContent):
             raise HTTPException(409, f"File already exists: {p}")
         content = payload.content if hasattr(payload, "content") else ""
         p.write_text(content, encoding="utf-8")
+        await _broadcast_file_change(p, "created", is_dir=False)
         return {"ok": True, "path": _display_path(p)}
     except HTTPException:
         raise
@@ -5260,16 +7050,18 @@ async def delete_file(path: str):
     """Delete a file or empty directory."""
     try:
         p = _safe_path(path)
-        if _is_blocked_path(p):
-            raise HTTPException(403, "Access denied: sensitive file")
+        if str(p) in _PROTECTED_SYSTEM_DIRS or str(p) == "/":
+            raise HTTPException(403, "Cannot delete protected system file or directory")
         if not p.exists():
             raise HTTPException(404, "Path not found")
-        if p.is_dir():
+        was_dir = p.is_dir()
+        if was_dir:
             if any(p.iterdir()):
                 raise HTTPException(400, "Directory not empty")
             p.rmdir()
         else:
             p.unlink()
+        await _broadcast_file_change(p, "deleted", is_dir=was_dir)
         return {"ok": True}
     except HTTPException:
         raise
@@ -5282,14 +7074,15 @@ async def delete_file(path: str):
 @app.post("/api/dir/create")
 async def create_dir(payload: dict):
     """Create a directory (recursive).
-    payload: {"path": "..."} — path must be absolute (start with /).
+    payload: {"path": "..."} — path must be absolute (start with / or ~).
     """
     path_str = payload.get("path", "")
     try:
-        if not path_str or not path_str.startswith('/'):
-            raise HTTPException(422, "Path must be absolute (start with /)")
+        if not path_str or not (path_str.startswith('/') or path_str.startswith('~')):
+            raise HTTPException(422, "Path must be absolute (start with / or ~)")
         p = _safe_path(path_str)
         p.mkdir(parents=True, exist_ok=True)
+        await _broadcast_file_change(p, "created", is_dir=True)
         return {"ok": True, "path": _display_path(p)}
     except HTTPException:
         raise
@@ -5300,11 +7093,10 @@ async def create_dir(payload: dict):
 # --- Git helpers ------------------------------------------------------------
 
 def _find_git_root(path: Path) -> Optional[Path]:
-    """Walk up from path looking for a .git directory."""
+    """Walk up from path looking for a .git directory anywhere on the system."""
     p = path.resolve()
     current = p if p.is_dir() else p.parent
-    home = Path.home().resolve()
-    while current != current.parent and str(current.resolve()).startswith(str(home)):
+    while current != current.parent:
         if (current / ".git").exists():
             return current.resolve()
         current = current.parent
@@ -5333,9 +7125,11 @@ def _repo_root(workspace: str = "") -> Optional[Path]:
     back to the home directory only when no workspace path is supplied.
     """
     target = _safe_path(workspace) if (workspace or "").strip() else Path.home()
-    return _find_git_root(target)
-
-
+    repo = _find_git_root(target)
+    if repo and not _is_path_in_allowed_roots(repo):
+        # Repo found outside allowed roots - security boundary violation
+        return None
+    return repo
 def _to_repo_relative(repo: Path, file_path: str) -> str:
     """Normalize a file spec to a path relative to the repo root.
 
@@ -5473,7 +7267,7 @@ async def start_watcher(path: str = ""):
     try:
         target = _safe_path(path) if path else Path.home()
         from file_watcher import watch_directory
-        asyncio.create_task(watch_directory(str(target), broadcast_state))
+        await watch_directory(str(target), manager.broadcast_to_dashboards)
         return {"ok": True, "watching": str(target)}
     except Exception as e:
         return {"ok": False, "error": str(e)}
@@ -5742,6 +7536,9 @@ async def commit_changes(payload: dict = Body(default={})):
 
 import zipfile as _zipfile
 
+MAX_PROJECT_UPLOAD_BYTES = 500 * 1024 * 1024        # 500 MB compressed
+MAX_PROJECT_DECOMPRESS_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB uncompressed
+
 @app.post("/api/project/upload")
 async def upload_project(file: UploadFile = File(...)):
     """Accept a .zip project archive, extract it under ~/tto-projects/<uuid>/,
@@ -5753,13 +7550,37 @@ async def upload_project(file: UploadFile = File(...)):
     dest = base / uuid.uuid4().hex[:12]
     dest.mkdir(parents=True, exist_ok=True)
     zip_path = dest / file.filename
+
+    def _discard_upload() -> None:
+        shutil.rmtree(dest, ignore_errors=True)
+
+    # SEC-FIX SEC-09 (part 1): stream upload chunks to disk instead of buffering
+    # the entire body in RAM before the size check.  This prevents a ~500 MB
+    # memory spike from a large upload and enforces the cap incrementally.
+    received = 0
     try:
-        content = await file.read()
-        if len(content) > 500 * 1024 * 1024:  # 500 MB safety cap
-            raise HTTPException(413, "Archive too large (max 500 MB)")
-        zip_path.write_bytes(content)
-        dest_resolved = dest.resolve()
+        with zip_path.open("wb") as fout:
+            async for chunk in file:
+                received += len(chunk)
+                if received > MAX_PROJECT_UPLOAD_BYTES:
+                    raise HTTPException(413, "Archive too large (max 500 MB)")
+                fout.write(chunk)
+    except HTTPException:
+        _discard_upload()
+        raise
+    except Exception as e:
+        _discard_upload()
+        raise HTTPException(400, f"Failed to save archive: {e}")
+
+    dest_resolved = dest.resolve()
+    try:
         with _zipfile.ZipFile(zip_path) as zf:
+            # SEC-FIX SEC-09 (part 2): zip-bomb guard — validate total
+            # uncompressed size BEFORE extracting so a 1 KB zip that expands
+            # to hundreds of GB cannot fill the disk.
+            total_uncompressed = sum(m.file_size for m in zf.infolist())
+            if total_uncompressed > MAX_PROJECT_DECOMPRESS_BYTES:
+                raise HTTPException(413, "Archive expands beyond 2 GB limit (zip bomb protection)")
             # Zip-slip guard: never write outside the destination root. Uses
             # path-component containment (relative_to), not a string prefix, so
             # a sibling dir like "<dest>-x" can't slip through a startswith().
@@ -5773,8 +7594,10 @@ async def upload_project(file: UploadFile = File(...)):
             zf.extractall(dest)
         zip_path.unlink(missing_ok=True)
     except HTTPException:
+        _discard_upload()
         raise
     except Exception as e:
+        _discard_upload()
         raise HTTPException(400, f"Failed to extract archive: {e}")
     # If the archive had a single top-level folder, return THAT as the project
     # root so terminals open in the actual project directory.
@@ -5867,6 +7690,14 @@ async def term_websocket(websocket: WebSocket, pane_id: str):
     """Real PTY-based terminal: stream raw bytes between browser and tmux attach."""
     if not await _ws_origin_ok(websocket):
         return
+    if not await _require_session_token(websocket):
+        return
+    collab_user = await _ws_collab_auth(websocket)
+    if collab_user is None and not _is_loopback_client(websocket.client.host if websocket.client else ""):
+        # Auth failed, connection already closed by _ws_collab_auth
+        return
+    # Attach collab_user to websocket state for audit
+    websocket.state.collab_user = collab_user
     await websocket.accept()
     # Determine session name
     if pane_id.startswith("att-"):
@@ -5983,6 +7814,12 @@ async def term_websocket(websocket: WebSocket, pane_id: str):
 async def websocket_endpoint(websocket: WebSocket):
     if not await _ws_origin_ok(websocket):
         return
+    if not await _require_session_token(websocket):
+        return
+    collab_user = await _ws_collab_auth(websocket)
+    if collab_user is None and not _is_loopback_client(websocket.client.host if websocket.client else ""):
+        return
+    websocket.state.collab_user = collab_user
     await manager.connect_dashboard(websocket)
     # Send initial state — use the cached terminals dict (refreshed every 3s
     # by scanner_loop).  Do NOT call scan_terminals() here: it runs blocking
@@ -6010,6 +7847,8 @@ async def command_relay_websocket(websocket: WebSocket):
     """
     if not await _ws_origin_ok(websocket):
         return
+    if not await _require_session_token(websocket):
+        return
     await manager.connect_command_relay(websocket)
     try:
         while True:
@@ -6021,6 +7860,12 @@ async def command_relay_websocket(websocket: WebSocket):
 async def terminal_websocket(websocket: WebSocket, tty: str):
     if not await _ws_origin_ok(websocket):
         return
+    if not await _require_session_token(websocket):
+        return
+    collab_user = await _ws_collab_auth(websocket)
+    if collab_user is None and not _is_loopback_client(websocket.client.host if websocket.client else ""):
+        return
+    websocket.state.collab_user = collab_user
     await manager.connect_terminal(websocket, tty=tty)
     # Register or update terminal
     if tty not in terminals:
@@ -7041,7 +8886,8 @@ async def remote_notify_loop():
             rstate = _remote.models.state
             chats = _remote_cfg.allowed_chat_ids or _remote_cfg.allowed_phone_numbers
             chat = chats[0] if chats else ""
-            print(f"[notify] tick: terminals={len(terminals)}, enabled={_remote_cfg.enabled}, chat={chat!r}", flush=True)
+            if os.environ.get("TTO_DEBUG"):
+                print(f"[notify] tick: terminals={len(terminals)}, enabled={_remote_cfg.enabled}, chat={chat!r}", flush=True)
             for tty, t in list(terminals.items()):
                 # 1. Task complete / failed (from history).
                 for tk in list(t.history[-5:]):
@@ -7285,11 +9131,30 @@ async def serve_start(payload: dict):
     if not project_path:
         raise HTTPException(400, "path is required")
 
-    p = Path(project_path).resolve()
+    # SEC-FIX SEC-05: resolve path and block sensitive directories.
+    # Previously any filesystem path could be served with no restriction.
+    try:
+        p = _safe_path(project_path)
+    except HTTPException:
+        raise
+    if _is_blocked_path(p):
+        raise HTTPException(403, "Access denied: sensitive directory")
+    if p == Path("/").resolve() or p == Path.home().resolve():
+        raise HTTPException(403, "Cannot serve root or home directory")
     if not p.exists() or not p.is_dir():
         raise HTTPException(400, f"Not a directory: {project_path}")
 
-    port = int(requested_port)
+    # SEC-FIX NEW-03: validate port range to prevent conflicts and SSRF-via-port.
+    # Previously int() was called with no range check — ports like 80 or 8765 were accepted.
+    try:
+        port = int(requested_port)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "port must be an integer")
+    if port < 1024 or port > 65535:
+        raise HTTPException(400, "port must be in range 1024–65535")
+    sidecar_port = int(os.environ.get("TTO_PORT", "8765"))
+    if port == sidecar_port:
+        raise HTTPException(400, f"port {port} conflicts with the sidecar port")
 
     # Kill any existing server on this port
     with _serve_lock:

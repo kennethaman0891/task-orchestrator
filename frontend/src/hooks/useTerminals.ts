@@ -5,6 +5,13 @@
 import { useEffect, useState } from 'react';
 import type { TerminalEntry, TokenUsage } from '@/types';
 import { getTerminals, wsBase } from '@/lib/api';
+import { isWorkbenchPreview, withSessionToken } from '@/lib/sessionAuth';
+
+function sameTokenUsage(prev: TokenUsage | null, next: TokenUsage | null): boolean {
+  if (prev === next) return true;
+  if (!prev || !next) return false;
+  return JSON.stringify(prev) === JSON.stringify(next);
+}
 
 export function useTerminals() {
   const [terminals, setTerminals] = useState<Record<string, TerminalEntry>>({});
@@ -13,6 +20,9 @@ export function useTerminals() {
   const [lastUpdate, setLastUpdate] = useState(0);
 
   useEffect(() => {
+    if (isWorkbenchPreview()) {
+      return;
+    }
     let ws: WebSocket | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let closed = false;
@@ -22,8 +32,8 @@ export function useTerminals() {
       if (closed) return;
       const base = wsBase();
       if (!base) return; // No WS base available (SSR)
-      const token = typeof window !== 'undefined' ? localStorage.getItem('tto_collab_token') : null;
-      const wsUrl = token ? `${base}/ws?token=${encodeURIComponent(token)}` : `${base}/ws`;
+      const collab = typeof window !== 'undefined' ? localStorage.getItem('tto_collab_token') : null;
+      const wsUrl = withSessionToken(collab ? `${base}/ws?token=${encodeURIComponent(collab)}` : `${base}/ws`);
       ws = new WebSocket(wsUrl);
 
       ws.onopen = () => {
@@ -33,12 +43,21 @@ export function useTerminals() {
       ws.onmessage = (e) => {
         try {
           const msg = JSON.parse(e.data);
+          if (msg && msg.type === 'file_changed' && typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('tto:files-changed', { detail: msg }));
+            return;
+          }
           if (msg && msg.type === 'state' && msg.terminals) {
             const h = JSON.stringify(msg.terminals);
-            lastHash = h;
-            setTerminals(msg.terminals);
-            if (msg.token_usage) setTokenUsage(msg.token_usage);
-            setLastUpdate(Date.now());
+            if (h !== lastHash) {
+              lastHash = h;
+              setTerminals(msg.terminals);
+              setLastUpdate(Date.now());
+            }
+            const nextUsage = msg.token_usage as TokenUsage | undefined;
+            if (nextUsage) {
+              setTokenUsage((prev) => (sameTokenUsage(prev, nextUsage) ? prev : nextUsage));
+            }
           }
         } catch {
           /* ignore malformed messages */
@@ -69,7 +88,10 @@ export function useTerminals() {
           setTerminals(data.terminals);
           setLastUpdate(Date.now());
         }
-        if (data.token_usage) setTokenUsage(data.token_usage);
+        const nextUsage = data.token_usage;
+        if (nextUsage) {
+          setTokenUsage((prev) => (sameTokenUsage(prev, nextUsage) ? prev : nextUsage));
+        }
       } catch {
         /* silent — WebSocket will cover it */
       }
