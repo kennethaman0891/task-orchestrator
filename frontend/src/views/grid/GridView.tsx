@@ -1,32 +1,75 @@
 'use client';
 
-import { useMemo, useState, useEffect, useCallback, useRef } from 'react';
+import { useMemo, useState, useEffect, useCallback, useRef, memo } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
-import { scrollbarStyle } from '@/lib/theme';
+import { getTerminalSurfaceBg } from '@/lib/theme';
 import type { UnifiedTerminal } from '@/types';
-import type { Workspace, Pane, GridMode } from '@/lib/workspace';
-import { GRID_GAP, GRID_MODES } from '@/lib/workspace';
+import type { Workspace, Pane, GridMode, TemplateKey } from '@/lib/workspace';
 import { TerminalAnchor } from '@/components/terminal/TerminalPool';
-import { isClosed } from '@/lib/format';
-import { deriveTaskStatus, statusLabel, minTerminal, getTerminalWorkDuration, type TermStatus } from '@/lib/status';
+import { CliLogo } from '@/lib/cliLogos';
+import { isClosed, cleanModel } from '@/lib/format';
+import {
+  deriveTaskStatus,
+  statusLabel,
+  getTerminalWorkDuration,
+  type TermStatus,
+} from '@/lib/status';
 import { TerminalManager } from '@/terminal/TerminalManager';
 import { detectCLI } from '@/jarvis/adapters';
-import { CliLogo } from '@/lib/cliLogos';
-import { AgentChatPanel, isAgentCli } from '@/components/terminal/AgentChatPanel';
+import { detectTerminalPrompt } from '@/jarvis/terminalPromptDetector';
+import { sessionContextStore } from '@/jarvis/contextStore';
+import type { SessionContext } from '@/jarvis/types';
+import { isTauri, tauri } from '@/lib/tauri';
+import { extractDropPaths } from '@/terminal/dropPaths';
 import {
+  Plus,
+  GripVertical,
   Maximize2,
   Minimize2,
   X,
-  GripVertical,
-  Plus,
-  MessageSquare,
-  ChevronDown,
-  LayoutGrid,
-  ScrollText,
-  ArrowUp,
-  ArrowDown,
+  SquareTerminal,
+  ArrowUpRight,
+  Check,
+  RotateCcw,
+  Terminal,
+  Command,
 } from 'lucide-react';
-import { extractDropPaths } from '@/terminal/dropPaths';
+import { GridNotch } from './GridNotch';
+import {
+  loadNotchState,
+  subscribeNotchState,
+  updateNotchState,
+  type LayoutPreset,
+  type RightRailTab,
+  type NotchBounds,
+  type NotchState,
+} from './notchState';
+import {
+  deriveWorkbenchTier,
+  sortWorkbenchAgents,
+  selectStageAgents,
+  findNextBlocker,
+  extractTailLine,
+  isBlockerTier,
+  presetMaxPanes,
+  type WorkbenchAgentItem,
+  type WorkbenchTier,
+} from './stageModel';
+import { RightRail } from './RightRail';
+
+export const GRID_TEMPLATES: { key: TemplateKey; label: string; count: number }[] = [
+  { key: 1, label: 'Single (1)', count: 1 },
+  { key: 2, label: 'Split (2)', count: 2 },
+  { key: 4, label: 'Quad (4)', count: 4 },
+  { key: 6, label: 'Six (6)', count: 6 },
+  { key: 8, label: 'Eight (8)', count: 8 },
+  { key: 10, label: 'Ten (10)', count: 10 },
+  { key: 12, label: 'Twelve (12)', count: 12 },
+  { key: 14, label: 'Fourteen (14)', count: 14 },
+  { key: 16, label: 'Sixteen (16)', count: 16 },
+];
+
+export const MAX_GRID_TERMINALS = 16;
 
 interface Props {
   activeWorkspace?: Workspace;
@@ -34,1005 +77,1107 @@ interface Props {
   terminals: Record<string, UnifiedTerminal>;
   expandedPane: string | null;
   selectedPane: string | null;
+  focusedTerminal?: string | null;
+  onSelectTerminal?: (id: string | null) => void;
   onExpandPane: (id: string | null) => void;
   onSelectPane: (id: string | null) => void;
   onToast: (msg: string, error?: boolean) => void;
   onOpenFile: (path: string, name: string) => void;
   onRemovePane: (paneId: string) => void;
-  onReorderPanes?: (workspaceId: string, fromIndex: number, toIndex: number) => void;
+  onReorderPanes?: (
+    workspaceId: string,
+    fromPaneOrIndex: string | number,
+    toPaneOrIndex: string | number,
+    position?: 'before' | 'after' | 'swap',
+  ) => void;
   onDropToTerminal?: (sessionId: string, paths: string[]) => void;
   onRenameTerminal?: (idOrTty: string, newLabel: string) => void;
   onAddPane?: (targetSlotIndex?: number) => void;
   onSetPaneSizeMode?: (paneId: string, mode: GridMode) => void;
+  onSetWorkspaceTemplate?: (template: TemplateKey) => void;
+  onSetWorkspaceLayoutMode?: (mode: GridMode) => void;
+  layoutPreset?: LayoutPreset;
+  onSetLayoutPreset?: (preset: LayoutPreset) => void;
+  rightRailOpen?: boolean;
+  onSetRightRailOpen?: (open: boolean) => void;
+  rightRailTab?: RightRailTab;
+  onSetRightRailTab?: (tab: RightRailTab) => void;
+  onOpenCommandPalette?: () => void;
 }
 
-/**
- * Compute balanced columns and rows so all terminals fit cleanly.
- * In 'fit' mode, columns and rows scale with available aspect ratio so that
- * all terminals (including high counts like 36) fit on screen without vertical overflow.
- */
-function computeGridDimensions(
-  paneCount: number,
-  availableWidth: number,
-  availableHeight: number,
-  colOverride: string = 'auto',
-  density: 'fit' | 'scrollable' = 'fit'
-): { cols: number; rows: number } {
-  if (paneCount <= 1) return { cols: 1, rows: 1 };
+interface PreviewOverride {
+  tier?: WorkbenchTier;
+  status?: TermStatus;
+  tailLine?: string;
+}
 
-  // Manual column override
-  if (colOverride !== 'auto') {
-    const parsed = parseInt(colOverride, 10);
-    if (!isNaN(parsed) && parsed >= 1) {
-      return { cols: parsed, rows: Math.max(1, Math.ceil(paneCount / parsed)) };
-    }
-  }
+const IDLE_CLI_IDS = ['', 'shell', 'zsh', 'bash', 'sh', 'fish', 'node', 'nodejs'];
+function resolveLogoCli(rawCli: string, agent: string): string {
+  const c = (rawCli || '').toLowerCase();
+  if (!IDLE_CLI_IDS.includes(c)) return c;
+  return agent || c;
+}
 
-  // Small counts have hand-tuned optimal arrangements
-  if (paneCount === 2) {
-    return availableWidth < 680 && availableHeight > 700 ? { cols: 1, rows: 2 } : { cols: 2, rows: 1 };
-  }
-  if (paneCount === 3) {
-    return availableWidth >= 1050 ? { cols: 3, rows: 1 } : { cols: 2, rows: 2 };
-  }
-  if (paneCount === 4) return { cols: 2, rows: 2 };
-  if (paneCount === 5 || paneCount === 6) return { cols: 3, rows: 2 };
-  if (paneCount === 7 || paneCount === 8) {
-    return availableWidth >= 1200 ? { cols: 4, rows: 2 } : { cols: 3, rows: 3 };
-  }
-  if (paneCount === 9) return { cols: 3, rows: 3 };
-  if (paneCount <= 12) return { cols: 4, rows: 3 };
-  if (paneCount <= 16) return { cols: 4, rows: 4 };
-
-  // For high terminal counts (> 16, e.g. 20, 25, 36, 48):
-  const w = Math.max(availableWidth, 600);
-  const h = Math.max(availableHeight, 400);
-  const aspect = w / h;
-
-  if (density === 'fit') {
-    // In fit mode, cols = sqrt(paneCount * aspect)
-    let bestCols = Math.round(Math.sqrt(paneCount * aspect));
-    // Each column needs at least 110px width
-    const maxCols = Math.max(2, Math.floor(w / 110));
-    bestCols = Math.max(2, Math.min(maxCols, bestCols));
-    const bestRows = Math.max(1, Math.ceil(paneCount / bestCols));
-    return { cols: bestCols, rows: bestRows };
-  } else {
-    // Scrollable mode: keep cards comfortably wide (min ~220px each)
-    const comfortableCols = Math.max(2, Math.min(8, Math.floor(w / 220)));
-    const rows = Math.max(1, Math.ceil(paneCount / comfortableCols));
-    return { cols: comfortableCols, rows };
+function tierDisplayColor(tier: WorkbenchTier, statusColor: string): string {
+  switch (tier) {
+    case 'ASKING':
+      return '#f59e0b';
+    case 'ERROR':
+      return '#ef4444';
+    case 'RUNNING':
+      return '#4ade80';
+    default:
+      return statusColor || '#94a3b8';
   }
 }
 
-// ── Virtualized GridCard Component ─────────────────────────────────────
-interface GridCardProps {
-  pane: Pane;
-  index: number;
+/** Ticks once a second only while a terminal is running or asking. */
+const LiveDuration = memo(function LiveDuration({
+  tty,
+  status,
+}: {
+  tty: string;
   status: TermStatus;
-  label: { text: string; color: string };
-  cli: string;
-  displayName: string;
-  duration: ReturnType<typeof getTerminalWorkDuration> | null;
+}) {
+  const live = status === 'running' || status === 'asking';
+  const [durationStr, setDurationStr] = useState(
+    () => getTerminalWorkDuration(tty, status).durationStr,
+  );
+
+  useEffect(() => {
+    const update = () => {
+      setDurationStr(getTerminalWorkDuration(tty, status).durationStr);
+    };
+    update();
+    if (!live) return;
+    const id = window.setInterval(update, 1000);
+    return () => window.clearInterval(id);
+  }, [tty, status, live]);
+
+  if (!durationStr) return null;
+  return <span>{durationStr}</span>;
+});
+
+interface GridCardProps {
+  agent: WorkbenchAgentItem;
   isExpanded: boolean;
   isSelected: boolean;
+  focusedTerminal?: string | null;
   isDraggingThis: boolean;
   isDraggingAny: boolean;
   isOverThis: boolean;
+  dropPosition: 'before' | 'after' | null;
   totalPanes: number;
-  onSelectPane: (id: string) => void;
+  tuiActive: boolean;
+  onFocusAgent: (paneId: string, tty: string) => void;
+  onInspectAgent: (paneId: string, tty: string) => void;
   onExpandPane: (id: string | null) => void;
   onRemovePane: (paneId: string) => void;
-  onDragStart: (e: React.DragEvent, paneId: string, index: number) => void;
+  onApproveBlocker: (agent: WorkbenchAgentItem) => Promise<void> | void;
+  onRejectBlocker: (agent: WorkbenchAgentItem) => Promise<void> | void;
+  onRetryBlocker: (agent: WorkbenchAgentItem) => Promise<void> | void;
+  onDragStart: (e: React.DragEvent, paneId: string) => void;
   onDragEnd: () => void;
-  onDragOver: (e: React.DragEvent, slotIndex: number) => void;
-  onDragLeave: (e: React.DragEvent, slotIndex: number) => void;
-  onDrop: (e: React.DragEvent, targetSlotIndex: number, tty: string | null) => void;
+  onDragOver: (e: React.DragEvent, paneId: string, position: 'before' | 'after') => void;
+  onDragLeave: (e: React.DragEvent, paneId: string) => void;
+  onDrop: (
+    e: React.DragEvent,
+    targetPaneId: string,
+    position: 'before' | 'after',
+    tty: string | null,
+  ) => void;
   onRenameTerminal?: (idOrTty: string, newLabel: string) => void;
-  entry?: UnifiedTerminal;
-  onAddPane?: (targetSlotIndex?: number) => void;
-  cols: number;
-  onSetPaneSizeMode?: (paneId: string, mode: GridMode) => void;
-  density?: 'fit' | 'scrollable';
 }
 
-// ── Interactive Empty Grid Slot Component ─────────────────────────────
-interface EmptyGridSlotProps {
-  slotIndex: number;
-  isDraggingAny: boolean;
-  isOverThis: boolean;
-  onDragOver: (e: React.DragEvent, slotIndex: number) => void;
-  onDragLeave: (e: React.DragEvent, slotIndex: number) => void;
-  onDrop: (e: React.DragEvent, targetSlotIndex: number, tty: string | null) => void;
-  onAddPane?: (targetSlotIndex?: number) => void;
-  density?: 'fit' | 'scrollable';
-}
-
-function EmptyGridSlot({
-  slotIndex,
-  isDraggingAny,
-  isOverThis,
-  onDragOver,
-  onDragLeave,
-  onDrop,
-  onAddPane,
-  density = 'fit',
-}: EmptyGridSlotProps) {
-  const { theme: t } = useTheme();
-
-  return (
-    <div
-      data-slot-index={slotIndex}
-      data-empty-slot="true"
-      onDragOver={(e) => onDragOver(e, slotIndex)}
-      onDragLeave={(e) => onDragLeave(e, slotIndex)}
-      onDrop={(e) => onDrop(e, slotIndex, null)}
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        border: isOverThis
-          ? `2px dashed ${t.colors.accent.primary}`
-          : `1px dashed ${t.colors.border.subtle}`,
-        borderRadius: '6px',
-        background: isOverThis
-          ? `${t.colors.accent.primary}12`
-          : 'rgba(255, 255, 255, 0.02)',
-        minHeight: density === 'fit' ? '0' : '200px',
-        height: '100%',
-        minWidth: 0,
-        boxShadow: isOverThis ? `0 0 14px ${t.colors.accent.primary}40` : 'none',
-        transition: 'all 0.15s ease',
-        cursor: isDraggingAny ? 'copy' : 'default',
-        padding: '12px',
-        textAlign: 'center',
-        userSelect: 'none',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          gap: '6px',
-          opacity: isOverThis ? 1 : 0.65,
-          transition: 'opacity 0.15s ease',
-        }}
-      >
-        <span
-          style={{
-            fontSize: '10.5px',
-            fontWeight: 600,
-            color: isOverThis ? t.colors.accent.primary : t.colors.text.muted,
-            letterSpacing: '0.5px',
-            textTransform: 'uppercase',
-          }}
-        >
-          {isOverThis ? 'Drop to place terminal here' : `Slot ${slotIndex + 1} · Empty`}
-        </span>
-
-        {onAddPane && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onAddPane(slotIndex);
-            }}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '5px',
-              padding: '5px 12px',
-              borderRadius: '5px',
-              fontSize: '10.5px',
-              fontWeight: 600,
-              fontFamily: t.fontFamily.sans,
-              background: isOverThis ? t.colors.accent.primary : `${t.colors.accent.primary}20`,
-              border: `1px solid ${t.colors.accent.primary}`,
-              color: isOverThis ? '#ffffff' : t.colors.accent.primary,
-              cursor: 'pointer',
-              transition: 'all 0.15s ease',
-              marginTop: '2px',
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = t.colors.accent.primary;
-              e.currentTarget.style.color = '#ffffff';
-            }}
-            onMouseLeave={(e) => {
-              if (!isOverThis) {
-                e.currentTarget.style.background = `${t.colors.accent.primary}20`;
-                e.currentTarget.style.color = t.colors.accent.primary;
-              }
-            }}
-            title={`Launch a new terminal in Slot ${slotIndex + 1}`}
-          >
-            <Plus size={12} />
-            <span>Add Terminal</span>
-          </button>
-        )}
-
-        <span
-          style={{
-            fontSize: '9.5px',
-            color: t.colors.text.muted,
-            opacity: 0.7,
-            marginTop: '2px',
-          }}
-        >
-          {isOverThis ? 'Release to place terminal into this slot' : 'Drag terminal here to place'}
-        </span>
-      </div>
-    </div>
-  );
-}
-
-function GridCard({
-  pane,
-  index,
-  status,
-  label,
-  cli,
-  displayName,
-  duration,
+const GridCard = memo(function GridCard({
+  agent,
   isExpanded,
   isSelected,
+  focusedTerminal,
   isDraggingThis,
   isDraggingAny,
   isOverThis,
+  dropPosition,
   totalPanes,
-  onSelectPane,
+  tuiActive,
+  onFocusAgent,
+  onInspectAgent,
   onExpandPane,
   onRemovePane,
+  onApproveBlocker,
+  onRejectBlocker,
+  onRetryBlocker,
   onDragStart,
   onDragEnd,
   onDragOver,
   onDragLeave,
   onDrop,
   onRenameTerminal,
-  entry,
-  onAddPane,
-  cols,
-  onSetPaneSizeMode,
-  density = 'fit',
 }: GridCardProps) {
   const { theme: t } = useTheme();
   const cardRef = useRef<HTMLDivElement>(null);
+  const { pane, status, tier, cli, cliName, logoCli, displayName, model, entry } = agent;
   const [isEditing, setIsEditing] = useState(false);
   const [renameDraft, setRenameDraft] = useState(displayName);
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-  const paneMode: GridMode = pane.sizeMode || 'auto';
 
-  const isUltraCompact = density === 'fit' && totalPanes > 16;
-
-  const handleModeSelect = (mode: GridMode) => {
-    setDropdownOpen(false);
-    onSetPaneSizeMode?.(pane.id, mode);
-    setTimeout(() => {
-      for (const [tty] of TerminalManager.handles) {
-        TerminalManager.fitNow(tty);
-        TerminalManager.refresh(tty);
-      }
-    }, 80);
-  };
+  const label = statusLabel(status);
+  const badgeColor = tierDisplayColor(tier, label.color);
+  const isCardActive = isSelected || focusedTerminal === pane.tty;
+  const showPreviewTranscript = !isTauri() && !TerminalManager.has(pane.tty);
+  const previewContent =
+    entry?.live_output || entry?.opencode_status?.last_text || agent.tailLine || '';
 
   useEffect(() => {
     if (!isEditing) setRenameDraft(displayName);
   }, [displayName, isEditing]);
 
-  // Agent chat panel — per-pane open state
-  const [chatOpen, setChatOpen] = useState<boolean>(() => {
-    if (!pane.tty) return false;
-    try {
-      const open = JSON.parse(localStorage.getItem('tto-grid-chat-open') || '[]') as string[];
-      return open.includes(pane.tty);
-    } catch {
-      return false;
-    }
-  });
-  const toggleChat = () => {
-    setChatOpen((prev) => {
-      const next = !prev;
-      if (pane.tty) {
-        try {
-          const cur = JSON.parse(localStorage.getItem('tto-grid-chat-open') || '[]') as string[];
-          const arr = next ? (cur.includes(pane.tty) ? cur : [...cur, pane.tty]) : cur.filter((x) => x !== pane.tty);
-          localStorage.setItem('tto-grid-chat-open', JSON.stringify(arr));
-        } catch { /* noop */ }
-      }
-      return next;
-    });
-  };
-  const agentDetected = isAgentCli(
-    entry,
-    pane.tty ? TerminalManager.lastLines(pane.tty, 25) : undefined
-  );
-
   const commitRename = () => {
     const trimmed = renameDraft.trim();
-    if (trimmed && onRenameTerminal) {
-      onRenameTerminal(pane.tty || pane.id, trimmed);
+    if (trimmed && trimmed !== displayName && onRenameTerminal) {
+      onRenameTerminal(pane.tty, trimmed);
     }
     setIsEditing(false);
+  };
+
+  const refitPane = () => {
+    setTimeout(() => {
+      TerminalManager.fitNow(pane.tty);
+      TerminalManager.repaint(pane.tty);
+      if (isTauri()) TerminalManager.focus(pane.tty);
+    }, 50);
   };
 
   return (
     <div
       ref={cardRef}
-      className="term-pane"
+      className={`ws-pane ws-pane-term state-${tier}${isExpanded ? ' ws-pane-expanded' : ''}${isCardActive ? ' ws-pane-selected' : ''}`}
       data-agent={cli}
       data-tto-session={pane.tty}
       data-drop-target="terminal"
       style={{
-        display: 'flex',
-        flexDirection: 'column',
-        border: isOverThis
-          ? `2px dashed ${t.colors.accent.primary}`
-          : `1px solid ${isSelected ? t.colors.accent.primary : t.colors.border.subtle}`,
-        borderRadius: '6px',
-        overflow: 'hidden',
-        background: isOverThis ? 'rgba(99, 102, 241, 0.05)' : t.colors.bg.secondary,
+        position: 'relative',
         minWidth: 0,
-        boxShadow: isOverThis ? `0 0 10px ${t.colors.accent.primary}40` : 'none',
-        transition: 'border 0.15s ease, background 0.15s ease, opacity 0.15s ease, transform 0.15s ease',
-        position: isExpanded ? 'fixed' : 'relative',
-        opacity: isExpanded ? 1 : isDraggingThis ? 0.4 : 1,
+        minHeight: 0,
+        opacity: isExpanded ? 1 : isDraggingThis ? 0.35 : 1,
         transform: isExpanded ? 'none' : isDraggingThis ? 'scale(0.98)' : 'none',
-        ...(isExpanded
-          ? { inset: '40px 0 0 0', zIndex: 50 }
-          : paneMode === 'compact'
-          ? { minHeight: density === 'fit' ? '0' : '200px', height: '100%' }
-          : paneMode === 'large'
+        ...(isOverThis
           ? {
-              gridColumn: cols >= 2 ? 'span 2' : 'span 1',
-              minHeight: density === 'fit' ? '0' : '260px',
-              height: '100%',
+              border: `1.5px solid ${t.colors.accent.primary}`,
+              boxShadow:
+                dropPosition === 'before'
+                  ? `inset 4px 0 0 0 ${t.colors.accent.primary}, 0 0 16px ${t.colors.accent.primary}35`
+                  : `inset -4px 0 0 0 ${t.colors.accent.primary}, 0 0 16px ${t.colors.accent.primary}35`,
             }
-          : { minHeight: density === 'fit' ? '0' : '220px', height: '100%' }),
+          : isCardActive
+            ? {
+                boxShadow: `0 0 0 1px ${t.colors.accent.primary}, 0 0 14px ${t.colors.accent.primary}25`,
+              }
+            : {}),
       }}
-      onClick={() => onSelectPane(pane.id)}
-      onDragOver={(e) => onDragOver(e, index)}
-      onDragLeave={(e) => onDragLeave(e, index)}
-      onDrop={(e) => onDrop(e, index, pane.tty)}
-      title={`${displayName} — ${label.text}`}
+      onClick={() => onFocusAgent(pane.id, pane.tty)}
+      onDragOver={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = cardRef.current?.getBoundingClientRect();
+        if (rect) {
+          const isHorizontal = rect.width >= rect.height;
+          const ratio = isHorizontal
+            ? (e.clientX - rect.left) / rect.width
+            : (e.clientY - rect.top) / rect.height;
+          onDragOver(e, pane.id, ratio < 0.5 ? 'before' : 'after');
+        }
+      }}
+      onDragLeave={(e) => onDragLeave(e, pane.id)}
+      onDrop={(e) => onDrop(e, pane.id, dropPosition || 'after', pane.tty)}
+      title={`${displayName} — ${tier}`}
     >
-      {/* Card Header: Drag Handle, CLI Logo, Title, Live Status Badge, and Controls */}
-      <div
-        className="grid-card-header"
-        draggable={!isExpanded}
-        onDragStart={(e) => onDragStart(e, pane.id, index)}
-        onDragEnd={onDragEnd}
-        style={{
-          height: isUltraCompact ? '22px' : '28px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: isUltraCompact ? '0 5px' : '0 8px',
-          background: t.colors.bg.secondary,
-          borderBottom: `1px solid ${t.colors.border.subtle}`,
-          cursor: isExpanded ? 'default' : 'grab',
-          userSelect: 'none',
-          flexShrink: 0,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: isUltraCompact ? '3px' : '6px', minWidth: 0, flex: 1 }}>
+      <div className="ws-pane-head">
+        <div className="ws-pane-head-primary">
           {!isExpanded && (
             <span
+              draggable={!isEditing}
+              onDragStart={(e) => onDragStart(e, pane.id)}
+              onDragEnd={onDragEnd}
+              title="Drag to reorder terminal"
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 color: t.colors.text.muted,
                 opacity: 0.6,
-                cursor: 'grab',
+                cursor: isEditing ? 'default' : 'grab',
                 flexShrink: 0,
               }}
             >
-              <GripVertical size={isUltraCompact ? 11 : 13} />
+              <GripVertical size={13} />
             </span>
           )}
-          <CliLogo cli={cli} size={isUltraCompact ? 11 : 13} />
-          {isEditing ? (
-            <input
-              autoFocus
-              value={renameDraft}
-              onChange={(e) => setRenameDraft(e.target.value)}
-              onBlur={commitRename}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitRename();
-                if (e.key === 'Escape') {
-                  setRenameDraft(displayName);
-                  setIsEditing(false);
-                }
-              }}
-              onClick={(e) => e.stopPropagation()}
-              onMouseDown={(e) => e.stopPropagation()}
-              style={{
-                fontSize: isUltraCompact ? '10px' : '11px',
-                fontWeight: 600,
-                color: t.colors.text.primary,
-                background: t.colors.bg.primary,
-                border: `1px solid ${t.colors.accent.primary}`,
-                borderRadius: '3px',
-                padding: '1px 4px',
-                outline: 'none',
-                minWidth: '60px',
-                maxWidth: '160px',
-                fontFamily: t.fontFamily.sans,
-              }}
-            />
-          ) : (
-            <span
-              onDoubleClick={(e) => {
-                e.stopPropagation();
-                setIsEditing(true);
-              }}
-              style={{
-                fontSize: isUltraCompact ? '10px' : '11px',
-                fontWeight: 600,
-                color: t.colors.text.primary,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                cursor: 'text',
-              }}
-              title={`${displayName} (double-click to rename)`}
-            >
-              {displayName}
-            </span>
-          )}
-        </div>
 
-        {/* Right side of header: Status badge + size dropdown + controls */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: isUltraCompact ? '3px' : '6px', flexShrink: 0 }}>
-          {status !== 'empty' && (
-            <div
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: isUltraCompact ? '1px 4px' : '1px 6px',
-                borderRadius: '10px',
-                background: `${label.color}18`,
-                border: `1px solid ${label.color}40`,
-                fontSize: isUltraCompact ? '8.5px' : '9.5px',
-                fontFamily: t.fontFamily.mono,
-                fontWeight: 600,
-                color: label.color,
-                letterSpacing: '0.3px',
-                cursor: 'default',
-                whiteSpace: 'nowrap',
-                flexShrink: 0,
-              }}
-              title={`Status: ${label.text}\nStarted: ${duration?.startTimeFormatted || 'N/A'}${duration?.durationStr ? `\nDuration: ${duration.durationStr}` : ''}`}
-            >
-              <span
+          <CliLogo cli={logoCli} size={13} />
+
+          <div className="ws-pane-title">
+            <span className="ws-pane-agent">{cliName || cli}</span>
+            {model && <span className="ws-pane-model">{model}</span>}
+            {isEditing ? (
+              <input
+                type="text"
+                value={renameDraft}
+                autoFocus
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onBlur={commitRename}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitRename();
+                  if (e.key === 'Escape') {
+                    setRenameDraft(displayName);
+                    setIsEditing(false);
+                  }
+                }}
+                onClick={(e) => e.stopPropagation()}
                 style={{
-                  width: '4px',
-                  height: '4px',
-                  borderRadius: '50%',
-                  background: label.color,
-                  boxShadow: status === 'running' || status === 'asking' ? `0 0 5px ${label.color}` : 'none',
-                  flexShrink: 0,
+                  background: '#111',
+                  border: '1px solid #38bdf8',
+                  borderRadius: '3px',
+                  color: '#fff',
+                  fontSize: '11px',
+                  padding: '0 4px',
+                  outline: 'none',
+                  fontFamily: 'inherit',
+                  minWidth: 0,
+                  maxWidth: '200px',
                 }}
               />
-              <span>{label.text}</span>
-            </div>
-          )}
-
-          {/* Sizing Mode Dropdown: Auto / Compact / Large / Grid (hidden when ultra compact) */}
-          {!isUltraCompact && (
-            <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
-              <button
-                type="button"
-                onClick={(e) => {
+            ) : (
+              <span
+                className="ws-pane-id ws-pane-title-text"
+                onDoubleClick={(e) => {
                   e.stopPropagation();
-                  setDropdownOpen((prev) => !prev);
+                  setIsEditing(true);
                 }}
-                title={`Card sizing: ${paneMode.toUpperCase()}`}
+                title={`${displayName} (double-click to rename)`}
+              >
+                {displayName}
+              </span>
+            )}
+            {tuiActive && (
+              <span
+                title="Full-screen TUI"
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '2px',
-                  padding: '1px 5px',
-                  borderRadius: '3px',
-                  fontSize: '9.5px',
-                  fontWeight: 600,
-                  fontFamily: t.fontFamily.sans,
-                  background: paneMode !== 'auto' ? `${t.colors.accent.primary}22` : 'rgba(255, 255, 255, 0.06)',
-                  border: `1px solid ${paneMode !== 'auto' ? t.colors.accent.primary : t.colors.border.subtle}`,
-                  color: paneMode !== 'auto' ? t.colors.accent.primary : t.colors.text.secondary,
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                  textTransform: 'capitalize',
-                  userSelect: 'none',
+                  color: t.colors.text.muted,
+                  flexShrink: 0,
+                  opacity: 0.85,
                 }}
               >
-                <span>{paneMode}</span>
-                <ChevronDown size={9} style={{ opacity: 0.8 }} />
-              </button>
+                <SquareTerminal size={12} />
+              </span>
+            )}
+          </div>
+        </div>
 
-              {dropdownOpen && (
-                <>
-                  <div
-                    style={{ position: 'fixed', inset: 0, zIndex: 998, cursor: 'default' }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setDropdownOpen(false);
-                    }}
-                  />
-                  <div
-                    style={{
-                      position: 'absolute',
-                      top: '22px',
-                      right: 0,
-                      zIndex: 999,
-                      minWidth: '140px',
-                      padding: '4px',
-                      borderRadius: '5px',
-                      background: t.colors.bg.elevated || '#1c1d22',
-                      border: `1px solid ${t.colors.border.primary}`,
-                      boxShadow: '0 4px 14px rgba(0,0,0,0.5)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '2px',
-                    }}
-                  >
-                    {GRID_MODES.map((m) => {
-                      const isSel = paneMode === m.key;
-                      return (
-                        <button
-                          key={m.key}
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleModeSelect(m.key);
-                          }}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            width: '100%',
-                            padding: '4px 6px',
-                            borderRadius: '3px',
-                            border: 'none',
-                            background: isSel ? `${t.colors.accent.primary}25` : 'transparent',
-                            color: isSel ? t.colors.accent.primary : t.colors.text.primary,
-                            cursor: 'pointer',
-                            textAlign: 'left',
-                            fontSize: '10.5px',
-                          }}
-                        >
-                          <span>{m.label}</span>
-                          {isSel && <span style={{ fontWeight: 'bold' }}>✓</span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-
-          {/* New terminal (+) */}
-          {onAddPane && !isUltraCompact && (
-            <span
-              role="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onAddPane(index + 1);
-              }}
-              style={{
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                padding: '2px',
-                borderRadius: '3px',
-                color: t.colors.text.muted,
-                transition: 'color 0.12s, background 0.12s',
-              }}
-              title="New terminal"
-            >
-              <Plus size={11} />
-            </span>
-          )}
-
-          {/* Agent chat toggle */}
-          {agentDetected && (
-            <span
-              role="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleChat();
-              }}
-              style={{
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                padding: '2px',
-                borderRadius: '3px',
-                color: chatOpen ? t.colors.accent.primary : t.colors.text.muted,
-                background: chatOpen ? t.colors.bg.hover : 'transparent',
-              }}
-              title={chatOpen ? 'Hide agent chat' : 'Open live agent chat'}
-            >
-              <MessageSquare size={11} />
-            </span>
-          )}
-
-          {/* Maximize / Collapse */}
+        <div className="ws-pane-head-actions">
           <span
-            role="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onExpandPane(isExpanded ? null : pane.id);
-            }}
+            className={`ws-pane-tier-pill tier-${tier}`}
             style={{
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              padding: '2px',
-              borderRadius: '3px',
-              color: isExpanded ? t.colors.accent.primary : t.colors.text.muted,
+              background: `${badgeColor}18`,
+              borderColor: `${badgeColor}45`,
+              color: badgeColor,
             }}
-            title={isExpanded ? 'Collapse' : 'Maximize'}
           >
-            {isExpanded ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
+            <span
+              className="ws-pane-tier-dot"
+              style={{
+                background: badgeColor,
+                boxShadow:
+                  tier === 'RUNNING' || tier === 'ASKING' ? `0 0 5px ${badgeColor}` : 'none',
+              }}
+            />
+            <span>{tier}</span>
+            {(status === 'running' || status === 'asking') && (
+              <LiveDuration tty={pane.tty} status={status} />
+            )}
           </span>
 
-          {/* Close */}
+          <button
+            type="button"
+            className="ws-pane-icon-btn wide"
+            onClick={(e) => {
+              e.stopPropagation();
+              onInspectAgent(pane.id, pane.tty);
+            }}
+            title="Inspect agent in Right Rail"
+          >
+            <span>Inspect</span>
+            <ArrowUpRight size={11} />
+          </button>
+
+          {isExpanded ? (
+            <button
+              type="button"
+              className="ws-pane-icon-btn wide"
+              onClick={(e) => {
+                e.stopPropagation();
+                onExpandPane(null);
+                refitPane();
+              }}
+              title="Restore stage layout (Esc)"
+            >
+              <Minimize2 size={12} />
+              <span>Restore</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="ws-pane-icon-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                onFocusAgent(pane.id, pane.tty);
+                onExpandPane(pane.id);
+                refitPane();
+              }}
+              title="Zoom pane (⌘⇧Z)"
+            >
+              <Maximize2 size={12} />
+            </button>
+          )}
+
           {totalPanes > 1 && (
-            <span
-              role="button"
+            <button
+              type="button"
+              className="ws-pane-icon-btn danger"
               onClick={(e) => {
                 e.stopPropagation();
                 onRemovePane(pane.id);
               }}
-              style={{
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                padding: '2px',
-                borderRadius: '3px',
-                color: t.colors.text.muted,
-              }}
-              title="Close pane"
+              title="Close terminal"
             >
-              <X size={11} />
-            </span>
+              <X size={12} />
+            </button>
           )}
         </div>
       </div>
 
-      {/* Terminal content */}
-      {pane.tty ? (
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'row', minHeight: 0, minWidth: 0, height: '100%' }}>
-          <div
-            style={{
-              flex: 1,
-              position: 'relative',
-              background: t.colors.bg.primary,
-              minHeight: 0,
-              minWidth: 0,
-              height: '100%',
-              display: 'flex',
-              flexDirection: 'column',
-              pointerEvents: isDraggingAny ? 'none' : 'auto',
-            }}
-          >
-            <TerminalAnchor sessionId={pane.tty} />
+      {tier === 'ASKING' && (
+        <div
+          className="ws-pane-asking-banner"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="asking-banner-content">
+            <span className="asking-banner-badge">ASKING</span>
+            <span className="asking-banner-text">
+              {agent.blockerReason || agent.tailLine || 'Waiting for approval or input'}
+            </span>
           </div>
-          {agentDetected && chatOpen && entry && (
-            <AgentChatPanel
-              sessionId={pane.tty}
-              entry={entry}
-              onClose={toggleChat}
-              width={260}
-            />
-          )}
+          <div className="asking-banner-actions">
+            <button
+              type="button"
+              className="btn-asking-allow"
+              onClick={(e) => {
+                e.stopPropagation();
+                void onApproveBlocker(agent);
+              }}
+            >
+              <Check size={11} />
+              <span>Approve</span>
+            </button>
+            <button
+              type="button"
+              className="btn-asking-deny"
+              onClick={(e) => {
+                e.stopPropagation();
+                void onRejectBlocker(agent);
+              }}
+            >
+              <X size={11} />
+              <span>Reject</span>
+            </button>
+          </div>
         </div>
-      ) : null}
+      )}
+
+      {tier === 'ERROR' && (
+        <div
+          className="ws-pane-error-banner"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="error-banner-content">
+            <span className="error-banner-badge">ERROR</span>
+            <span className="error-banner-text">
+              {agent.blockerReason || agent.tailLine || 'Session stopped or failed'}
+            </span>
+          </div>
+          <div className="error-banner-actions">
+            <button
+              type="button"
+              className="btn-error-retry"
+              onClick={(e) => {
+                e.stopPropagation();
+                void onRetryBlocker(agent);
+              }}
+            >
+              <RotateCcw size={11} />
+              <span>Retry</span>
+            </button>
+            <button
+              type="button"
+              className="btn-error-focus"
+              onClick={(e) => {
+                e.stopPropagation();
+                onFocusAgent(pane.id, pane.tty);
+              }}
+            >
+              <Terminal size={11} />
+              <span>Focus</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div
+        className="term-pane"
+        style={{
+          flex: 1,
+          position: 'relative',
+          height: '100%',
+          minHeight: 0,
+          minWidth: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          background: getTerminalSurfaceBg(t),
+          pointerEvents: isDraggingAny ? 'none' : 'auto',
+        }}
+      >
+        <TerminalAnchor sessionId={pane.tty} />
+        {showPreviewTranscript && previewContent && (
+          <div className="ws-preview-transcript" aria-label="Preview terminal output">
+            <pre>{previewContent}</pre>
+          </div>
+        )}
+      </div>
     </div>
   );
-}
+});
 
 export function GridView({
   activeWorkspace,
   terminals,
   expandedPane,
   selectedPane,
+  focusedTerminal,
+  onSelectTerminal,
   onExpandPane,
   onSelectPane,
+  onToast,
+  onOpenFile,
   onRemovePane,
   onReorderPanes,
   onDropToTerminal,
   onRenameTerminal,
   onAddPane,
-  onSetPaneSizeMode,
+  layoutPreset,
+  onSetLayoutPreset,
+  rightRailOpen,
+  onSetRightRailOpen,
+  rightRailTab,
+  onSetRightRailTab,
+  onOpenCommandPalette,
 }: Props) {
   const { theme: t } = useTheme();
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    const id = window.setInterval(() => setTick((v) => v + 1), 500);
-    return () => window.clearInterval(id);
-  }, []);
 
-  const draggedSlotRef = useRef<{ paneId: string; slotIndex: number } | null>(null);
-  const [draggedPaneId, setDraggedPaneId] = useState<string | null>(null);
-  const [dragOverSlotIndex, setDragOverSlotIndex] = useState<number | null>(null);
+  const [notchState, setNotchState] = useState<NotchState>(() => loadNotchState());
+  useEffect(() => subscribeNotchState(setNotchState), []);
 
-  const containerRef = useRef<HTMLDivElement>(null);
-  const gridContainerRef = useRef<HTMLDivElement>(null);
-  const [containerWidth, setContainerWidth] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth - 60 : 1200
-  );
-  const [containerHeight, setContainerHeight] = useState(() =>
-    typeof window !== 'undefined' ? window.innerHeight - 100 : 800
-  );
+  const effectiveLayoutPreset: LayoutPreset = layoutPreset ?? notchState.layoutPreset;
+  const effectiveRightRailOpen: boolean = rightRailOpen ?? notchState.rightRailOpen;
+  const effectiveRightRailTab: RightRailTab = rightRailTab ?? notchState.rightRailTab;
 
-  // Density mode: 'fit' (zero scroll, all fit) vs 'scrollable' (comfortable with scrollbar)
-  const [density, setDensity] = useState<'fit' | 'scrollable'>(() => {
-    try {
-      const saved = localStorage.getItem('tto-grid-density');
-      if (saved === 'fit' || saved === 'scrollable') return saved;
-    } catch {}
-    return 'fit';
-  });
-
-  // Column override: 'auto' | '3' | '4' | '5' | '6' | '7' | '8' | '10'
-  const [colOverride, setColOverride] = useState<string>(() => {
-    try {
-      return localStorage.getItem('tto-grid-cols') || 'auto';
-    } catch {
-      return 'auto';
-    }
-  });
-
-  const handleSetDensity = (d: 'fit' | 'scrollable') => {
-    setDensity(d);
-    try {
-      localStorage.setItem('tto-grid-density', d);
-    } catch {}
-    setTimeout(() => {
-      for (const [tty] of TerminalManager.handles) {
-        TerminalManager.fitNow(tty);
-        TerminalManager.refresh(tty);
-      }
-    }, 60);
-  };
-
-  const handleSetColOverride = (c: string) => {
-    setColOverride(c);
-    try {
-      localStorage.setItem('tto-grid-cols', c);
-    } catch {}
-    setTimeout(() => {
-      for (const [tty] of TerminalManager.handles) {
-        TerminalManager.fitNow(tty);
-        TerminalManager.refresh(tty);
-      }
-    }, 60);
-  };
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-
-    const ro = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (entry && entry.contentRect.width > 0) {
-        setContainerWidth(entry.contentRect.width);
-        setContainerHeight(entry.contentRect.height);
-      }
-    });
-
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  // Compute total template slots: at least the workspace template count, and at least existing panes length
-  const templateCount = activeWorkspace?.template ?? 4;
-  const rawPanes = useMemo(() => activeWorkspace?.panes ?? [], [activeWorkspace?.panes]);
-  const totalSlots = Math.max(templateCount, rawPanes.length);
-
-  // Derive slot items
-  const slotItems = useMemo(() => {
-    const items: Array<{
-      slotIndex: number;
-      pane: Pane;
-      isFilled: boolean;
-    }> = [];
-
-    for (let i = 0; i < totalSlots; i++) {
-      const p = rawPanes[i];
-      if (p && p.tty) {
-        items.push({ slotIndex: i, pane: p, isFilled: true });
+  const handleSetLayoutPreset = useCallback(
+    (preset: LayoutPreset) => {
+      if (onSetLayoutPreset) {
+        onSetLayoutPreset(preset);
       } else {
-        items.push({
-          slotIndex: i,
-          pane: p || {
-            id: `empty-slot-${activeWorkspace?.id ?? 'ws'}-${i}`,
-            tty: null,
-            label: `Slot ${i + 1}`,
-            sizeMode: 'auto',
-          },
-          isFilled: false,
+        updateNotchState((prev) => ({ ...prev, layoutPreset: preset }));
+      }
+    },
+    [onSetLayoutPreset],
+  );
+
+  const handleSetRightRailOpen = useCallback(
+    (open: boolean) => {
+      if (onSetRightRailOpen) {
+        onSetRightRailOpen(open);
+      } else {
+        updateNotchState((prev) => ({ ...prev, rightRailOpen: open }));
+      }
+    },
+    [onSetRightRailOpen],
+  );
+
+  const handleSetRightRailTab = useCallback(
+    (tab: RightRailTab) => {
+      if (onSetRightRailTab) {
+        onSetRightRailTab(tab);
+      } else {
+        updateNotchState((prev) => ({ ...prev, rightRailTab: tab }));
+      }
+    },
+    [onSetRightRailTab],
+  );
+
+  const [sessionContexts, setSessionContexts] = useState<Record<string, SessionContext>>(() =>
+    sessionContextStore.getAll(),
+  );
+  const [liveTick, setLiveTick] = useState(0);
+  const [previewOverrides, setPreviewOverrides] = useState<Record<string, PreviewOverride>>({});
+
+  useEffect(() => {
+    const unsub = sessionContextStore.subscribe((contexts) => {
+      setSessionContexts({ ...contexts });
+    });
+    const timer = window.setInterval(() => {
+      setLiveTick((n) => (n + 1) % 1_000_000);
+    }, 1000);
+    return () => {
+      unsub();
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const [draggedPaneId, setDraggedPaneId] = useState<string | null>(null);
+  const [dragOverInfo, setDragOverInfo] = useState<{
+    paneId: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const currentDraggedPaneIdRef = useRef<string | null>(null);
+
+  const stageContainerRef = useRef<HTMLDivElement>(null);
+  const settleTimerRef = useRef<number | null>(null);
+  const [stageBounds, setStageBounds] = useState<NotchBounds | undefined>(undefined);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth - 348 : 1092,
+    height: typeof window !== 'undefined' ? window.innerHeight - 76 : 824,
+  }));
+
+  const measureStageBounds = useCallback(() => {
+    const el = stageContainerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const next: NotchBounds = {
+      left: Math.round(rect.left),
+      top: Math.round(rect.top),
+      right: Math.round(rect.right),
+      bottom: Math.round(rect.bottom),
+    };
+    setStageBounds((prev) =>
+      prev &&
+      prev.left === next.left &&
+      prev.top === next.top &&
+      prev.right === next.right &&
+      prev.bottom === next.bottom
+        ? prev
+        : next,
+    );
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
+    setStageSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+  }, []);
+
+  useEffect(() => {
+    const el = stageContainerRef.current;
+    if (!el) return;
+    measureStageBounds();
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => {
+            measureStageBounds();
+          })
+        : null;
+    ro?.observe(el);
+    const onWinResize = () => measureStageBounds();
+    window.addEventListener('resize', onWinResize);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', onWinResize);
+    };
+  }, [measureStageBounds]);
+
+  const rawPanes = useMemo(() => activeWorkspace?.panes ?? [], [activeWorkspace?.panes]);
+  const rawPanesRef = useRef(rawPanes);
+  rawPanesRef.current = rawPanes;
+
+  useEffect(() => {
+    if (expandedPane && !rawPanes.some((p) => p.id === expandedPane && p.tty)) {
+      onExpandPane(null);
+    }
+  }, [expandedPane, rawPanes, onExpandPane]);
+
+  const workbenchAgents = useMemo(() => {
+    void liveTick;
+    const items: WorkbenchAgentItem[] = [];
+
+    for (let slotIndex = 0; slotIndex < rawPanes.length; slotIndex++) {
+      const pane = rawPanes[slotIndex];
+      if (!pane || !pane.tty) continue;
+
+      const tty = pane.tty;
+      const entry = terminals[tty];
+      const closed = entry ? isClosed(entry) : false;
+      const meta = TerminalManager.getTerminalMetadata(
+        tty,
+        entry,
+        closed,
+        detectCLI,
+        deriveTaskStatus,
+        getTerminalWorkDuration,
+        'shell',
+      );
+
+      const lines = TerminalManager.lastLines(tty, 45);
+      const override = !isTauri() ? previewOverrides[tty] : undefined;
+      const status: TermStatus = override?.status ?? meta.status;
+      const tier: WorkbenchTier =
+        override?.tier ?? deriveWorkbenchTier(status, entry, lines);
+
+      const agentName = entry?.agent?.trim() || '';
+      const rawModel = entry?.model || entry?.tokens?.model || entry?.opencode_model || '';
+      const shortModel = rawModel ? cleanModel(rawModel) : '';
+      const logoCli = resolveLogoCli(entry?.cli || meta.cli, agentName);
+
+      const defaultName =
+        meta.cliName && meta.cli !== 'shell'
+          ? `${meta.cliName} · ${slotIndex + 1}`
+          : entry?.session_name || entry?.pane_title || `Terminal ${slotIndex + 1}`;
+      const displayName =
+        pane.label ||
+        meta.autoName ||
+        entry?.current_task?.description ||
+        defaultName;
+
+      const tailLine = override?.tailLine ?? extractTailLine(lines, entry);
+      const ctx =
+        sessionContexts[tty] ||
+        (entry?.session_id ? sessionContexts[entry.session_id] : undefined);
+      const blockerReason =
+        tier === 'ASKING'
+          ? tailLine || entry?.opencode_status?.last_text || 'Waiting for confirmation'
+          : tier === 'ERROR'
+            ? ctx?.errors?.[0]?.message ||
+              (entry?.rust_status === 'exited' || entry?.rust_status === 'killed'
+                ? `Process ${entry.rust_status}`
+                : entry?.current_task?.status
+                  ? `Task ${entry.current_task.status}`
+                  : tailLine || 'Session stopped')
+            : undefined;
+
+      items.push({
+        pane: pane as Pane & { tty: string },
+        slotIndex,
+        entry,
+        status,
+        tier,
+        cli: meta.cli,
+        cliName: meta.cliName,
+        logoCli,
+        displayName,
+        model: shortModel || undefined,
+        elapsedStr: meta.duration?.durationStr || '',
+        lastTaskDurationStr: meta.duration?.lastTaskDurationStr,
+        tailLine,
+        isBlocker: isBlockerTier(tier),
+        blockerReason,
+        cwd: ctx?.cwd || entry?.cwd,
+      });
+    }
+
+    return sortWorkbenchAgents(items);
+  }, [rawPanes, terminals, sessionContexts, liveTick, previewOverrides]);
+
+  const blockerCount = useMemo(
+    () => workbenchAgents.filter((a) => a.isBlocker).length,
+    [workbenchAgents],
+  );
+
+  const focusedId = selectedPane ?? focusedTerminal ?? null;
+  const focusedAgent = useMemo(() => {
+    if (workbenchAgents.length === 0) return null;
+    if (focusedId) {
+      const match = workbenchAgents.find(
+        (a) => a.pane.id === focusedId || a.pane.tty === focusedId,
+      );
+      if (match) return match;
+    }
+    return workbenchAgents[0];
+  }, [workbenchAgents, focusedId]);
+
+  const isZoomed = Boolean(expandedPane);
+  const maxStagePanes = presetMaxPanes(effectiveLayoutPreset);
+
+  const visibleStageAgents = useMemo(
+    () => selectStageAgents(workbenchAgents, isZoomed ? expandedPane : focusedId, maxStagePanes, isZoomed),
+    [workbenchAgents, expandedPane, focusedId, maxStagePanes, isZoomed],
+  );
+
+  const stagePaneIds = useMemo(
+    () => new Set(visibleStageAgents.map((a) => a.pane.id)),
+    [visibleStageAgents],
+  );
+
+  const visibleStageKey = useMemo(
+    () => visibleStageAgents.map((a) => `${a.pane.id}:${a.pane.tty}`).join('|'),
+    [visibleStageAgents],
+  );
+
+  const refitVisibleTerminals = useCallback(() => {
+    for (const [tty] of TerminalManager.handles) {
+      if (TerminalManager.isParked(tty)) continue;
+      TerminalManager.fitNow(tty);
+      TerminalManager.repaint(tty);
+    }
+  }, []);
+
+  useEffect(() => {
+    const rafId = window.requestAnimationFrame(() => {
+      measureStageBounds();
+      refitVisibleTerminals();
+    });
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+    settleTimerRef.current = window.setTimeout(() => {
+      settleTimerRef.current = null;
+      measureStageBounds();
+      refitVisibleTerminals();
+    }, 220);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
+    };
+  }, [
+    effectiveLayoutPreset,
+    expandedPane,
+    effectiveRightRailOpen,
+    stageSize.width,
+    stageSize.height,
+    visibleStageKey,
+    measureStageBounds,
+    refitVisibleTerminals,
+  ]);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    const visibleTtys = new Set(visibleStageAgents.map((a) => a.pane.tty));
+    for (const pane of rawPanesRef.current) {
+      if (!pane.tty) continue;
+      TerminalManager.setVisible(pane.tty, visibleTtys.has(pane.tty)).catch(() => {});
+    }
+  }, [visibleStageAgents, visibleStageKey]);
+
+  useEffect(() => {
+    return () => {
+      if (!isTauri()) return;
+      for (const pane of rawPanesRef.current) {
+        if (pane.tty) TerminalManager.setVisible(pane.tty, true).catch(() => {});
+      }
+    };
+  }, []);
+
+  const focusAgent = useCallback(
+    (paneId: string, tty: string) => {
+      onSelectPane(paneId);
+      if (tty && onSelectTerminal) {
+        onSelectTerminal(tty);
+      }
+      if (expandedPane !== null && expandedPane !== paneId) {
+        onExpandPane(paneId);
+      }
+      if (tty && isTauri()) {
+        TerminalManager.focus(tty);
+        requestAnimationFrame(() => {
+          TerminalManager.focus(tty);
         });
       }
-    }
-    return items;
-  }, [totalSlots, rawPanes, activeWorkspace?.id]);
-
-  const filledCount = useMemo(() => {
-    return slotItems.filter((s) => s.isFilled).length;
-  }, [slotItems]);
-
-  const largeCount = useMemo(() => {
-    return slotItems.filter((s) => s.isFilled && s.pane.sizeMode === 'large').length;
-  }, [slotItems]);
-
-  const effectiveSlots = totalSlots + largeCount;
-  const { cols, rows } = computeGridDimensions(
-    effectiveSlots,
-    containerWidth,
-    containerHeight,
-    colOverride,
-    density
+    },
+    [onSelectPane, onSelectTerminal, expandedPane, onExpandPane],
   );
 
-  // Trigger terminal refits when layout changes
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      for (const [tty] of TerminalManager.handles) {
-        TerminalManager.fitNow(tty);
-        TerminalManager.refresh(tty);
+  const inspectAgent = useCallback(
+    (paneId: string, tty: string) => {
+      focusAgent(paneId, tty);
+      if (!effectiveRightRailOpen) {
+        handleSetRightRailOpen(true);
       }
-    }, 70);
-    return () => window.clearTimeout(timer);
-  }, [cols, rows, density, containerWidth, containerHeight]);
-
-  const gridStyle = useMemo(() => {
-    if (!activeWorkspace) return {};
-    const isFit = density === 'fit';
-    return {
-      display: 'grid',
-      gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-      gridTemplateRows: isFit
-        ? `repeat(${rows}, minmax(0, 1fr))`
-        : `repeat(${rows}, minmax(200px, 1fr))`,
-      gridAutoRows: isFit ? 'minmax(0, 1fr)' : 'minmax(200px, 1fr)',
-      gridAutoFlow: 'dense',
-      alignContent: 'stretch',
-      alignItems: 'stretch',
-      gap: `${isFit && totalSlots > 16 ? 4 : GRID_GAP}px`,
-      padding: isFit && totalSlots > 16 ? '5px' : t.spacing.md,
-      flex: 1,
-      minHeight: 0,
-      minWidth: 0,
-      height: '100%',
-      overflowY: isFit ? ('hidden' as const) : ('auto' as const),
-      overflowX: 'hidden' as const,
-      ...(!isFit ? scrollbarStyle(t) : {}),
-    };
-  }, [activeWorkspace, t, cols, rows, density, totalSlots]);
-
-  const slotRows = useMemo(
-    () =>
-      slotItems.map(({ slotIndex, pane, isFilled }) => {
-        if (!isFilled || !pane.tty) {
-          return {
-            slotIndex,
-            pane,
-            isFilled: false,
-            entry: undefined,
-            status: 'empty' as TermStatus,
-            label: statusLabel('empty'),
-            cli: 'shell',
-            displayName: pane.label || `Slot ${slotIndex + 1}`,
-            duration: null,
-          };
-        }
-        const entry = pane.tty ? terminals[pane.tty] : undefined;
-        const closed = pane.tty ? isClosed(entry || minTerminal(pane.tty)) : true;
-        const meta = pane.tty
-          ? TerminalManager.getTerminalMetadata(
-              pane.tty,
-              entry,
-              closed,
-              detectCLI,
-              deriveTaskStatus,
-              getTerminalWorkDuration,
-              'shell'
-            )
-          : null;
-
-        const defaultName =
-          meta?.cliName && meta.cli !== 'shell'
-            ? `${meta.cliName} · ${slotIndex + 1}`
-            : entry?.session_name || entry?.pane_title || `Terminal ${slotIndex + 1}`;
-
-        const displayName = pane.label || defaultName;
-        const status: TermStatus = meta ? meta.status : 'empty';
-
-        return {
-          slotIndex,
-          pane,
-          isFilled: true,
-          entry,
-          status,
-          label: statusLabel(status),
-          cli: meta ? meta.cli : 'shell',
-          displayName,
-          duration: meta ? meta.duration : null,
-        };
-      }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [slotItems, terminals, activeWorkspace?.command, tick]
+      handleSetRightRailTab('inspector');
+    },
+    [focusAgent, effectiveRightRailOpen, handleSetRightRailOpen, handleSetRightRailTab],
   );
 
-  const handleDragStart = useCallback((e: React.DragEvent, paneId: string, slotIndex: number) => {
-    draggedSlotRef.current = { paneId, slotIndex };
+  const handleToggleZoom = useCallback(() => {
+    if (expandedPane) {
+      onExpandPane(null);
+      return;
+    }
+    const targetId = focusedAgent?.pane.id ?? visibleStageAgents[0]?.pane.id ?? null;
+    if (targetId) {
+      onExpandPane(targetId);
+    }
+  }, [expandedPane, onExpandPane, focusedAgent, visibleStageAgents]);
+
+  const handleJumpToBlocker = useCallback(() => {
+    const next = findNextBlocker(
+      workbenchAgents,
+      focusedAgent?.pane.id ?? focusedTerminal ?? null,
+    );
+    if (!next) {
+      onToast('No active blockers');
+      return;
+    }
+    focusAgent(next.pane.id, next.pane.tty);
+  }, [workbenchAgents, focusedAgent, focusedTerminal, focusAgent, onToast]);
+
+  const handleApproveBlocker = useCallback(
+    async (agent: WorkbenchAgentItem) => {
+      const tty = agent.pane.tty;
+      if (!isTauri()) {
+        setPreviewOverrides((prev) => ({
+          ...prev,
+          [tty]: {
+            tier: 'RUNNING',
+            status: 'running',
+            tailLine: 'Approved prompt action (preview)',
+          },
+        }));
+        onToast(`Approved ${agent.displayName} (preview)`);
+        return;
+      }
+
+      try {
+        const lines = TerminalManager.lastLines(tty, 45);
+        const detected = detectTerminalPrompt(lines, agent.cliName);
+        if (detected && detected.options.length > 0) {
+          const opt =
+            detected.options.find((o) => o.polarity === 'affirmative') ||
+            detected.options.find((o) => o.polarity === 'always') ||
+            detected.options[0];
+          if (opt.navigationMode === 'arrow' && typeof opt.optionIndex === 'number') {
+            await TerminalManager.sendMenuSelection(tty, opt.value, {
+              arrowSteps: opt.optionIndex - (detected.selectedIndex ?? 0),
+            });
+          } else {
+            await TerminalManager.sendMenuSelection(tty, opt.value, { enter: true });
+          }
+        } else {
+          const joined = lines.join('\n');
+          if (/^\s*(?:[>❯]\s*)?1[.)]\s+/m.test(joined)) {
+            await TerminalManager.sendMenuSelection(tty, '1', { enter: true });
+          } else {
+            await TerminalManager.sendMenuSelection(tty, 'y', { enter: true });
+          }
+        }
+        onToast(`Approved ${agent.displayName}`);
+      } catch (err) {
+        onToast(
+          `Approve failed: ${err instanceof Error ? err.message : String(err)}`,
+          true,
+        );
+      }
+    },
+    [onToast],
+  );
+
+  const handleRejectBlocker = useCallback(
+    async (agent: WorkbenchAgentItem) => {
+      const tty = agent.pane.tty;
+      if (!isTauri()) {
+        setPreviewOverrides((prev) => ({
+          ...prev,
+          [tty]: {
+            tier: 'IDLE',
+            status: 'idle',
+            tailLine: 'Rejected prompt action (preview)',
+          },
+        }));
+        onToast(`Rejected ${agent.displayName} (preview)`);
+        return;
+      }
+
+      try {
+        const lines = TerminalManager.lastLines(tty, 45);
+        const detected = detectTerminalPrompt(lines, agent.cliName);
+        if (detected && detected.options.length > 0) {
+          const neg = detected.options.find((o) => o.polarity === 'negative');
+          if (neg) {
+            if (neg.navigationMode === 'arrow' && typeof neg.optionIndex === 'number') {
+              await TerminalManager.sendMenuSelection(tty, neg.value, {
+                arrowSteps: neg.optionIndex - (detected.selectedIndex ?? 0),
+              });
+            } else {
+              await TerminalManager.sendMenuSelection(tty, neg.value, { enter: true });
+            }
+          } else if (detected.type === 'confirm') {
+            await TerminalManager.sendMenuSelection(tty, 'n', { enter: true });
+          } else {
+            await TerminalManager.sendMenuSelection(tty, 'escape', { enter: false });
+          }
+        } else {
+          const joined = lines.join('\n');
+          if (/^\s*(?:[>❯]\s*)?1[.)]\s+/m.test(joined)) {
+            await TerminalManager.sendMenuSelection(tty, 'escape', { enter: false });
+          } else {
+            await TerminalManager.sendMenuSelection(tty, 'n', { enter: true });
+          }
+        }
+        onToast(`Rejected ${agent.displayName}`);
+      } catch (err) {
+        onToast(
+          `Reject failed: ${err instanceof Error ? err.message : String(err)}`,
+          true,
+        );
+      }
+    },
+    [onToast],
+  );
+
+  const handleRetryBlocker = useCallback(
+    async (agent: WorkbenchAgentItem) => {
+      const tty = agent.pane.tty;
+      if (!isTauri()) {
+        setPreviewOverrides((prev) => ({
+          ...prev,
+          [tty]: {
+            tier: 'RUNNING',
+            status: 'running',
+            tailLine: 'Retrying session (preview)...',
+          },
+        }));
+        onToast(`Retried ${agent.displayName} (preview)`);
+        return;
+      }
+
+      try {
+        if (
+          agent.status === 'closed' ||
+          agent.entry?.rust_status === 'exited' ||
+          agent.entry?.rust_status === 'killed'
+        ) {
+          await tauri.restart(tty);
+        } else {
+          focusAgent(agent.pane.id, tty);
+          await TerminalManager.sendPrompt(tty, '');
+        }
+        onToast(`Retried ${agent.displayName}`);
+      } catch (err) {
+        onToast(
+          `Retry failed: ${err instanceof Error ? err.message : String(err)}`,
+          true,
+        );
+      }
+    },
+    [focusAgent, onToast],
+  );
+
+  const handleSendQuickInput = useCallback(
+    async (tty: string, text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      if (!isTauri()) {
+        setPreviewOverrides((prev) => ({
+          ...prev,
+          [tty]: {
+            tier: 'RUNNING',
+            status: 'running',
+            tailLine: `> ${trimmed}`,
+          },
+        }));
+        onToast('Sent prompt (preview)');
+        return;
+      }
+
+      try {
+        await TerminalManager.sendPrompt(tty, trimmed);
+        onToast('Sent prompt to terminal');
+      } catch (err) {
+        onToast(
+          `Send failed: ${err instanceof Error ? err.message : String(err)}`,
+          true,
+        );
+      }
+    },
+    [onToast],
+  );
+
+  const handleDragStart = useCallback((e: React.DragEvent, paneId: string) => {
+    currentDraggedPaneIdRef.current = paneId;
     setDraggedPaneId(paneId);
     try {
-      e.dataTransfer.setData('text/plain', paneId);
-      e.dataTransfer.setData('application/x-tto-grid-pane', JSON.stringify({ paneId, slotIndex }));
+      e.dataTransfer.setData('application/x-tto-grid-pane', paneId);
     } catch {}
     e.dataTransfer.effectAllowed = 'move';
   }, []);
 
-  const handleDragOver = useCallback((e: React.DragEvent, slotIndex: number) => {
-    e.preventDefault();
-    e.stopPropagation();
-    e.dataTransfer.dropEffect = 'move';
-    setDragOverSlotIndex((prev) => (prev !== slotIndex ? slotIndex : prev));
-  }, []);
+  const handleDragOver = useCallback(
+    (e: React.DragEvent, paneId: string, position: 'before' | 'after') => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'move';
+      setDragOverInfo((prev) => {
+        if (prev?.paneId === paneId && prev.position === position) return prev;
+        return { paneId, position };
+      });
+    },
+    [],
+  );
 
-  const handleDragLeave = useCallback((e: React.DragEvent, slotIndex: number) => {
+  const handleDragLeave = useCallback((e: React.DragEvent, paneId: string) => {
     e.preventDefault();
     e.stopPropagation();
     if (e.currentTarget.contains(e.relatedTarget as Node)) return;
-    setDragOverSlotIndex((prev) => (prev === slotIndex ? null : prev));
+    setDragOverInfo((prev) => (prev?.paneId === paneId ? null : prev));
   }, []);
 
   const handleDrop = useCallback(
-    (e: React.DragEvent, targetSlotIndex: number, tty: string | null) => {
+    (
+      e: React.DragEvent,
+      targetPaneId: string,
+      position: 'before' | 'after',
+      tty: string | null,
+    ) => {
       e.preventDefault();
       e.stopPropagation();
 
-      const currentDragged = draggedSlotRef.current;
-      if (currentDragged) {
-        const fromIdx = currentDragged.slotIndex;
-        const toIdx = targetSlotIndex;
-        if (fromIdx !== toIdx && activeWorkspace && onReorderPanes) {
-          onReorderPanes(activeWorkspace.id, fromIdx, toIdx);
+      const fromPaneId =
+        e.dataTransfer.getData('application/x-tto-grid-pane') ||
+        currentDraggedPaneIdRef.current;
+      currentDraggedPaneIdRef.current = null;
+      setDraggedPaneId(null);
+      setDragOverInfo(null);
+
+      if (fromPaneId && fromPaneId !== targetPaneId) {
+        if (activeWorkspace && onReorderPanes) {
+          onReorderPanes(activeWorkspace.id, fromPaneId, targetPaneId, position);
           setTimeout(() => {
-            for (const [t] of TerminalManager.handles) {
-              TerminalManager.fitNow(t);
-              TerminalManager.refresh(t);
-            }
+            refitVisibleTerminals();
           }, 80);
         }
-        draggedSlotRef.current = null;
-        setDraggedPaneId(null);
-        setDragOverSlotIndex(null);
         return;
       }
 
-      // External file drop
-      draggedSlotRef.current = null;
-      setDraggedPaneId(null);
-      setDragOverSlotIndex(null);
       const paths = extractDropPaths(e.dataTransfer);
       if (paths.length > 0 && onDropToTerminal && tty) {
         onDropToTerminal(tty, paths);
       }
     },
-    [activeWorkspace, onReorderPanes, onDropToTerminal]
+    [activeWorkspace, onReorderPanes, onDropToTerminal, refitVisibleTerminals],
   );
 
   const handleDragEnd = useCallback(() => {
-    draggedSlotRef.current = null;
+    currentDraggedPaneIdRef.current = null;
     setDraggedPaneId(null);
-    setDragOverSlotIndex(null);
+    setDragOverInfo(null);
   }, []);
 
   if (!activeWorkspace) {
@@ -1052,286 +1197,166 @@ export function GridView({
   }
 
   return (
-    <div
-      ref={containerRef}
-      style={{
-        flex: 1,
-        display: 'flex',
-        flexDirection: 'column',
-        overflow: 'hidden',
-        minHeight: 0,
-        minWidth: 0,
-      }}
-    >
-      {/* ── Grid Control Toolbar ── */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          height: '32px',
-          padding: '0 12px',
-          flexShrink: 0,
-          background: t.colors.bg.secondary,
-          borderBottom: `1px solid ${t.colors.border.subtle}`,
-          fontSize: '11px',
-          gap: '8px',
-          userSelect: 'none',
-        }}
-      >
-        {/* Left: Total Terminals badge & Layout pill */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '2px 8px',
-              borderRadius: '12px',
-              background: t.colors.bg.elevated,
-              border: `1px solid ${t.colors.border.subtle}`,
-              fontSize: '10.5px',
-              fontWeight: 600,
-              color: t.colors.text.primary,
-            }}
-          >
-            <span
-              style={{
-                width: 6,
-                height: 6,
-                borderRadius: '50%',
-                background: '#22c55e',
-                boxShadow: '0 0 6px #22c55e',
-              }}
-            />
-            <span>
-              {filledCount} {filledCount === 1 ? 'Terminal' : 'Terminals'} in Grid
-            </span>
+    <div className="workbench-shell">
+      <div className="workbench-main">
+        <div className="session-pill-bar" role="navigation" aria-label="Workspace Sessions">
+          <div className="session-pill-list">
+            {workbenchAgents.length === 0 ? (
+              <span className="session-pill-empty">No active sessions</span>
+            ) : (
+              workbenchAgents.map((agent, index) => {
+                const isFocused = focusedAgent?.pane.id === agent.pane.id;
+                const isOnStage = stagePaneIds.has(agent.pane.id);
+                return (
+                  <button
+                    key={agent.pane.id}
+                    type="button"
+                    className={`session-pill state-${agent.tier}${isFocused ? ' active' : ''}`}
+                    onClick={() => focusAgent(agent.pane.id, agent.pane.tty)}
+                    title={`${agent.displayName} · ${agent.tier} (⌘${index + 1})`}
+                  >
+                    <span className="session-pill-idx">#{index + 1}</span>
+                    <span className={`session-pill-dot state-${agent.tier}`} />
+                    <CliLogo cli={agent.logoCli} size={12} />
+                    <span className="session-pill-name">{agent.displayName}</span>
+                    <span className="session-pill-meta">
+                      {agent.elapsedStr || agent.tier}
+                    </span>
+                    {isOnStage && <span className="session-pill-stage-tag">STAGE</span>}
+                  </button>
+                );
+              })
+            )}
           </div>
-
-          <span
-            style={{
-              fontSize: '10px',
-              color: t.colors.text.muted,
-              fontFamily: t.fontFamily.mono,
-              background: 'rgba(255, 255, 255, 0.04)',
-              padding: '1px 6px',
-              borderRadius: '4px',
-            }}
-          >
-            {cols} cols × {rows} rows {density === 'fit' ? '(Fit)' : '(Scroll)'}
-          </span>
+          {onOpenCommandPalette && (
+            <button
+              type="button"
+              className="session-pill-cmdk"
+              onClick={onOpenCommandPalette}
+              title="Open Command Palette (⌘K)"
+            >
+              <Command size={11} />
+              <span>⌘K</span>
+            </button>
+          )}
         </div>
 
-        {/* Right: Density toggle + Column selector + Quick scroll */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          {/* Fit vs Scrollable Toggle */}
-          <div
-            style={{
-              display: 'inline-flex',
-              background: t.colors.bg.elevated,
-              borderRadius: '5px',
-              padding: '2px',
-              border: `1px solid ${t.colors.border.subtle}`,
-            }}
-          >
-            <button
-              onClick={() => handleSetDensity('fit')}
-              title="Fit all terminals on a single screen with zero scrolling"
-              style={{
-                padding: '2px 8px',
-                borderRadius: '3px',
-                border: 'none',
-                fontSize: '10px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                background: density === 'fit' ? t.colors.accent.primary : 'transparent',
-                color: density === 'fit' ? '#fff' : t.colors.text.muted,
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                transition: 'all 0.12s ease',
+        <div
+          ref={stageContainerRef}
+          className="stage-wrapper"
+          data-notch-dock={
+            notchState.mode === 'island' && (notchState.dock === 'top' || notchState.dock === 'bottom')
+              ? notchState.dock
+              : notchState.mode === 'rail' && (notchState.dock === 'left' || notchState.dock === 'right')
+                ? notchState.dock
+                : 'none'
+          }
+        >
+          {workbenchAgents.length === 0 ? (
+            <div className="stage-empty-state">
+              <div className="stage-empty-title">No active terminals in {activeWorkspace.name}</div>
+              <div className="stage-empty-sub">
+                Spawn a terminal session to begin orchestrating agents on the Stage.
+              </div>
+              {onAddPane && (
+                <button
+                  type="button"
+                  className="stage-spawn-cta"
+                  onClick={() => onAddPane()}
+                >
+                  <Plus size={14} />
+                  <span>Spawn Terminal</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div
+              className={`stage-grid${isZoomed ? ' has-expanded' : ''}`}
+              data-preset={isZoomed ? '1up' : effectiveLayoutPreset}
+              data-count={visibleStageAgents.length}
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
               }}
             >
-              <LayoutGrid size={11} />
-              <span>Fit Screen</span>
-            </button>
-            <button
-              onClick={() => handleSetDensity('scrollable')}
-              title="Scrollable cards with comfortable terminal height"
-              style={{
-                padding: '2px 8px',
-                borderRadius: '3px',
-                border: 'none',
-                fontSize: '10px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                background: density === 'scrollable' ? t.colors.accent.primary : 'transparent',
-                color: density === 'scrollable' ? '#fff' : t.colors.text.muted,
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                transition: 'all 0.12s ease',
-              }}
-            >
-              <ScrollText size={11} />
-              <span>Scrollable</span>
-            </button>
-          </div>
+              {visibleStageAgents.map((agent) => {
+                const isExpanded = expandedPane === agent.pane.id;
+                const isSelected = selectedPane === agent.pane.id;
+                const isDraggingThis = draggedPaneId === agent.pane.id;
+                const isOverThis = dragOverInfo?.paneId === agent.pane.id && !isDraggingThis;
+                const dropPosition = isOverThis ? dragOverInfo?.position || null : null;
+                const tuiActive = TerminalManager.isTui(agent.pane.tty);
 
-          {/* Columns Selector */}
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '4px',
-              fontSize: '10px',
-              color: t.colors.text.muted,
-            }}
-          >
-            <span>Cols:</span>
-            <select
-              value={colOverride}
-              onChange={(e) => handleSetColOverride(e.target.value)}
-              style={{
-                padding: '2px 6px',
-                borderRadius: '4px',
-                background: t.colors.bg.elevated,
-                border: `1px solid ${t.colors.border.subtle}`,
-                color: t.colors.text.primary,
-                fontSize: '10px',
-                fontWeight: 600,
-                cursor: 'pointer',
-                outline: 'none',
-              }}
-            >
-              <option value="auto">Auto</option>
-              <option value="3">3</option>
-              <option value="4">4</option>
-              <option value="5">5</option>
-              <option value="6">6</option>
-              <option value="7">7</option>
-              <option value="8">8</option>
-              <option value="10">10</option>
-            </select>
-          </div>
-
-          {/* Quick Scroll buttons (when in scrollable mode) */}
-          {density === 'scrollable' && (
-            <div style={{ display: 'flex', gap: '3px' }}>
-              <button
-                onClick={() => gridContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' })}
-                title="Scroll to Top"
-                style={{
-                  width: '20px',
-                  height: '20px',
-                  borderRadius: '3px',
-                  background: t.colors.bg.elevated,
-                  border: `1px solid ${t.colors.border.subtle}`,
-                  color: t.colors.text.muted,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  padding: 0,
-                }}
-              >
-                <ArrowUp size={11} />
-              </button>
-              <button
-                onClick={() =>
-                  gridContainerRef.current?.scrollTo({
-                    top: gridContainerRef.current.scrollHeight,
-                    behavior: 'smooth',
-                  })
-                }
-                title="Scroll to Bottom"
-                style={{
-                  width: '20px',
-                  height: '20px',
-                  borderRadius: '3px',
-                  background: t.colors.bg.elevated,
-                  border: `1px solid ${t.colors.border.subtle}`,
-                  color: t.colors.text.muted,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  padding: 0,
-                }}
-              >
-                <ArrowDown size={11} />
-              </button>
+                return (
+                  <GridCard
+                    key={agent.pane.id}
+                    agent={agent}
+                    isExpanded={isExpanded}
+                    isSelected={isSelected}
+                    focusedTerminal={focusedTerminal}
+                    isDraggingThis={isDraggingThis}
+                    isDraggingAny={Boolean(draggedPaneId)}
+                    isOverThis={isOverThis}
+                    dropPosition={dropPosition}
+                    totalPanes={workbenchAgents.length}
+                    tuiActive={tuiActive}
+                    onFocusAgent={focusAgent}
+                    onInspectAgent={inspectAgent}
+                    onExpandPane={onExpandPane}
+                    onRemovePane={onRemovePane}
+                    onApproveBlocker={handleApproveBlocker}
+                    onRejectBlocker={handleRejectBlocker}
+                    onRetryBlocker={handleRetryBlocker}
+                    onDragStart={handleDragStart}
+                    onDragEnd={handleDragEnd}
+                    onDragOver={handleDragOver}
+                    onDragLeave={handleDragLeave}
+                    onDrop={handleDrop}
+                    onRenameTerminal={onRenameTerminal}
+                  />
+                );
+              })}
             </div>
           )}
         </div>
       </div>
 
-      {/* ── Main Grid Container ── */}
-      <div
-        ref={gridContainerRef}
-        className={density === 'scrollable' ? 'grid-scroll-container' : undefined}
-        style={gridStyle}
-      >
-        {slotRows.map(
-          ({ slotIndex, pane, isFilled, status, label, cli, displayName, duration, entry }) => {
-            if (!isFilled || !pane.tty) {
-              const isOverThis = dragOverSlotIndex === slotIndex;
-              return (
-                <EmptyGridSlot
-                  key={pane.id}
-                  slotIndex={slotIndex}
-                  isDraggingAny={Boolean(draggedPaneId)}
-                  isOverThis={isOverThis}
-                  onDragOver={handleDragOver}
-                  onDragLeave={handleDragLeave}
-                  onDrop={handleDrop}
-                  onAddPane={onAddPane}
-                  density={density}
-                />
-              );
-            }
+      <RightRail
+        open={effectiveRightRailOpen}
+        tab={effectiveRightRailTab}
+        onSetTab={handleSetRightRailTab}
+        agents={workbenchAgents}
+        stagePaneIds={stagePaneIds}
+        focusedAgent={focusedAgent}
+        blockerCount={blockerCount}
+        layoutPreset={effectiveLayoutPreset}
+        sessionContexts={sessionContexts}
+        onJumpToBlocker={handleJumpToBlocker}
+        onFocusAgent={focusAgent}
+        onInspectAgent={inspectAgent}
+        onApproveBlocker={handleApproveBlocker}
+        onRejectBlocker={handleRejectBlocker}
+        onRetryBlocker={handleRetryBlocker}
+        onSendQuickInput={handleSendQuickInput}
+        onOpenFile={onOpenFile}
+        onAddPane={onAddPane ? () => onAddPane() : undefined}
+      />
 
-            const isExpanded = expandedPane === pane.id;
-            const isSelected = selectedPane === pane.id;
-            const isDraggingThis = draggedPaneId === pane.id;
-            const isOverThis = dragOverSlotIndex === slotIndex && !isDraggingThis;
-
-            return (
-              <GridCard
-                key={pane.id}
-                pane={pane}
-                index={slotIndex}
-                status={status}
-                label={label}
-                cli={cli}
-                displayName={displayName}
-                duration={duration}
-                isExpanded={isExpanded}
-                isSelected={isSelected}
-                isDraggingThis={isDraggingThis}
-                isDraggingAny={Boolean(draggedPaneId)}
-                isOverThis={isOverThis}
-                totalPanes={filledCount}
-                onSelectPane={onSelectPane}
-                onExpandPane={onExpandPane}
-                onRemovePane={onRemovePane}
-                onDragStart={handleDragStart}
-                onDragEnd={handleDragEnd}
-                onDragOver={handleDragOver}
-                onDragLeave={handleDragLeave}
-                onDrop={handleDrop}
-                onRenameTerminal={onRenameTerminal}
-                entry={entry}
-                onAddPane={onAddPane}
-                cols={cols}
-                onSetPaneSizeMode={onSetPaneSizeMode}
-                density={density}
-              />
-            );
-          }
-        )}
-      </div>
+      <GridNotch
+        filledCount={workbenchAgents.length}
+        maxCount={4}
+        blockerCount={blockerCount}
+        layoutPreset={effectiveLayoutPreset}
+        onSetLayoutPreset={handleSetLayoutPreset}
+        isZoomed={isZoomed}
+        onToggleZoom={handleToggleZoom}
+        onJumpToBlocker={handleJumpToBlocker}
+        onAddPane={onAddPane ? () => onAddPane() : undefined}
+        rightRailOpen={effectiveRightRailOpen}
+        onToggleRightRail={() => handleSetRightRailOpen(!effectiveRightRailOpen)}
+        rightRailTab={effectiveRightRailTab}
+        bounds={stageBounds}
+      />
     </div>
   );
 }

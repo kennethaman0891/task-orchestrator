@@ -34,7 +34,7 @@ html,
 body,
 #root {
   width: 100%;
-  height: 100vh;
+  height: 100%;
   overflow: hidden;
 }
 body {
@@ -839,6 +839,9 @@ h1 {
   display: flex;
   flex-direction: column;
   position: relative;
+  /* Container for the @container (max-width: …) card-head rules above: without
+     this the card head never shrinks on narrow cards. */
+  container-type: inline-size;
   box-shadow:
     0 24px 48px rgba(0, 0, 0, 0.45),
     0 6px 16px rgba(0, 0, 0, 0.35);
@@ -853,13 +856,9 @@ h1 {
     width: 12px;
     height: 12px;
   }
-  .pane-expand-btn,
-  .pane-restore-btn {
-    padding: 3px 6px;
-    font-size: 9px;
-  }
-  .ws-expand-badge {
-    display: none;
+  .ws-pane-icon-btn {
+    width: 18px;
+    height: 18px;
   }
 }
 @container (max-width: 300px) {
@@ -883,14 +882,39 @@ h1 {
   }
 }
 @container (max-width: 240px) {
-  .pane-expand-btn,
-  .pane-restore-btn {
-    display: none;
-  }
   .ws-cli-logo svg,
   .ws-cli-logo img {
     width: 10px;
     height: 10px;
+  }
+}
+/* ── Head density vs. the card's own chrome ───────────────────────────────
+   Card head is [grip][logo][title…][status][chat][maximize][close]. Badges hold
+   short ids ("claude", "sonnet-4") with a short tty for the id. Real data here
+   is longer ("muse-spark-1.3-contributor-free"), so on a 2-column grid the
+   session label — the one thing that must stay readable — gets squeezed.
+   Yield the decorative wear first, widest card first. */
+@container (max-width: 720px) {
+  /* Ellipsize rather than hide: the badges stay identifiable, and the session
+     label keeps the space it needs. */
+  .ws-pane-agent,
+  .ws-pane-model {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ws-pane-agent {
+    max-width: 56px;
+  }
+  .ws-pane-model {
+    max-width: 88px;
+  }
+}
+/* Only on genuinely small cards (6+ columns) does the model badge go away. */
+@container (max-width: 420px) {
+  .ws-pane-model {
+    display: none;
   }
 }
 .ws-pane > .terminal-card {
@@ -1007,12 +1031,33 @@ h1 {
   min-height: 0;
 }
 
+/* Compact command line + voice button under every grid-view terminal. */
+.ws-pane-input-bar {
+  flex: none;
+  background: #0c0d0c;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
 .ws-pane-input-bar .ws-input {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 3px 8px;
   min-height: 26px;
+}
+.ws-input-voice {
+  flex: none;
+  background: transparent;
+  border: 1px solid #2c302c;
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  width: 24px;
+  height: 20px;
+  transition: background 0.15s, border-color 0.15s;
+}
+.ws-input-voice:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
 }
 .ws-input-voice.listening {
   background: rgba(244, 63, 94, 0.22);
@@ -1078,6 +1123,9 @@ h1 {
   animation-delay: -0.2s;
 }
 .ws-pane-term .term-pane {
+  flex: 1 1 0%;
+  min-height: 0;
+  height: 100%;
   border-radius: 0;
 }
 .ws-pane-head {
@@ -1137,13 +1185,20 @@ h1 {
   text-transform: uppercase;
   user-select: none;
 }
+.ws-grid.has-expanded {
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+  height: 100% !important;
+  min-height: 0 !important;
+}
 .ws-grid.has-expanded .ws-pane:not(.ws-pane-expanded) {
-  display: none;
+  display: none !important;
 }
 /* ── Grid mode-specific terminal sizing ─────────────────────────────────────
-   Each mode sets different minW/minH on the grid template tracks (via
-   computeResponsiveLayout). These rules ensure the terminal fills the card
-   properly at each size, with appropriate header density. */
+   Column and row floors live in gridTracks() (workspace.ts) and are written
+   onto the grid template as minmax(min, 1fr). These rules only tune the
+   card head. Pane min-width stays 0 so a track, not the card, owns the floor. */
 /* Auto mode (default): balanced — 320×220 min pane */
 .ws-grid[data-grid-mode='auto'] .ws-pane-head {
   min-height: 32px;
@@ -1167,11 +1222,9 @@ h1 {
   width: 11px;
   height: 11px;
 }
-.ws-grid[data-grid-mode='grid'] .pane-expand-btn,
-.ws-grid[data-grid-mode='grid'] .pane-restore-btn,
-.ws-grid[data-grid-mode='grid'] .pane-focus-btn {
-  padding: 1px 4px;
-  font-size: 8px;
+.ws-grid[data-grid-mode='grid'] .ws-pane-icon-btn {
+  width: 18px;
+  height: 18px;
 }
 /* Compact mode: smaller terminals — 260×160 min pane */
 .ws-grid[data-grid-mode='compact'] .ws-pane-head {
@@ -1187,10 +1240,9 @@ h1 {
   width: 12px;
   height: 12px;
 }
-.ws-grid[data-grid-mode='compact'] .pane-expand-btn,
-.ws-grid[data-grid-mode='compact'] .pane-restore-btn {
-  padding: 2px 5px;
-  font-size: 9px;
+.ws-grid[data-grid-mode='compact'] .ws-pane-icon-btn {
+  width: 18px;
+  height: 18px;
 }
 /* Large mode: fewer, bigger terminals — 480×300 min pane */
 .ws-grid[data-grid-mode='large'] .ws-pane-head {
@@ -1206,36 +1258,27 @@ h1 {
   width: 15px;
   height: 15px;
 }
-.ws-grid[data-grid-mode='large'] .pane-expand-btn,
-.ws-grid[data-grid-mode='large'] .pane-restore-btn {
-  padding: 3px 8px;
-  font-size: 11px;
+.ws-grid[data-grid-mode='large'] .ws-pane-icon-btn {
+  width: 22px;
+  height: 22px;
 }
-/* Mode-specific minimum pane widths as safety net — ensures panes never
-   shrink below usable size when JS layout is mid-reflow or stale. */
-.ws-grid[data-grid-mode='compact'] .ws-pane { min-width: 260px; }
-.ws-grid[data-grid-mode='auto']    .ws-pane { min-width: 320px; }
-.ws-grid[data-grid-mode='large']   .ws-pane { min-width: 480px; }
-.ws-grid[data-grid-mode='grid']    .ws-pane { min-width: 180px; }
+/* Track minimums are set in JS (gridTracks). A pane min-width here used to
+   fight that math and clip the grid sideways, so the card stays shrinkable
+   and the column track holds the floor. */
 .ws-pane-expanded {
-  grid-column: 1 / -1;
-  grid-row: 1 / -1;
+  flex: 1 1 0% !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+  position: relative !important;
   z-index: 2;
 }
-.ws-expand-badge {
-  font-size: 10px;
-  color: #28c840;
-  border: 1px solid rgba(40, 200, 64, 0.4);
-  border-radius: 4px;
-  padding: 1px 6px;
-  flex: none;
-  white-space: nowrap;
-  background: rgba(40, 200, 64, 0.08);
-}
-.ws-expand-badge.cli {
-  color: var(--accent);
-  border-color: rgba(74, 158, 255, 0.5);
-  background: rgba(74, 158, 255, 0.12);
+.ws-grid .ws-pane-ghost {
+  background: transparent;
+  box-shadow: none;
 }
 .ws-add-strip {
   display: flex;
@@ -1266,7 +1309,7 @@ h1 {
 }
 .ws-pane-title {
   flex: 1;
-  text-align: center;
+  text-align: left;
   font-size: 10px;
   font-family: var(--mono);
   color: #acb1aa;
@@ -1277,8 +1320,9 @@ h1 {
   white-space: nowrap;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 6px;
+  min-width: 0;
 }
 .ws-pane-agent {
   background: rgba(var(--accent-rgb, 88, 166, 255), 0.15);
@@ -1327,7 +1371,7 @@ h1 {
   flex: 1 1 0%;
   min-height: 0;
   padding: 0;
-  background: #000;
+  background: var(--terminal-bg, var(--bg, #0a0a0a));
   overflow: hidden;
   position: relative;
   overscroll-behavior: contain;
@@ -1336,26 +1380,25 @@ h1 {
   position: absolute;
   inset: 0;
   padding: 0;
+  box-sizing: border-box;
 }
 .term-pane .xterm-viewport {
-  background: #000;
-  overscroll-behavior: contain;
-  /* xterm.js 6.0 manages scrolling via SmoothScrollableElement with
-     transform:translateY(). Do NOT set overflow-y:auto here — it creates
-     a non-functional native scrollbar that doesn't control xterm's JS scroll.
-     Instead, xterm renders its own custom scrollbar (.xterm-scrollable-element >
-     .scrollbar) which is styled below to be always visible. */
-  overflow: hidden;
+  background: transparent;
+  overflow: hidden !important;
+  overscroll-behavior: contain !important;
+  overscroll-behavior-y: contain !important;
 }
 
 /* When a TUI (alternate screen) is active, lock the viewport to prevent
    scrolling — the alternate buffer has no scrollback, and scrolling causes
-   the TUI rendering to misalign. Use overflow:hidden WITHOUT !important
-   so that when the TUI exits (class removed), the inline style can be
-   cleaned up by JavaScript. The old !important would persist the lock
-   even after the TUI exited, making all scrollback history invisible. */
+   the TUI rendering to misalign. */
 .term-pane.tui-active .xterm-viewport {
-  overflow: hidden;
+  overflow: hidden !important;
+  overflow-y: hidden !important;
+}
+.term-pane.tui-active .xterm-viewport::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
 }
 /* The xterm screen is sized by xterm's internal renderer to cols × cellW.
    TerminalPane.tsx rounds columns to the nearest cell so the inline grid
@@ -1366,21 +1409,17 @@ h1 {
   padding: 0;
 }
 .xterm-rows > div {
-  line-height: 1.0;
+  /* Match TerminalPool lineHeight: 1. A 1.15 row is empty leading around
+     block glyphs on the DOM fallback. The canvas renderer does not use
+     this line box; custom glyphs fill the cell instead. */
+  line-height: 1;
 }
 
-/* ── DOM renderer (WebGL disabled) ─────────────────────────────────────
-   WebGL was disabled because its canvas rasterizer garbles box-drawing
-   and block characters (▄ ▀ █ ╔═╗║╚╝) at small font sizes (≤12px).
-   The cell-grid alignment in the WebGL texture atlas doesn't match the
-   actual font metrics, producing fragmented/overlapping tiles in TUI
-   apps like OpenCode, vim, and htop. The DOM renderer renders every
-   codepoint cleanly using CSS font metrics and is fast enough for
-   workspace-card-sized terminals (50–100 visible rows).
-   
-   If WebGL is re-enabled in the future, the following CSS would be
-   needed to hide .xterm-rows (DOM) when the canvas is active:
-   .term-pane.webgl-active .xterm-rows { opacity: 0; pointer-events: none; } */
+/* ── Canvas renderer, WebGL still off ──────────────────────────────────
+   Block and box glyphs are drawn by @xterm/addon-canvas (customGlyphs)
+   as filled cell rectangles. WebGL stays off: its texture atlas garbles
+   ▄▀█ and box drawing at font sizes ≤12px. Do not set width/height on
+   canvas or .xterm-screen; that stretches the raster. */
 
 /* ── Content containment: prevent terminal from bleeding into sidebar ──
    Only .tw-output gets style+paint containment (it wraps all terminals in the
@@ -1470,8 +1509,6 @@ h1 {
   cursor: nwse-resize;
   z-index: 10;
 }
-.pane-expand-btn,
-.pane-restore-btn,
 .pane-focus-btn {
   background: transparent;
   border: 1px solid var(--border);
@@ -1483,8 +1520,6 @@ h1 {
   flex: none;
   white-space: nowrap;
 }
-.pane-expand-btn:hover,
-.pane-restore-btn:hover,
 .pane-focus-btn:hover {
   color: var(--text);
   border-color: var(--accent);
@@ -1492,6 +1527,37 @@ h1 {
 .pane-focus-btn.active {
   color: var(--green);
   border-color: var(--green);
+}
+.ws-grid .ws-pane-icon-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted, #888);
+  cursor: pointer;
+  flex: none;
+  line-height: 0;
+}
+.ws-grid .ws-pane-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text, #fff);
+}
+.ws-grid .ws-pane-icon-btn.danger:hover {
+  background: rgba(239, 68, 68, 0.18);
+  color: #ef4444;
+}
+.ws-grid .ws-pane-icon-btn.wide {
+  width: auto;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
 }
 .btn {
   background: var(--bg);
@@ -3169,7 +3235,7 @@ h1 {
 .cmd-palette-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: 2000;
   background: rgba(0, 0, 0, 0.55);
   display: flex;
   align-items: flex-start;
@@ -4589,8 +4655,9 @@ h1 {
   font-size: 10px;
   color: var(--text);
 }
-.git-spinner {
-  animation: spin 1s linear infinite;
+.git-spinner,
+.spin {
+  animation: spin 0.8s linear infinite;
   display: inline-block;
 }
 @keyframes spin {
@@ -10235,6 +10302,31 @@ h1 {
   margin-left: auto;
   flex: none;
 }
+
+/* Authentic VS Code Tab Strip Interaction */
+.ide-tab-item {
+  position: relative;
+}
+.ide-tab-item:hover {
+  background-color: rgba(255, 255, 255, 0.05) !important;
+}
+.ide-tab-item .tab-close-btn {
+  opacity: 0.5;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+.ide-tab-item:hover .tab-close-btn {
+  opacity: 0.85;
+}
+.ide-tab-item .tab-close-btn:hover {
+  opacity: 1 !important;
+  background-color: rgba(255, 255, 255, 0.15) !important;
+}
+.ide-tab-item:hover .tab-dirty-dot {
+  display: none !important;
+}
+.ide-tab-item:hover .tab-close-btn {
+  display: flex !important;
+}
 .ide-welcome {
   flex: 1;
   display: flex;
@@ -14554,15 +14646,24 @@ h1 {
   pointer-events: none !important;
 }
 
-/* Also ensure the xterm-viewport does NOT have a native scrollbar that
-   conflicts with xterm's custom one. The native scrollbar would appear
-   but not control xterm's JS-based scroll — creating a dead button. */
+/* Sleek, contained scrollbar for terminal history navigation */
 .term-pane .xterm-viewport::-webkit-scrollbar {
-  width: 0;
-  height: 0;
+  width: 6px;
+  background: transparent;
+}
+.term-pane .xterm-viewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+.term-pane .xterm-viewport::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 3px;
+}
+.term-pane .xterm-viewport::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.45);
 }
 .term-pane .xterm-viewport {
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
 }
 
 /* Terminal workspace scrollbar (left panel) */
@@ -15077,21 +15178,1079 @@ h1 {
 }
 
 /* ── Permanent Visible Scrollbar for Grid View ────────────── */
+.ws-grid::-webkit-scrollbar,
 .grid-scroll-container::-webkit-scrollbar {
   width: 9px;
   height: 9px;
 }
+.ws-grid::-webkit-scrollbar-track,
 .grid-scroll-container::-webkit-scrollbar-track {
   background: rgba(0, 0, 0, 0.25);
   border-radius: 4px;
 }
+.ws-grid::-webkit-scrollbar-thumb,
 .grid-scroll-container::-webkit-scrollbar-thumb {
   background: rgba(255, 255, 255, 0.28);
   border-radius: 4px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
+.ws-grid::-webkit-scrollbar-thumb:hover,
 .grid-scroll-container::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.5);
 }
+
+.chat-page .chat-transcript-scroll {
+  scrollbar-color: var(--muted) transparent;
+}
+.chat-page .chat-transcript-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--muted);
+}
+
+/* ============================================================================
+   TTO Unified Workbench (1+4+6): Stage + Floating GridNotch + Right Rail
+   ============================================================================ */
+
+.workbench-shell {
+  display: flex;
+  flex-direction: row;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+  background: var(--bg, #090a09);
+}
+
+.workbench-main {
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+/* Top Session Pill Bar */
+.session-pill-bar {
+  height: 36px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 12px;
+  background: #101210;
+  border-bottom: 1px solid var(--border, #292c29);
+  min-width: 0;
+}
+
+.session-pill-list {
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.session-pill-list::-webkit-scrollbar {
+  display: none;
+}
+
+.session-pill-empty {
+  font-size: 11px;
+  color: var(--muted, #929791);
+  font-family: var(--mono);
+}
+
+.session-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: #151715;
+  border: 1px solid var(--border, #292c29);
+  color: #d6dbd4;
+  font-size: 11.5px;
+  white-space: nowrap;
+  max-width: 240px;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.session-pill:hover {
+  background: #1c1f1c;
+  border-color: #3f453f;
+  color: #fff;
+}
+.session-pill.active {
+  border-color: var(--accent, #3b9cff);
+  background: rgba(59, 156, 255, 0.14);
+  color: #fff;
+}
+.session-pill.state-ASKING {
+  border-color: rgba(245, 158, 11, 0.55);
+}
+.session-pill.state-ERROR {
+  border-color: rgba(239, 68, 68, 0.55);
+}
+
+.session-pill-idx {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted, #929791);
+}
+
+.session-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #64748b;
+}
+.session-pill-dot.state-ASKING {
+  background: #f59e0b;
+  box-shadow: 0 0 6px #f59e0b;
+}
+.session-pill-dot.state-ERROR {
+  background: #ef4444;
+}
+.session-pill-dot.state-RUNNING {
+  background: #4ade80;
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.65);
+}
+
+.session-pill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+
+.session-pill-meta {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted, #929791);
+}
+
+.session-pill-stage-tag {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  color: #93c5fd;
+  background: rgba(59, 156, 255, 0.14);
+  border-radius: 3px;
+  padding: 0 4px;
+}
+
+.session-pill-cmdk {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #292c29);
+  background: #151715;
+  color: var(--muted, #929791);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.session-pill-cmdk:hover {
+  border-color: var(--accent, #3b9cff);
+  color: #fff;
+}
+
+/* Stage Wrapper & Preset Grid */
+.stage-wrapper {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: #0b0c0b;
+}
+
+.stage-grid {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  overflow: hidden;
+  background: #0b0c0b;
+}
+
+.stage-wrapper[data-notch-dock='top'] .stage-grid {
+  padding-top: 52px;
+}
+
+.stage-wrapper[data-notch-dock='bottom'] .stage-grid {
+  padding-bottom: 52px;
+}
+
+.stage-wrapper[data-notch-dock='left'] .stage-grid {
+  padding-left: 52px;
+}
+
+.stage-wrapper[data-notch-dock='right'] .stage-grid {
+  padding-right: 52px;
+}
+
+.stage-grid[data-preset='1up'],
+.stage-grid[data-count='1'] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.stage-grid[data-preset='2up'][data-count='2'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.stage-grid[data-preset='1plus2'][data-count='2'] {
+  grid-template-columns: 1.45fr minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.stage-grid[data-preset='1plus2'][data-count='3'] {
+  grid-template-columns: 1.45fr minmax(0, 1fr);
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+.stage-grid[data-preset='1plus2'][data-count='3'] > .ws-pane:first-child {
+  grid-row: 1 / -1;
+}
+
+.stage-grid[data-preset='2x2'][data-count='2'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.stage-grid[data-preset='2x2'][data-count='3'],
+.stage-grid[data-preset='2x2'][data-count='4'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+.stage-empty-state {
+  flex: 1 1 0%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+}
+.stage-empty-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text, #f0f1ee);
+}
+.stage-empty-sub {
+  font-size: 12.5px;
+  color: var(--muted, #929791);
+  max-width: 360px;
+}
+.stage-spawn-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(59, 156, 255, 0.45);
+  background: rgba(59, 156, 255, 0.16);
+  color: #93c5fd;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.stage-spawn-cta:hover {
+  background: rgba(59, 156, 255, 0.28);
+  color: #fff;
+}
+
+/* Explicit .stage-grid overrides neutralizing legacy @container truncation/hiding */
+.stage-grid .ws-pane {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.stage-grid .ws-pane.state-ASKING {
+  border-color: rgba(245, 158, 11, 0.58);
+}
+.stage-grid .ws-pane.state-ERROR {
+  border-color: rgba(239, 68, 68, 0.58);
+}
+.stage-grid .ws-pane.state-RUNNING {
+  border-color: rgba(74, 222, 128, 0.34);
+}
+
+.stage-grid .ws-pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  min-height: 38px;
+  flex: none;
+}
+
+.ws-pane-head-primary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.ws-pane-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.stage-grid .ws-pane-icon-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.stage-grid .ws-pane-icon-btn.wide {
+  width: auto;
+  min-width: max-content;
+  height: 22px;
+  padding: 0 7px;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.stage-grid .ws-pane-title {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: unset;
+  flex-wrap: wrap;
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.stage-grid .ws-pane-agent {
+  max-width: none;
+  overflow: visible;
+  text-overflow: unset;
+  flex: 0 0 auto;
+}
+
+.stage-grid .ws-pane-model {
+  display: inline-flex;
+  max-width: none;
+  overflow: visible;
+  text-overflow: unset;
+  flex: 0 0 auto;
+}
+
+.ws-pane-title-text {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #e5e8e3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+
+.ws-pane-tier-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  font-size: 9.5px;
+  font-family: var(--mono);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+.ws-pane-tier-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* Inline Blocker Banners (Stage Cards) */
+.ws-pane-asking-banner,
+.ws-pane-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  flex-shrink: 0;
+  font-size: 11.5px;
+}
+
+.ws-pane-asking-banner {
+  background: rgba(245, 158, 11, 0.14);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fbbf24;
+}
+
+.ws-pane-error-banner {
+  background: rgba(239, 68, 68, 0.14);
+  border-bottom: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}
+
+.asking-banner-content,
+.error-banner-content {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 0%;
+}
+
+.asking-banner-badge,
+.error-banner-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.asking-banner-badge {
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+}
+
+.error-banner-badge {
+  background: rgba(239, 68, 68, 0.22);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #f87171;
+}
+
+.asking-banner-text,
+.error-banner-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.asking-banner-actions,
+.error-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.btn-asking-allow,
+.btn-asking-deny,
+.btn-error-retry,
+.btn-error-focus {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-asking-allow {
+  background: #f59e0b;
+  color: #101210;
+  border: 1px solid #d97706;
+}
+.btn-asking-allow:hover {
+  filter: brightness(1.1);
+}
+
+.btn-asking-deny {
+  background: transparent;
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+.btn-asking-deny:hover {
+  background: rgba(245, 158, 11, 0.16);
+}
+
+.btn-error-retry {
+  background: rgba(239, 68, 68, 0.24);
+  color: #fecaca;
+  border: 1px solid rgba(239, 68, 68, 0.5);
+}
+.btn-error-retry:hover {
+  background: rgba(239, 68, 68, 0.36);
+  color: #fff;
+}
+
+.btn-error-focus {
+  background: transparent;
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+.btn-error-focus:hover {
+  background: rgba(239, 68, 68, 0.15);
+}
+
+.ws-preview-transcript {
+  position: absolute;
+  inset: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  pointer-events: none;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #d6dcd4;
+}
+.ws-preview-transcript pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+}
+
+/* 300px Right Unified Rail (instant collapse — zero slow width transition) */
+.right-rail {
+  width: 300px;
+  flex-shrink: 0;
+  background: #141614;
+  border-left: 1px solid var(--border, #292c29);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.right-rail.is-collapsed {
+  display: none;
+  width: 0;
+}
+
+.rail-blocker-header {
+  height: 40px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  background: rgba(245, 158, 11, 0.15);
+  border: none;
+  border-bottom: 1px solid rgba(245, 158, 11, 0.38);
+  color: #fbbf24;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rail-blocker-header:hover {
+  background: rgba(245, 158, 11, 0.24);
+}
+.rail-blocker-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.rail-blocker-next {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: #fde68a;
+}
+
+.rail-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border, #292c29);
+  background: #101210;
+  flex-shrink: 0;
+}
+
+.rail-tab {
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted, #929791);
+  background: transparent;
+  border: 1px solid transparent;
+  text-align: center;
+  cursor: pointer;
+}
+.rail-tab:hover {
+  color: var(--text, #f0f1ee);
+  background: #1a1d1a;
+}
+.rail-tab.is-active {
+  background: rgba(59, 156, 255, 0.14);
+  border-color: rgba(59, 156, 255, 0.42);
+  color: #fff;
+}
+
+.rail-scroll {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rail-inspector-wrap {
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.rail-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  padding: 24px 12px;
+  color: var(--muted, #929791);
+  font-size: 12px;
+}
+
+.rail-agent-card {
+  background: #101210;
+  border: 1px solid var(--border, #292c29);
+  border-radius: 8px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.rail-agent-card:hover {
+  background: #1a1d1a;
+  border-color: #3f453f;
+}
+.rail-agent-card.active {
+  border-color: var(--accent, #3b9cff);
+  background: #131a22;
+}
+.rail-agent-card.state-ASKING {
+  border-left: 3px solid #f59e0b;
+}
+.rail-agent-card.state-ERROR {
+  border-left: 3px solid #ef4444;
+}
+.rail-agent-card.state-RUNNING {
+  border-left: 3px solid #4ade80;
+}
+.rail-agent-card.state-IDLE {
+  opacity: 0.88;
+}
+.rail-agent-card.state-IDLE:hover,
+.rail-agent-card.state-IDLE.active {
+  opacity: 1;
+}
+
+.rail-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+.rail-card-badges {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.rail-priority-idx {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted, #929791);
+}
+.rail-runtime-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: #93c5fd;
+  border: 1px solid rgba(59, 156, 255, 0.3);
+  background: rgba(59, 156, 255, 0.08);
+  white-space: nowrap;
+}
+.rail-model-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: #c4b5fd;
+  border: 1px solid rgba(168, 85, 247, 0.28);
+  background: rgba(168, 85, 247, 0.08);
+  white-space: nowrap;
+}
+
+.rail-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  font-family: var(--mono);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.rail-status-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.rail-status-pill.st-ASKING {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+}
+.rail-status-pill.st-ASKING .rail-status-dot {
+  background: #f59e0b;
+}
+.rail-status-pill.st-ERROR {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.38);
+}
+.rail-status-pill.st-ERROR .rail-status-dot {
+  background: #ef4444;
+}
+.rail-status-pill.st-RUNNING {
+  background: rgba(74, 222, 128, 0.14);
+  color: #86efac;
+  border: 1px solid rgba(74, 222, 128, 0.32);
+}
+.rail-status-pill.st-RUNNING .rail-status-dot {
+  background: #4ade80;
+}
+.rail-status-pill.st-IDLE {
+  background: rgba(148, 163, 184, 0.12);
+  color: #94a3b8;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+.rail-status-pill.st-IDLE .rail-status-dot {
+  background: #64748b;
+}
+
+.rail-card-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text, #f0f1ee);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.rail-card-tail {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted, #929791);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rail-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.rail-card-meta {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted, #929791);
+}
+
+.rail-inspect-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border, #292c29);
+  background: #151715;
+  color: #d6dbd4;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rail-inspect-btn:hover {
+  border-color: var(--accent, #3b9cff);
+  color: #fff;
+}
+
+/* Inspector Tab Sections */
+.rail-inspector-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #101210;
+  border: 1px solid var(--border, #292c29);
+}
+
+.rail-blocker-gate {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+}
+.rail-blocker-gate.is-asking {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  color: #fde68a;
+}
+.rail-blocker-gate.is-error {
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.38);
+  color: #fecaca;
+}
+.rail-blocker-gate-title {
+  font-weight: 600;
+}
+.rail-blocker-gate-desc {
+  font-family: var(--mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.rail-blocker-gate-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.rail-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #292c29);
+  background: #151715;
+  color: #d6dbd4;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rail-action-btn:hover {
+  background: #1e211e;
+  color: #fff;
+}
+.rail-action-btn.primary {
+  background: rgba(59, 156, 255, 0.16);
+  border-color: rgba(59, 156, 255, 0.45);
+  color: #93c5fd;
+}
+.rail-action-btn.approve {
+  background: #f59e0b;
+  border-color: #d97706;
+  color: #101210;
+}
+.rail-action-btn.reject {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+}
+.rail-action-btn.retry {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #fecaca;
+}
+
+.rail-inspector-box {
+  background: #101210;
+  border: 1px solid #1e201e;
+  border-radius: 8px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #c2c7c0;
+}
+.rail-inspector-section-label {
+  color: var(--muted, #929791);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.rail-inspector-kv {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.rail-inspector-kv span:first-child {
+  color: var(--muted, #929791);
+}
+.rail-inspector-kv code {
+  font-family: var(--mono);
+  color: var(--text, #f0f1ee);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.rail-context-task {
+  font-weight: 600;
+  color: var(--text, #f0f1ee);
+}
+.rail-context-activity {
+  font-size: 11.5px;
+  color: #d2d7d0;
+  overflow-wrap: anywhere;
+}
+.rail-activity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+}
+.rail-activity-line {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted, #929791);
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.03);
+  overflow-wrap: anywhere;
+}
+
+.rail-files-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rail-file-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 6px;
+  border-radius: 5px;
+  border: 1px solid #222522;
+  background: #141614;
+  color: #d6dbd4;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.rail-file-btn:hover {
+  border-color: var(--accent, #3b9cff);
+  color: #fff;
+}
+.rail-file-name {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.rail-file-path {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted, #929791);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.rail-muted-hint {
+  font-size: 11px;
+  color: var(--muted, #929791);
+}
+
+.rail-quick-input-form {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border, #292c29);
+  background: #101210;
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.rail-quick-input {
+  flex: 1 1 0%;
+  min-width: 0;
+  background: var(--bg, #090a09);
+  border: 1px solid var(--border, #292c29);
+  border-radius: 6px;
+  padding: 6px 8px;
+  color: var(--text, #f0f1ee);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  outline: none;
+}
+.rail-quick-input:focus {
+  border-color: var(--accent, #3b9cff);
+}
+.rail-send-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(59, 156, 255, 0.45);
+  background: rgba(59, 156, 255, 0.16);
+  color: #93c5fd;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.rail-send-btn:hover:not(:disabled) {
+  background: rgba(59, 156, 255, 0.28);
+  color: #fff;
+}
+.rail-send-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 

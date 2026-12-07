@@ -18,6 +18,7 @@ import {
 import { TerminalPool } from '@/components/terminal/TerminalPool';
 import { FileEditorPopup } from '@/components/editor/FileEditorPopup';
 import { Sidebar } from '@/components/shell/Sidebar';
+import { WindowTitleBar } from '@/components/shell/WindowTitleBar';
 import { WorkspaceView } from '@/views/workspace/WorkspaceView';
 import { GridView } from '@/views/grid/GridView';
 import { DashboardView } from '@/views/dashboard/DashboardView';
@@ -30,13 +31,41 @@ import { AgentView } from '@/views/agent/AgentView';
 import { DevicesView } from '@/views/devices/DevicesView';
 import { DjangoView } from '@/views/django/DjangoView';
 import { useTerminals } from '@/hooks/useTerminals';
-import { putFile } from '@/lib/api';
+import { useGlobalShortcuts } from '@/hooks/useGlobalShortcuts';
+import { useWorkspaceNotifications } from '@/hooks/useWorkspaceNotifications';
+import { CommandPalette } from '@/components/CommandPalette';
+import {
+  loadNotchState,
+  subscribeNotchState,
+  updateNotchState,
+  type LayoutPreset,
+  type RightRailTab,
+  type NotchState,
+} from '@/views/grid/notchState';
+import {
+  deriveWorkbenchTier,
+  sortWorkbenchAgents,
+  findNextBlocker,
+  extractTailLine,
+  isBlockerTier,
+  presetLabel,
+  type WorkbenchAgentItem,
+} from '@/views/grid/stageModel';
+import { isClosed, cleanModel } from '@/lib/format';
+import {
+  deriveTaskStatus,
+  getTerminalWorkDuration,
+} from '@/lib/status';
+import { detectCLI } from '@/jarvis/adapters';
+import { putFile, pushSessions, updateSessionName } from '@/lib/api';
+import { isLoopbackHost, isWorkbenchPreview } from '@/lib/sessionAuth';
 import type { NativeSessionEntry, UnifiedTerminal } from '@/types';
 import type { DropChip } from '@/components/DroppedFileChip';
 import { shellQuotePath } from '@/terminal/dropPaths';
 import { TerminalManager } from '@/terminal/TerminalManager';
+import { generateWholeSessionTitleNow } from '@/terminal/autoTerminalName';
 import { sessionContextStore } from '@/jarvis/contextStore';
-import { X } from 'lucide-react';
+import { X, Sparkles } from 'lucide-react';
 // Developer City: lazy so the R3F/three payload only loads when the view opens.
 const CityView = lazy(() =>
   import('@/city/CityView').then((m) => ({ default: m.CityView })),
@@ -51,17 +80,299 @@ import { CollaboratorLoginGate } from '@/components/auth/CollaboratorLoginGate';
 import { getCollabSession, type CollabUser, type OwnerProfile } from '@/lib/collab';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { SettingsView } from '@/views/settings/SettingsView';
+import { CallOverlay } from '@/opendots/components/CallOverlay';
+
+const INITIAL_TERMINAL_COLS = 120;
+const INITIAL_TERMINAL_ROWS = 40;
+const BARE_SHELLS = ['zsh', 'zshl', '/bin/zsh', 'bash', 'sh', 'exec zsh'];
+const PREVIEW_WORKSPACE_ID = 'ws-workbench-preview';
+
+export { isLoopbackHost, isWorkbenchPreview };
+
+function buildPreviewWorkspace(): Workspace {
+  return {
+    id: PREVIEW_WORKSPACE_ID,
+    name: 'TTO Workbench Preview',
+    color: '#38bdf8',
+    template: 6,
+    projectPath: '/Users/dev/tto-golden',
+    autoExpandTui: true,
+    layoutMode: 'auto',
+    skipWelcomeBanner: true,
+    panes: [
+      { id: 'p-prev-1', tty: 'preview-tty-1', cliId: 'antigravity', label: 'Auth Middleware Refactor' },
+      { id: 'p-prev-2', tty: 'preview-tty-2', cliId: 'claude', label: 'Migration Schema Check' },
+      { id: 'p-prev-3', tty: 'preview-tty-3', cliId: 'opencode', label: 'Stage ResizeObserver & Refit Suite' },
+      { id: 'p-prev-4', tty: 'preview-tty-4', cliId: 'codex', label: 'Command Palette Keyboard Bindings' },
+      { id: 'p-prev-5', tty: 'preview-tty-5', cliId: 'gemini', label: 'Bundle Size Audit' },
+      { id: 'p-prev-6', tty: 'preview-tty-6', cliId: 'shell', label: 'Dev Server · Vite :5173' },
+    ],
+    idePanes: [
+      { id: 'ide-prev-0', tty: 'preview-tty-6', label: 'IDE Terminal 1' },
+    ],
+  };
+}
+
+function buildPreviewTerminals(): Record<string, UnifiedTerminal> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const nowMs = Date.now();
+  const base = (
+    tty: string,
+    cli: string,
+    model: string,
+    title: string,
+    cwd: string,
+    liveOutput: string,
+  ): UnifiedTerminal => ({
+    tty,
+    session_id: tty,
+    agent: cli,
+    cli,
+    cwd,
+    is_live: true,
+    model,
+    tokens: { tokens_input: 12400, tokens_output: 3180, cost: 0.14, model, session_title: title },
+    session_name: title,
+    window_name: 'main',
+    pane_title: title,
+    session_context: '',
+    session_summary: title,
+    pending_cli: false,
+    live_output: liveOutput,
+    suggested_task: '',
+    registered_at: nowSec - 420,
+    current_task: null,
+    next_task: null,
+    queue: [],
+    history: [],
+    rust_status: 'running',
+  });
+
+  const t1 = base(
+    'preview-tty-1',
+    'antigravity',
+    'claude-sonnet-4-5',
+    'Auth Middleware Refactor',
+    '/Users/dev/tto-golden/backend',
+    'Proposed edit to src/middleware/session.ts (+42/-18)\nAllow tool execution on workspace files? [y/N]',
+  );
+
+  const t2 = base(
+    'preview-tty-2',
+    'claude',
+    'claude-opus-4',
+    'Migration Schema Check',
+    '/Users/dev/tto-golden/db',
+    'Error: column "tenant_id" violates not-null constraint in 0042_tenants.sql',
+  );
+  t2.current_task = {
+    id: 'preview-task-2',
+    description: 'Migration Schema Check',
+    status: 'failed' as unknown as NonNullable<UnifiedTerminal['current_task']>['status'],
+    created_at: nowSec - 300,
+    started_at: nowSec - 280,
+    completed_at: nowSec - 15,
+    summary: 'Schema migration failed on tenant_id constraint',
+    context: '',
+    output: '',
+  };
+
+  const t3 = base(
+    'preview-tty-3',
+    'opencode',
+    'gpt-5.4',
+    'Stage ResizeObserver & Refit Suite',
+    '/Users/dev/tto-golden/frontend',
+    'Running tool: bash npx tsx src/views/grid/gridLayout.test.ts\nthought for 4s',
+  );
+  t3.opencode_status = {
+    state: 'working',
+    last_update_ms: nowMs,
+    last_text: 'Verifying Stage ResizeObserver refits across 1-Up, 2-Up, 1+2, and 2×2.',
+    session_title: 'Stage ResizeObserver & Refit Suite',
+  };
+
+  const t4 = base(
+    'preview-tty-4',
+    'codex',
+    'o3-pro',
+    'Command Palette Keyboard Bindings',
+    '/Users/dev/tto-golden/frontend',
+    'Editing frontend/src/hooks/useGlobalShortcuts.ts\ngenerating test cases...',
+  );
+  t4.current_task = {
+    id: 'preview-task-4',
+    description: 'Command Palette Keyboard Bindings',
+    status: 'running',
+    created_at: nowSec - 190,
+    started_at: nowSec - 180,
+    completed_at: null,
+    summary: 'Wiring capture-phase workbench shortcuts',
+    context: '',
+    output: '',
+  };
+
+  const t5 = base(
+    'preview-tty-5',
+    'gemini',
+    'gemini-2.5-pro',
+    'Bundle Size Audit',
+    '/Users/dev/tto-golden/frontend',
+    'Build completed cleanly (1.42 MB gzipped). Ready for prompt.\n>',
+  );
+
+  const t6 = base(
+    'preview-tty-6',
+    'shell',
+    '',
+    'Dev Server · Vite :5173',
+    '/Users/dev/tto-golden/frontend',
+    'VITE v6.3.5 ready in 280 ms\n➜  Local:   http://127.0.0.1:5173/\n$ ',
+  );
+
+  return {
+    'preview-tty-1': t1,
+    'preview-tty-2': t2,
+    'preview-tty-3': t3,
+    'preview-tty-4': t4,
+    'preview-tty-5': t5,
+    'preview-tty-6': t6,
+  };
+}
+
+const PREVIEW_TOUCHED_FILES: Record<string, string[]> = {
+  'preview-tty-1': ['/Users/dev/tto-golden/backend/src/middleware/session.ts', '/Users/dev/tto-golden/backend/src/routes/auth.ts'],
+  'preview-tty-2': ['/Users/dev/tto-golden/db/migrations/0042_tenants.sql'],
+  'preview-tty-3': ['/Users/dev/tto-golden/frontend/src/views/grid/GridView.tsx', '/Users/dev/tto-golden/frontend/src/views/grid/RightRail.tsx'],
+  'preview-tty-4': ['/Users/dev/tto-golden/frontend/src/hooks/useGlobalShortcuts.ts', '/Users/dev/tto-golden/frontend/src/components/CommandPalette.tsx'],
+  'preview-tty-5': ['/Users/dev/tto-golden/frontend/vite.config.ts'],
+  'preview-tty-6': ['/Users/dev/tto-golden/frontend/package.json'],
+};
+
+const IDLE_CLI_IDS = ['', 'shell', 'zsh', 'bash', 'sh', 'fish', 'node', 'nodejs'];
+function resolveAgentLogoCli(rawCli: string, agent: string): string {
+  const c = (rawCli || '').toLowerCase();
+  if (!IDLE_CLI_IDS.includes(c)) return c;
+  return agent || c;
+}
+
+function getOrderedWorkspaceAgents(
+  ws: Workspace | undefined,
+  terminals: Record<string, UnifiedTerminal>,
+): WorkbenchAgentItem[] {
+  if (!ws) return [];
+  const items: WorkbenchAgentItem[] = [];
+  for (let slotIndex = 0; slotIndex < ws.panes.length; slotIndex++) {
+    const pane = ws.panes[slotIndex];
+    if (!pane || !pane.tty) continue;
+    const tty = pane.tty;
+    const entry = terminals[tty];
+    const closed = entry ? isClosed(entry) : false;
+    const meta = TerminalManager.getTerminalMetadata(
+      tty,
+      entry,
+      closed,
+      detectCLI,
+      deriveTaskStatus,
+      getTerminalWorkDuration,
+      'shell',
+    );
+    const lines = TerminalManager.lastLines(tty, 45);
+    const tier = deriveWorkbenchTier(meta.status, entry, lines);
+    const agentName = entry?.agent?.trim() || '';
+    const rawModel = entry?.model || entry?.tokens?.model || entry?.opencode_model || '';
+    const shortModel = rawModel ? cleanModel(rawModel) : '';
+    const logoCli = resolveAgentLogoCli(entry?.cli || meta.cli, agentName);
+    const defaultName =
+      meta.cliName && meta.cli !== 'shell'
+        ? `${meta.cliName} · ${slotIndex + 1}`
+        : entry?.session_name || entry?.pane_title || `Terminal ${slotIndex + 1}`;
+    const displayName =
+      pane.label ||
+      meta.autoName ||
+      entry?.current_task?.description ||
+      defaultName;
+    const tailLine = extractTailLine(lines, entry);
+    items.push({
+      pane: pane as Pane & { tty: string },
+      slotIndex,
+      entry,
+      status: meta.status,
+      tier,
+      cli: meta.cli,
+      cliName: meta.cliName,
+      logoCli,
+      displayName,
+      model: shortModel || undefined,
+      elapsedStr: meta.duration?.durationStr || '',
+      lastTaskDurationStr: meta.duration?.lastTaskDurationStr,
+      tailLine,
+      isBlocker: isBlockerTier(tier),
+      cwd: entry?.cwd,
+    });
+  }
+  return sortWorkbenchAgents(items);
+}
+
+function paneLaunchCommand(ws: Workspace, pane: Pane, isIde: boolean): string | undefined {
+  if (isIde) return undefined;
+  const raw = (pane.launchCommand || ws.command || '').trim();
+  if (!raw || BARE_SHELLS.includes(raw)) return undefined;
+  return raw;
+}
 
 export default function App() {
   const { theme: t } = useTheme();
+  const previewMode = isWorkbenchPreview();
 
   // ── Sidecar data (tasks, tokens, opencode status) ──
-  const { terminals: sidecarTerminals, tokenUsage: sidecarTokenUsage } = useTerminals();
+  const { terminals: sidecarTerminals, tokenUsage: sidecarTokenUsage, connected: sidecarConnected } = useTerminals();
 
-  const [workspaces, setWorkspaces] = useState<Workspace[]>(() => loadWorkspaces());
-  const [activeWsId, setActiveWsId] = useState<string>(() => loadActiveWsId());
-  const [view, setView] = useState<View>('workspace');
+  const [workspaces, setWorkspaces] = useState<Workspace[]>(() =>
+    previewMode ? [buildPreviewWorkspace()] : loadWorkspaces(),
+  );
+  const [activeWsId, setActiveWsId] = useState<string>(() =>
+    previewMode ? PREVIEW_WORKSPACE_ID : loadActiveWsId(),
+  );
+  const [previewTerminals, setPreviewTerminals] = useState<Record<string, UnifiedTerminal>>(() =>
+    previewMode ? buildPreviewTerminals() : {},
+  );
+  const [view, setView] = useState<View>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const qView = params.get('view');
+      if (
+        qView === 'grid' ||
+        qView === 'workspace' ||
+        qView === 'ide' ||
+        qView === 'city' ||
+        qView === 'dashboard'
+      ) {
+        return qView;
+      }
+      if (previewMode) return 'grid';
+    }
+    return 'workspace';
+  });
   const previousViewRef = useRef<View>('workspace');
+
+  const persistWorkspaces = useCallback(
+    (next: Workspace[]) => {
+      if (!previewMode) saveWorkspaces(next);
+    },
+    [previewMode],
+  );
+
+  const persistActiveWsId = useCallback(
+    (id: string) => {
+      if (!previewMode) saveActiveWsId(id);
+    },
+    [previewMode],
+  );
+
+  const [notchState, setNotchState] = useState<NotchState>(() => loadNotchState());
+  useEffect(() => subscribeNotchState(setNotchState), []);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
   const handleSetView = useCallback((nextView: View) => {
     setView((curr) => {
@@ -89,10 +400,10 @@ export default function App() {
     user: CollabUser;
     owner: OwnerProfile | null;
   } | null>(null);
-  const [checkingCollabAuth, setCheckingCollabAuth] = useState(!isTauri());
+  const [checkingCollabAuth, setCheckingCollabAuth] = useState(!isTauri() && !previewMode);
 
   useEffect(() => {
-    if (isTauri()) return;
+    if (isTauri() || previewMode) return;
     const token = typeof window !== 'undefined' ? localStorage.getItem('tto_collab_token') : null;
     if (!token) {
       setCheckingCollabAuth(false);
@@ -109,7 +420,7 @@ export default function App() {
         setCheckingCollabAuth(false);
       }
     })();
-  }, []);
+  }, [previewMode]);
 
   // Auto-dismissing toast handler with timer reset
   const showToast = useCallback((msg: string, error = false) => {
@@ -155,7 +466,7 @@ export default function App() {
         panes: w.panes.map((p) => (p.id === idOrTty || p.tty === idOrTty ? { ...p, label } : p)),
         idePanes: w.idePanes?.map((p) => (p.id === idOrTty || p.tty === idOrTty ? { ...p, label } : p)),
       }));
-      saveWorkspaces(next);
+      persistWorkspaces(next);
       return next;
     });
     sessionContextStore.renameTerminal(idOrTty, label);
@@ -165,7 +476,15 @@ export default function App() {
     if (isTauri()) {
       tauri.setTitle(idOrTty, label).catch(() => {});
     }
-  }, []);
+    if (!previewMode) {
+      updateSessionName(idOrTty, label).catch(() => {});
+    }
+  }, [persistWorkspaces, previewMode]);
+
+  // ── Ctrl+R OpenCode-style Rename Session modal state ──
+  const [renameModalTty, setRenameModalTty] = useState<string | null>(null);
+  const [renameModalDraft, setRenameModalDraft] = useState('');
+  const [renameModalBusy, setRenameModalBusy] = useState(false);
 
   const handleSetPaneSizeMode = useCallback((paneId: string, sizeMode: GridMode) => {
     setWorkspaces((prev) => {
@@ -173,10 +492,26 @@ export default function App() {
         ...w,
         panes: w.panes.map((p) => (p.id === paneId ? { ...p, sizeMode } : p)),
       }));
-      saveWorkspaces(next);
+      persistWorkspaces(next);
       return next;
     });
-  }, []);
+  }, [persistWorkspaces]);
+
+  const handleSetWorkspaceTemplate = useCallback((wsId: string, template: TemplateKey) => {
+    setWorkspaces((prev) => {
+      const next = prev.map((w) => (w.id === wsId ? { ...w, template } : w));
+      persistWorkspaces(next);
+      return next;
+    });
+  }, [persistWorkspaces]);
+
+  const handleSetWorkspaceLayoutMode = useCallback((wsId: string, layoutMode: GridMode) => {
+    setWorkspaces((prev) => {
+      const next = prev.map((w) => (w.id === wsId ? { ...w, layoutMode } : w));
+      persistWorkspaces(next);
+      return next;
+    });
+  }, [persistWorkspaces]);
 
   const commitRenameTerminal = useCallback((tty: string) => {
     const label = terminalNameDraft.trim();
@@ -226,80 +561,105 @@ export default function App() {
   );
 
   // ── Persist workspace changes ──
-  useEffect(() => { saveWorkspaces(workspaces); }, [workspaces]);
-  useEffect(() => { saveActiveWsId(activeWsId); }, [activeWsId]);
+  useEffect(() => { persistWorkspaces(workspaces); }, [workspaces, persistWorkspaces]);
+  useEffect(() => { persistActiveWsId(activeWsId); }, [activeWsId, persistActiveWsId]);
 
-  // ── Boot: auto-spawn Rust PTY sessions for tty:null panes ─────
+  // ── Auto-spawn Rust PTY sessions for tty:null panes on the ACTIVE workspace ─────
+  // Spawns lazily on-demand: only the active workspace spawns PTYs.
+  // Inactive workspaces keep their panes unspawned until switched to, preventing
+  // 40+ concurrent zsh fork storms, pre-exec crashes, and main-thread freezes.
   const bootCreated = useRef(new Set<string>());
+  const isSpawningRef = useRef(false);
+
   useEffect(() => {
     if (!isTauri() || !sessionsLoaded) {
-      console.log('[App] Boot effect skipped: isTauri=', isTauri(), 'sessionsLoaded=', sessionsLoaded);
       return;
     }
+    const currentWs = workspaces.find((w) => w.id === activeWsId);
+    if (!currentWs) return;
+
     const missing: Array<{ ws: Workspace; pane: Pane; isIde?: boolean }> = [];
-    for (const ws of workspaces) {
-      for (const p of ws.panes) {
-        if (!p.tty && !bootCreated.current.has(p.id)) missing.push({ ws, pane: p, isIde: false });
+    for (const p of currentWs.panes) {
+      if (!p.tty && !bootCreated.current.has(p.id)) {
+        missing.push({ ws: currentWs, pane: p, isIde: false });
       }
-      if (ws.idePanes) {
-        for (const p of ws.idePanes) {
-          if (!p.tty && !bootCreated.current.has(p.id)) missing.push({ ws, pane: p, isIde: true });
+    }
+    if (currentWs.idePanes) {
+      for (const p of currentWs.idePanes) {
+        if (!p.tty && !bootCreated.current.has(p.id)) {
+          missing.push({ ws: currentWs, pane: p, isIde: true });
         }
       }
     }
-    console.log('[App] Boot effect: missing panes =', missing.length, 'of', workspaces.flatMap(w => [...w.panes, ...(w.idePanes || [])]).length);
-    if (missing.length === 0) return;
+
+    if (missing.length === 0 || isSpawningRef.current) return;
+    isSpawningRef.current = true;
+
     const run = async () => {
+      console.log(`[App] Spawning ${missing.length} missing panes for active workspace ${currentWs.id} (${currentWs.name})`);
+      const newSidMap = new Map<string, string>(); // paneId -> sid
+
       for (const { ws, pane, isIde } of missing) {
         if (bootCreated.current.has(pane.id)) continue;
         bootCreated.current.add(pane.id);
         try {
-          const rawCmd = ws.command?.trim() || '';
-          const cleanCmd = ['zsh', 'zshl', '/bin/zsh', 'bash', 'sh', 'exec zsh'].includes(rawCmd) ? undefined : (rawCmd || undefined);
-          const cmdToRun = isIde ? undefined : cleanCmd;
-          const created = await tauri.create(ws.projectPath || undefined, ws.id, undefined, undefined, cmdToRun);
+          const cmdToRun = paneLaunchCommand(ws, pane, !!isIde);
+          const created = await tauri.create(ws.projectPath || undefined, ws.id, INITIAL_TERMINAL_COLS, INITIAL_TERMINAL_ROWS, cmdToRun);
           const result = created as { id?: string; tty?: string };
           const sid = result?.id || result?.tty;
           console.log(`[App] PTY created (isIde=${isIde}): id=${result?.id} tty=${result?.tty} → sid=${sid}`);
-          if (!sid) continue;
-          setWorkspaces((prev) =>
-            prev.map((w) => {
-              if (w.id !== ws.id) return w;
-              if (isIde) {
-                return {
-                  ...w,
-                  idePanes: (w.idePanes || []).map((pp) =>
-                    pp.id === pane.id ? { ...pp, tty: sid } : pp
-                  ),
-                };
-              }
-              return {
-                ...w,
-                panes: w.panes.map((pp) =>
-                  pp.id === pane.id ? { ...pp, tty: sid } : pp
-                ),
-              };
-            })
-          );
-          if (!isIde && (!focusedTerminal || ws.id === activeWsId)) setFocusedTerminal(sid);
+          if (sid) {
+            newSidMap.set(pane.id, sid);
+          }
+          // Micro-yield between process spawns so macOS libc allocator and fork lock cleanly settle
+          await new Promise((r) => setTimeout(r, 60));
         } catch (err) {
           console.error(`[App] PTY creation FAILED for pane ${pane.id}:`, err);
         }
       }
-      // Re-fetch sessions so boot-created ones appear in nativeSessions
-      try {
-        const refreshed = await tauri.list();
-        if (Array.isArray(refreshed)) {
-          console.log(`[App] Refreshed sessions: ${refreshed.length} sessions`);
-          setNativeSessions(refreshed as unknown as NativeSessionEntry[]);
+
+      if (newSidMap.size > 0) {
+        // Single atomic state update for all newly spawned panes
+        setWorkspaces((prev) =>
+          prev.map((w) => {
+            if (w.id !== currentWs.id) return w;
+            return {
+              ...w,
+              panes: w.panes.map((p) => {
+                const sid = newSidMap.get(p.id);
+                return sid ? { ...p, tty: sid } : p;
+              }),
+              idePanes: (w.idePanes || []).map((p) => {
+                const sid = newSidMap.get(p.id);
+                return sid ? { ...p, tty: sid } : p;
+              }),
+            };
+          })
+        );
+
+        // Auto-focus first terminal if not focused
+        const firstSid = Array.from(newSidMap.values())[0];
+        if (firstSid && (!focusedTerminal || !currentWs.panes.some((p) => p.tty === focusedTerminal))) {
+          setFocusedTerminal(firstSid);
         }
-      } catch (err) {
-        console.error('[App] Session list refresh FAILED:', err);
+
+        // Re-fetch sessions so newly created ones appear in nativeSessions
+        try {
+          const refreshed = await tauri.list();
+          if (Array.isArray(refreshed)) {
+            setNativeSessions(refreshed as unknown as NativeSessionEntry[]);
+          }
+        } catch (err) {
+          console.error('[App] Session list refresh FAILED:', err);
+        }
       }
+
+      isSpawningRef.current = false;
     };
+
     void run();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionsLoaded, isTauri(), workspaces, focusedTerminal]);
+  }, [sessionsLoaded, isTauri(), activeWsId, workspaces]);
 
   // ── Keep focusedTerminal in sync with the active workspace ──────────
   // The Workspace view renders *only* `focusedTerminal`, which is global and
@@ -309,6 +669,27 @@ export default function App() {
   // re-syncs it: keep the current focus if it already belongs to the active
   // workspace, otherwise focus that workspace's first live terminal (or null
   // if it has none). One mechanism covers both the click-switch and reload.
+  const preserveSelectionOnWsSwitchRef = useRef(false);
+  const preserveSelectionOnViewSwitchRef = useRef(false);
+
+  useEffect(() => {
+    if (preserveSelectionOnWsSwitchRef.current) {
+      preserveSelectionOnWsSwitchRef.current = false;
+      return;
+    }
+    setExpandedPane(null);
+    setSelectedPane(null);
+  }, [activeWsId]);
+
+  useEffect(() => {
+    if (preserveSelectionOnViewSwitchRef.current) {
+      preserveSelectionOnViewSwitchRef.current = false;
+      return;
+    }
+    setExpandedPane(null);
+    setSelectedPane(null);
+  }, [view]);
+
   useEffect(() => {
     const ws = workspaces.find((w) => w.id === activeWsId);
     if (!ws) return;
@@ -324,28 +705,74 @@ export default function App() {
       setSessionsLoaded(true);
       return;
     }
+    let cancelled = false;
+    let lastSig = '';
+    let debounce: number | null = null;
+    let unlistenUpdated: (() => void) | undefined;
+    let unlistenChanged: (() => void) | undefined;
+
+    const sigOf = (list: NativeSessionEntry[]) =>
+      list
+        .map((s) => [s.id, s.status, s.title || '', s.cli || '', s.agent || '', s.cwd || '', s.tty || ''].join('\u001f'))
+        .sort()
+        .join('\u001e');
+
+    const publish = (list: NativeSessionEntry[]) => {
+      const sig = sigOf(list);
+      if (sig === lastSig) return;
+      lastSig = sig;
+      setNativeSessions(list);
+    };
+
+    const pull = () => {
+      if (debounce != null) return;
+      debounce = window.setTimeout(async () => {
+        debounce = null;
+        if (cancelled) return;
+        try {
+          const refreshed = await tauri.list();
+          if (!cancelled && Array.isArray(refreshed)) {
+            publish(refreshed as NativeSessionEntry[]);
+          }
+        } catch { /* list can fail while the sidecar is restarting */ }
+      }, 200);
+    };
+
     (async () => {
       try {
         const sessions = await tauri.list();
         console.log(`[App] Initial session list: ${Array.isArray(sessions) ? sessions.length : 'N/A'} sessions`);
-        if (Array.isArray(sessions)) {
-          setNativeSessions(sessions as unknown as NativeSessionEntry[]);
+        if (!cancelled && Array.isArray(sessions)) {
+          publish(sessions as NativeSessionEntry[]);
           setSessionsFetched(true);
         }
       } catch (err) {
         console.error('[App] Initial session list FAILED:', err);
       }
+      if (cancelled) return;
       setSessionsLoaded(true);
 
-      // Listen for session updates
-      const unlisten = await listenEvent('terminal:session-changed', (payload: any) => {
+      unlistenUpdated = await listenEvent('terminal-updated', () => {
+        pull();
+      });
+      unlistenChanged = await listenEvent('terminal:session-changed', (payload: any) => {
         if (payload && Array.isArray(payload.sessions)) {
           console.log(`[App] Session changed event: ${payload.sessions.length} sessions`);
-          setNativeSessions(payload.sessions);
+          publish(payload.sessions as NativeSessionEntry[]);
         }
       });
-      return () => { unlisten(); };
+      if (cancelled) {
+        unlistenUpdated();
+        unlistenChanged();
+      }
     })();
+
+    return () => {
+      cancelled = true;
+      if (debounce != null) window.clearTimeout(debounce);
+      unlistenUpdated?.();
+      unlistenChanged?.();
+    };
   }, []);
 
   // ── Connection status ──
@@ -363,7 +790,7 @@ export default function App() {
 
   // ── Collab: fetch live presence from sidecar ──
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || previewMode) return;
     let cancelled = false;
     const fetchPresence = async () => {
       try {
@@ -398,21 +825,53 @@ export default function App() {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [isTauri(), workspaces]);
+  }, [isTauri(), workspaces, previewMode]);
 
-  // ── Unified terminals: merge Rust native sessions + sidecar data ──
+  // Keep TerminalManager's TTY index AND Python sidecar session_links in sync with all live sessions
+  useEffect(() => {
+    if (previewMode) return;
+    const links: Array<{ id: string; tty: string; cwd?: string; agent?: string }> = [];
+    for (const s of nativeSessions) {
+      if (s.id && s.tty) {
+        TerminalManager.setTty(s.id, s.tty);
+        const cleanTty = s.tty.startsWith('/dev/') ? s.tty.slice(5) : s.tty;
+        links.push({
+          id: s.id,
+          tty: cleanTty,
+          cwd: s.cwd || '',
+          agent: s.cli || s.agent || '',
+        });
+      }
+    }
+    if (links.length > 0) {
+      void pushSessions(links);
+    }
+  }, [nativeSessions, previewMode]);
+
+  // ── Unified terminals: merge Rust native sessions + sidecar data (+ loopback preview) ──
   const unifiedTerminals: Record<string, UnifiedTerminal> = useMemo(() => {
     const map: Record<string, UnifiedTerminal> = {};
 
-    // Start with sidecar data (has tasks, tokens, opencode status)
+    // Start with preview terminals when in loopback preview mode
+    if (previewMode) {
+      for (const [key, entry] of Object.entries(previewTerminals)) {
+        map[key] = entry;
+      }
+    }
+
+    // Layer sidecar data (has tasks, tokens, opencode status)
     for (const [key, entry] of Object.entries(sidecarTerminals)) {
       map[key] = entry;
+      const cleanKey = key.startsWith('/dev/') ? key.slice(5) : key;
+      if (cleanKey !== key) map[cleanKey] = entry;
     }
 
     // Layer Rust session metadata on top (status, agent, cwd, title)
     for (const s of nativeSessions) {
       const key = s.id;
-      const existing = map[key];
+      const cleanTty = s.tty ? (s.tty.startsWith('/dev/') ? s.tty.slice(5) : s.tty) : undefined;
+      const existing = map[key] || (cleanTty ? map[cleanTty] : undefined) || (s.tty ? map[s.tty] : undefined);
+      let unified: UnifiedTerminal;
       if (existing) {
         // Merge: keep sidecar's tasks/tokens, update Rust metadata
         existing.agent = s.agent || existing.agent;
@@ -422,10 +881,13 @@ export default function App() {
         existing.rust_status = s.status;
         existing.session_name = s.title || existing.session_name;
         existing.pane_title = s.title || existing.pane_title;
+        existing.session_id = key;
+        if (cleanTty) existing.tty = cleanTty;
+        unified = existing;
       } else {
         // Rust-only session (no sidecar data yet)
-        map[key] = {
-          tty: s.tty || key,
+        unified = {
+          tty: cleanTty || s.tty || key,
           agent: s.agent || '',
           cli: s.cli || '',
           cwd: s.cwd || '',
@@ -447,10 +909,104 @@ export default function App() {
           rust_status: s.status,
         };
       }
+      map[key] = unified;
+      if (cleanTty) {
+        map[cleanTty] = unified;
+        map[`/dev/${cleanTty}`] = unified;
+      }
+      if (s.tty) {
+        map[s.tty] = unified;
+      }
     }
 
     return map;
-  }, [nativeSessions, sidecarTerminals]);
+  }, [nativeSessions, sidecarTerminals, previewMode, previewTerminals]);
+
+  // Continuously feed Jarvis SessionContextStore across ALL views (not just when DashboardView is open)
+  useEffect(() => {
+    const currentActiveWs = workspaces.find((w) => w.id === activeWsId);
+    sessionContextStore.syncAllFromApp(unifiedTerminals, workspaces, currentActiveWs);
+    if (previewMode) {
+      for (const [tty, files] of Object.entries(PREVIEW_TOUCHED_FILES)) {
+        const ctx = sessionContextStore.get(tty);
+        if (ctx && ctx.relevantFiles.length === 0) {
+          ctx.relevantFiles.push(...files);
+        }
+      }
+    }
+  }, [unifiedTerminals, workspaces, activeWsId, previewMode]);
+
+  const handleNotificationNavigate = useCallback((wsId: string, tty: string) => {
+    setActiveWsId(wsId);
+    setFocusedTerminal(tty);
+    setView('workspace');
+  }, []);
+
+  const notificationsState = useWorkspaceNotifications({
+    workspaces: visibleWorkspaces,
+    terminals: unifiedTerminals,
+    activeWorkspaceId: activeWorkspace?.id,
+    onToast: showToast,
+    onNavigate: handleNotificationNavigate,
+  });
+
+  const openRenameModal = useCallback((tty: string) => {
+    let currentLabel = '';
+    for (const w of workspaces) {
+      const p = w.panes.find((x) => x.tty === tty || x.id === tty)
+        || w.idePanes?.find((x) => x.tty === tty || x.id === tty);
+      if (p?.label) {
+        currentLabel = p.label;
+        break;
+      }
+    }
+    if (!currentLabel) {
+      const entry = unifiedTerminals[tty];
+      currentLabel =
+        entry?.opencode_status?.session_title ||
+        entry?.session_name ||
+        entry?.pane_title ||
+        '';
+    }
+    setRenameModalTty(tty);
+    setRenameModalDraft(currentLabel);
+  }, [workspaces, unifiedTerminals]);
+
+  const handleAutoRenameSession = useCallback(async (tty: string) => {
+    if (!tty || renameModalBusy) return;
+    setRenameModalBusy(true);
+    try {
+      const lines = TerminalManager.lastLines(tty, 200);
+      const entry = unifiedTerminals[tty];
+      const cli = entry?.cli || TerminalManager.get(tty)?.detectedCli || '';
+      const title = await generateWholeSessionTitleNow(tty, lines.join('\n'), cli);
+      if (title) {
+        handleRenameTerminalDirect(tty, title);
+        setRenameModalTty(null);
+        setRenameModalDraft('');
+        showToast(`Renamed session: "${title}"`);
+      } else {
+        showToast('Not enough session context to auto-rename yet', true);
+      }
+    } catch {
+      showToast('Failed to auto-rename session', true);
+    } finally {
+      setRenameModalBusy(false);
+    }
+  }, [renameModalBusy, unifiedTerminals, handleRenameTerminalDirect]);
+
+  const commitRenameModal = useCallback(() => {
+    if (!renameModalTty) return;
+    const trimmed = renameModalDraft.trim();
+    if (!trimmed) {
+      void handleAutoRenameSession(renameModalTty);
+      return;
+    }
+    handleRenameTerminalDirect(renameModalTty, trimmed);
+    setRenameModalTty(null);
+    setRenameModalDraft('');
+    showToast(`Renamed session: "${trimmed}"`);
+  }, [renameModalTty, renameModalDraft, handleAutoRenameSession, handleRenameTerminalDirect]);
 
 
 
@@ -483,6 +1039,14 @@ export default function App() {
     if (focusedTerminal && live.has(focusedTerminal)) ids.add(focusedTerminal);
     return Array.from(ids);
   }, [workspaces, focusedTerminal, nativeSessions, sessionsLoaded]);
+
+  // Same id set must keep the same array. A fresh array restarts TerminalPool's
+  // create effect and hitches the webview on every session-list refresh.
+  const sessionKey = allSessionIds.slice().sort().join('\0');
+  const stableSessionIds = useMemo(
+    () => (sessionKey ? sessionKey.split('\0') : []),
+    [sessionKey],
+  );
 
   // ── One-time purge of dead pane.tty values ──
   //
@@ -569,6 +1133,21 @@ export default function App() {
 
   const handleCloseWorkspace = useCallback((id: string) => {
     setWorkspaces((prev) => {
+      const target = prev.find((w) => w.id === id);
+      if (target && isTauri()) {
+        const toClose = new Set<string>();
+        for (const p of target.panes) {
+          if (p.tty) toClose.add(p.tty);
+        }
+        if (target.idePanes) {
+          for (const p of target.idePanes) {
+            if (p.tty) toClose.add(p.tty);
+          }
+        }
+        for (const sid of toClose) {
+          tauri.close(sid).catch(() => {});
+        }
+      }
       const next = prev.filter((w) => w.id !== id);
       if (next.length === 0) next.push(newWorkspace());
       return next;
@@ -595,17 +1174,81 @@ export default function App() {
 
   const handleSetProjectPath = useCallback((id: string, path: string) => {
     const cleanPath = path.trim().replace(/^["']|["']$/g, '');
-    setWorkspaces((prev) => prev.map((w) => {
-      if (w.id !== id) return w;
-      // Auto-rename workspace to match the project directory basename so the
-      // sidebar label stays in sync with what the user actually opened.
+    const basename = cleanPath.split(/[/\\]/).filter(Boolean).pop() || cleanPath;
+
+    // 1. Activate this workspace; stay in IDE view if already in IDE
+    setActiveWsId(id);
+    setView((prev) => (prev === 'ide' ? 'ide' : 'workspace'));
+
+    // 2. Update workspace metadata and persist
+    setWorkspaces((prev) => {
+      const next = prev.map((w) => {
+        if (w.id !== id) return w;
+        return { ...w, projectPath: cleanPath, name: basename };
+      });
+      persistWorkspaces(next);
+      return next;
+    });
+
+    // 3. Persist to recent projects
+    try {
+      const saved = localStorage.getItem('tto-recent-paths');
+      const recents: string[] = saved ? JSON.parse(saved) : [];
+      const updated = [cleanPath, ...recents.filter((p) => p !== cleanPath)].slice(0, 8);
+      localStorage.setItem('tto-recent-paths', JSON.stringify(updated));
+    } catch {}
+
+    // 4. Directly synchronize directory for all running terminals in this workspace
+    const ws = workspaces.find((w) => w.id === id);
+    if (ws) {
+      const liveTtys = [
+        ...ws.panes.map((p) => p.tty),
+        ...(ws.idePanes || []).map((p) => p.tty),
+      ].filter((t): t is string => Boolean(t));
+
+      if (liveTtys.length > 0) {
+        for (const tty of liveTtys) {
+          try {
+            TerminalManager.write(tty, `cd "${cleanPath}"\r`);
+          } catch (e) {
+            console.error('[App] Failed to auto-cd terminal:', e);
+          }
+        }
+        // Focus the first live terminal so user is immediately in terminal
+        setFocusedTerminal(liveTtys[0]);
+      }
+    }
+
+    showToast(`Opened project: ${basename}`);
+  }, [workspaces, showToast, persistWorkspaces]);
+
+  const handleOpenProjectFolder = useCallback(async () => {
+    if (!isTauri()) return;
+    try {
+      const path = await tauri.pickFolder();
+      if (!path) return;
+      const cleanPath = path.trim().replace(/^["']|["']$/g, '');
       const basename = cleanPath.split(/[/\\]/).filter(Boolean).pop() || cleanPath;
-      return { ...w, projectPath: cleanPath, name: basename };
-    }));
-  }, []);
+
+      const existing = workspaces.find((w) => w.projectPath === cleanPath);
+      if (existing) {
+        handleSetProjectPath(existing.id, cleanPath);
+      } else {
+        handleCreateWorkspace({
+          projectPath: cleanPath,
+          template: 4,
+        });
+        showToast(`Opened project: ${basename}`);
+      }
+    } catch (err) {
+      console.error('[App] pickFolder failed:', err);
+    }
+  }, [workspaces, handleSetProjectPath, handleCreateWorkspace, showToast]);
 
   // ── Close a terminal card (grid tile / pane tab) ───────────────────
   const handleRemovePane = useCallback((paneId: string) => {
+    setExpandedPane((ep) => (ep === paneId ? null : ep));
+    setSelectedPane((sp) => (sp === paneId ? null : sp));
     const pane = workspaces
       .flatMap((w) => w.panes)
       .find((p) => p.id === paneId);
@@ -620,10 +1263,12 @@ export default function App() {
         }
         return {
           ...w,
-          panes: w.panes.map((p) => (p.id === paneId ? { ...p, tty: null } : p)),
+          panes: w.panes.map((p) => (
+            p.id === paneId ? { id: p.id, tty: null, sizeMode: p.sizeMode } : p
+          )),
         };
       });
-      saveWorkspaces(next);
+      persistWorkspaces(next);
       return next;
     });
     if (tty && isTauri()) {
@@ -638,27 +1283,78 @@ export default function App() {
       // pool's cleanup loop never disposes the card.
       setNativeSessions((prev) => prev.filter((s) => s.id !== tty));
     }
-    if (tty && focusedTerminal === tty) setFocusedTerminal(null);
-  }, [workspaces, focusedTerminal]);
+    if (tty && focusedTerminal === tty) {
+      const remainingTtys = workspaces
+        .flatMap((w) => w.panes)
+        .map((p) => p.tty)
+        .filter((t): t is string => Boolean(t && t !== tty));
+      setFocusedTerminal(remainingTtys[0] || null);
+    }
+  }, [workspaces, focusedTerminal, persistWorkspaces]);
 
-  // ── Reorder / Swap panes within grid via drag-and-drop ──────────────
-  const handleReorderPanes = useCallback((workspaceId: string, fromIndex: number, toIndex: number) => {
-    if (fromIndex === toIndex) return;
+  // ── Reorder / Splice panes within grid via drag-and-drop ──────────────
+  const handleReorderPanes = useCallback((
+    workspaceId: string,
+    fromPaneOrIndex: string | number,
+    toPaneOrIndex: string | number,
+    position: 'before' | 'after' | 'swap' = 'after'
+  ) => {
     setWorkspaces((prev) => {
       const next = prev.map((w) => {
         if (w.id !== workspaceId) return w;
         const newPanes = [...w.panes];
-        if (fromIndex < 0 || fromIndex >= newPanes.length || toIndex < 0 || toIndex >= newPanes.length) return w;
-        // True slot swap: target slot takes source pane, source slot takes target pane (even if empty)
-        const temp = newPanes[fromIndex];
-        newPanes[fromIndex] = newPanes[toIndex];
-        newPanes[toIndex] = temp;
+
+        const fromIdx = typeof fromPaneOrIndex === 'string'
+          ? newPanes.findIndex((p) => p.id === fromPaneOrIndex || p.tty === fromPaneOrIndex)
+          : fromPaneOrIndex;
+        const rawToIdx = typeof toPaneOrIndex === 'string'
+          ? newPanes.findIndex((p) => p.id === toPaneOrIndex || p.tty === toPaneOrIndex)
+          : toPaneOrIndex;
+
+        if (fromIdx < 0 || fromIdx >= newPanes.length) return w;
+        if (typeof toPaneOrIndex === 'string' && rawToIdx < 0) return w;
+        if (fromIdx === rawToIdx && position !== 'swap') return w;
+
+        if (position === 'swap') {
+          let dest = rawToIdx;
+          if (typeof toPaneOrIndex === 'number') {
+            while (newPanes.length <= toPaneOrIndex) {
+              // Claim pad ids so the boot effect does not spawn PTYs for
+              // ghost-drop padding. Empty pads stay empty; only + / ⌘T spawn.
+              const id = `p-${w.id}-${newPanes.length}-${Date.now().toString(36)}`;
+              bootCreated.current.add(id);
+              newPanes.push({ id, tty: null });
+            }
+            dest = toPaneOrIndex;
+          }
+          if (dest < 0 || dest >= newPanes.length || dest === fromIdx) return w;
+          const tmp = newPanes[fromIdx];
+          newPanes[fromIdx] = newPanes[dest];
+          newPanes[dest] = tmp;
+          return { ...w, panes: newPanes };
+        }
+
+        const [moved] = newPanes.splice(fromIdx, 1);
+
+        const targetIdx = typeof toPaneOrIndex === 'string'
+          ? newPanes.findIndex((p) => p.id === toPaneOrIndex || p.tty === toPaneOrIndex)
+          : (toPaneOrIndex > fromIdx ? toPaneOrIndex - 1 : toPaneOrIndex);
+
+        if (targetIdx === -1) {
+          // If target is no longer found, restore moved element at its original index
+          newPanes.splice(fromIdx, 0, moved);
+          return w;
+        } else {
+          const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+          newPanes.splice(Math.max(0, Math.min(newPanes.length, insertIdx)), 0, moved);
+        }
+
         return { ...w, panes: newPanes };
       });
-      saveWorkspaces(next);
+      persistWorkspaces(next);
       return next;
     });
-  }, []);
+  }, [persistWorkspaces]);
 
   // ── Close a terminal by tty (sidebar) — kills the PTY and drops its pane ──
   const handleCloseTerminal = useCallback((tty: string) => {
@@ -686,28 +1382,53 @@ export default function App() {
   // does not ALSO spawn a second PTY for it (which would double-create).
   const handleAddPane = useCallback(async (targetSlotIndex?: number) => {
     const ws = activeWorkspace;
-    if (!ws || !isTauri()) return;
+    if (!ws || (!isTauri() && !previewMode)) return;
+
+    if (view === 'grid') {
+      const activeCount = ws.panes.filter((p) => p.tty).length;
+      if (activeCount >= 16) {
+        showToast('Maximum of 16 terminals reached in Grid view', true);
+        return;
+      }
+    }
+
+    let slotIdx = targetSlotIndex;
+    if (typeof slotIdx !== 'number' && view === 'grid') {
+      const templateCount = Math.min(16, ws.template || 4);
+      const rawPanes = ws.panes || [];
+      const totalSlots = Math.min(16, Math.max(templateCount, rawPanes.length));
+      for (let i = 0; i < totalSlots; i++) {
+        const p = rawPanes[i];
+        if (!p || !p.tty) {
+          slotIdx = i;
+          break;
+        }
+      }
+    }
+
     let paneId: string;
-    if (typeof targetSlotIndex === 'number') {
-      if (ws.panes[targetSlotIndex] && !ws.panes[targetSlotIndex].tty) {
-        paneId = ws.panes[targetSlotIndex].id;
+    if (typeof slotIdx === 'number') {
+      if (ws.panes[slotIdx] && !ws.panes[slotIdx].tty) {
+        paneId = ws.panes[slotIdx].id;
       } else {
         paneId = `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
         setWorkspaces((prev) => {
           const next = prev.map((w) => {
             if (w.id !== ws.id) return w;
             const newPanes = [...w.panes];
-            while (newPanes.length < targetSlotIndex) {
-              newPanes.push({ id: `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, tty: null });
+            while (newPanes.length < slotIdx!) {
+              const padId = `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+              bootCreated.current.add(padId);
+              newPanes.push({ id: padId, tty: null });
             }
-            if (targetSlotIndex < newPanes.length) {
-              newPanes[targetSlotIndex] = { id: paneId, tty: null };
+            if (slotIdx! < newPanes.length) {
+              newPanes[slotIdx!] = { id: paneId, tty: null };
             } else {
               newPanes.push({ id: paneId, tty: null });
             }
             return { ...w, panes: newPanes };
           });
-          saveWorkspaces(next);
+          persistWorkspaces(next);
           return next;
         });
       }
@@ -716,16 +1437,63 @@ export default function App() {
       setWorkspaces((prev) => {
         const next = prev.map((w) =>
           w.id === ws.id ? { ...w, panes: [...w.panes, { id: paneId, tty: null }] } : w);
-        saveWorkspaces(next);
+        persistWorkspaces(next);
         return next;
       });
     }
     bootCreated.current.add(paneId);
+
+    // Loopback browser preview: synthesize an in-memory pane & UnifiedTerminal without localStorage writes
+    if (!isTauri() && previewMode) {
+      const sid = `preview-tty-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const nextNum = ws.panes.filter((p) => p.tty).length + 1;
+      const label = `Preview Agent · ${nextNum}`;
+      const synth: UnifiedTerminal = {
+        tty: sid,
+        session_id: sid,
+        agent: 'shell',
+        cli: 'shell',
+        cwd: ws.projectPath || '/Users/dev/tto-golden',
+        is_live: true,
+        tokens: { tokens_input: 0, tokens_output: 0, cost: 0, model: '', session_title: label },
+        session_name: label,
+        window_name: 'main',
+        pane_title: label,
+        session_context: '',
+        session_summary: label,
+        pending_cli: false,
+        live_output: 'Interactive preview terminal ready.\n$ ',
+        suggested_task: '',
+        registered_at: Math.floor(Date.now() / 1000),
+        current_task: null,
+        next_task: null,
+        queue: [],
+        history: [],
+        rust_status: 'running',
+      };
+      setPreviewTerminals((prev) => ({ ...prev, [sid]: synth }));
+      setWorkspaces((prev) =>
+        prev.map((w) =>
+          w.id === ws.id
+            ? {
+                ...w,
+                panes: w.panes.map((pp) => (pp.id === paneId ? { ...pp, tty: sid, label } : pp)),
+              }
+            : w,
+        ),
+      );
+      setFocusedTerminal(sid);
+      setSelectedPane(paneId);
+      setExpandedPane((ep) => (ep !== null ? paneId : ep));
+      showToast(`Spawned ${label} (preview)`);
+      return;
+    }
+
     try {
       const rawCmd = ws.command?.trim() || '';
-      const cleanCmd = ['zsh', 'zshl', '/bin/zsh', 'bash', 'sh', 'exec zsh'].includes(rawCmd) ? undefined : (rawCmd || undefined);
+      const cleanCmd = BARE_SHELLS.includes(rawCmd) ? undefined : (rawCmd || undefined);
       const created = await tauri.create(
-        ws.projectPath || undefined, ws.id, undefined, undefined, cleanCmd);
+        ws.projectPath || undefined, ws.id, INITIAL_TERMINAL_COLS, INITIAL_TERMINAL_ROWS, cleanCmd);
       const sid = (created as { id?: string; tty?: string })?.id ||
                   (created as { tty?: string })?.tty;
       if (!sid) return;
@@ -735,17 +1503,23 @@ export default function App() {
           w.id === ws.id
             ? { ...w, panes: w.panes.map((pp) => (pp.id === paneId ? { ...pp, tty: sid } : pp)) }
             : w);
-        saveWorkspaces(next);
+        persistWorkspaces(next);
         return next;
       });
       setFocusedTerminal(sid);
+      setSelectedPane(paneId);
+      setTimeout(() => {
+        try {
+          TerminalManager.get(sid)?.term.focus();
+        } catch {}
+      }, 60);
       // Re-fetch so the new session shows up in the pool.
       const refreshed = await tauri.list();
       if (Array.isArray(refreshed)) setNativeSessions(refreshed as unknown as NativeSessionEntry[]);
     } catch (err) {
       console.error('[App] handleAddPane: PTY create failed:', err);
     }
-  }, [activeWorkspace]);
+  }, [activeWorkspace, view, previewMode, persistWorkspaces, showToast]);
 
   // ── Dedicated IDE Terminal Handlers ─────────────────────────────────
   const handleAddIdeTerminal = useCallback(async (): Promise<string | undefined> => {
@@ -765,7 +1539,7 @@ export default function App() {
       )
     );
     try {
-      const created = await tauri.create(ws.projectPath || undefined, ws.id, undefined, undefined, undefined);
+      const created = await tauri.create(ws.projectPath || undefined, ws.id, INITIAL_TERMINAL_COLS, INITIAL_TERMINAL_ROWS, undefined);
       const sid = (created as { id?: string; tty?: string })?.id ||
                   (created as { tty?: string })?.tty;
       if (!sid) return;
@@ -837,6 +1611,233 @@ export default function App() {
     await putFile(path, content);
     setOpenFiles((prev) => prev.map((f) => f.path === path ? { ...f, dirty: false } : f));
   }, []);
+
+  // ── Workbench Stage / Rail / Notch / Command Palette Handlers ──
+  const activeWorkspaceAgents = useMemo(
+    () => getOrderedWorkspaceAgents(activeWorkspace, unifiedTerminals),
+    [activeWorkspace, unifiedTerminals],
+  );
+  const activeBlockerCount = useMemo(
+    () => activeWorkspaceAgents.filter((a) => a.isBlocker).length,
+    [activeWorkspaceAgents],
+  );
+
+  const handleSetLayoutPreset = useCallback((preset: LayoutPreset) => {
+    updateNotchState((prev) => ({ ...prev, layoutPreset: preset }));
+    setExpandedPane((ep) => (ep !== null ? null : ep));
+  }, []);
+
+  const handleShortcutLayoutPreset = useCallback(
+    (preset: LayoutPreset) => {
+      handleSetLayoutPreset(preset);
+      if (view !== 'grid') {
+        preserveSelectionOnViewSwitchRef.current = true;
+        handleSetView('grid');
+      }
+      showToast(`Layout: ${presetLabel(preset)}`);
+    },
+    [handleSetLayoutPreset, view, handleSetView, showToast],
+  );
+
+  const handleSetRightRailOpen = useCallback((open: boolean) => {
+    updateNotchState((prev) => ({ ...prev, rightRailOpen: open }));
+  }, []);
+
+  const handleSetRightRailTab = useCallback((tab: RightRailTab) => {
+    updateNotchState((prev) => ({ ...prev, rightRailTab: tab }));
+  }, []);
+
+  const handleToggleRightRail = useCallback(() => {
+    updateNotchState((prev) => ({ ...prev, rightRailOpen: !prev.rightRailOpen }));
+  }, []);
+
+  const handleToggleRightRailTab = useCallback(() => {
+    updateNotchState((prev) => ({
+      ...prev,
+      rightRailOpen: true,
+      rightRailTab: prev.rightRailTab === 'agents' ? 'inspector' : 'agents',
+    }));
+  }, []);
+
+  const handleCycleNotchMode = useCallback(() => {
+    updateNotchState((prev) => {
+      if (prev.mode === 'orb') {
+        const nextMode = prev.lastExpanded || 'island';
+        let nextDock = prev.dock;
+        if (prev.dock === 'tl' || prev.dock === 'bl') {
+          nextDock = nextMode === 'rail' ? 'left' : prev.dock === 'tl' ? 'top' : 'bottom';
+        } else if (prev.dock === 'tr' || prev.dock === 'br') {
+          nextDock = nextMode === 'rail' ? 'right' : prev.dock === 'tr' ? 'top' : 'bottom';
+        }
+        return {
+          ...prev,
+          mode: nextMode,
+          dock: nextDock,
+          lastExpanded: nextMode,
+        };
+      }
+      return {
+        ...prev,
+        mode: 'orb',
+        lastExpanded: prev.mode === 'rail' ? 'rail' : 'island',
+      };
+    });
+  }, []);
+
+  const handleSelectGridAgentIndex = useCallback(
+    (index: number): boolean => {
+      const ordered = getOrderedWorkspaceAgents(activeWorkspace, unifiedTerminals);
+      const target = ordered[index];
+      if (!target) return false;
+      setFocusedTerminal(target.pane.tty);
+      setSelectedPane(target.pane.id);
+      if (expandedPane !== null) {
+        setExpandedPane(target.pane.id);
+      }
+      if (isTauri()) {
+        try {
+          TerminalManager.focus(target.pane.tty);
+        } catch {}
+      }
+      showToast(`Focused #${index + 1} · ${target.displayName} (⌘${index + 1})`);
+      return true;
+    },
+    [activeWorkspace, unifiedTerminals, expandedPane, showToast],
+  );
+
+  const handleToggleZoom = useCallback(() => {
+    const ordered = getOrderedWorkspaceAgents(activeWorkspace, unifiedTerminals);
+    const resolvedTarget =
+      (selectedPane ? ordered.find((a) => a.pane.id === selectedPane) : undefined) ||
+      (focusedTerminal ? ordered.find((a) => a.pane.tty === focusedTerminal) : undefined) ||
+      ordered[0];
+
+    if (view !== 'grid') {
+      if (!resolvedTarget) {
+        showToast('No active terminals to zoom', true);
+        return;
+      }
+      preserveSelectionOnViewSwitchRef.current = true;
+      setSelectedPane(resolvedTarget.pane.id);
+      setFocusedTerminal(resolvedTarget.pane.tty);
+      setExpandedPane(resolvedTarget.pane.id);
+      handleSetView('grid');
+      showToast(`Zoomed ${resolvedTarget.displayName} (⌘⇧Z)`);
+      return;
+    }
+
+    if (expandedPane) {
+      setExpandedPane(null);
+      showToast('Restored stage layout (⌘⇧Z)');
+      return;
+    }
+
+    if (resolvedTarget) {
+      setSelectedPane(resolvedTarget.pane.id);
+      setFocusedTerminal(resolvedTarget.pane.tty);
+      setExpandedPane(resolvedTarget.pane.id);
+      showToast(`Zoomed ${resolvedTarget.displayName} (⌘⇧Z)`);
+    }
+  }, [activeWorkspace, unifiedTerminals, selectedPane, focusedTerminal, view, expandedPane, handleSetView, showToast]);
+
+  const handleJumpToBlocker = useCallback(() => {
+    const ordered = getOrderedWorkspaceAgents(activeWorkspace, unifiedTerminals);
+    const next = findNextBlocker(ordered, selectedPane ?? focusedTerminal ?? null);
+    if (!next) {
+      showToast('No active blockers');
+      return;
+    }
+    if (view !== 'grid') {
+      preserveSelectionOnViewSwitchRef.current = true;
+    }
+    setSelectedPane(next.pane.id);
+    setFocusedTerminal(next.pane.tty);
+    if (expandedPane !== null) {
+      setExpandedPane(next.pane.id);
+    }
+    if (view !== 'grid') {
+      handleSetView('grid');
+    }
+    if (isTauri()) {
+      try {
+        TerminalManager.focus(next.pane.tty);
+      } catch {}
+    }
+    showToast(`Blocker [${next.tier}] · ${next.displayName}`);
+  }, [activeWorkspace, unifiedTerminals, selectedPane, focusedTerminal, view, expandedPane, handleSetView, showToast]);
+
+  const handleSelectPaletteAgent = useCallback(
+    (wsId: string, paneId: string, tty: string) => {
+      if (wsId !== activeWsId) {
+        preserveSelectionOnWsSwitchRef.current = true;
+        if (view !== 'grid') {
+          preserveSelectionOnViewSwitchRef.current = true;
+        }
+        setActiveWsId(wsId);
+        setExpandedPane(null);
+        setSelectedPane(paneId);
+        setFocusedTerminal(tty);
+        if (view !== 'grid') {
+          handleSetView('grid');
+        }
+      } else {
+        if (view !== 'grid') {
+          preserveSelectionOnViewSwitchRef.current = true;
+        }
+        setSelectedPane(paneId);
+        setFocusedTerminal(tty);
+        if (expandedPane !== null) {
+          setExpandedPane(paneId);
+        }
+        if (view !== 'grid') {
+          handleSetView('grid');
+        }
+      }
+      if (isTauri()) {
+        try {
+          TerminalManager.focus(tty);
+        } catch {}
+      }
+    },
+    [activeWsId, view, expandedPane, handleSetView],
+  );
+
+  const handleClearActiveTerminal = useCallback(() => {
+    if (focusedTerminal) {
+      TerminalManager.clear(focusedTerminal);
+      showToast('Cleared active terminal');
+    } else {
+      showToast('No active terminal to clear', true);
+    }
+  }, [focusedTerminal, showToast]);
+
+  // ── Universal Global Shortcuts ──
+  useGlobalShortcuts({
+    view,
+    onView: handleSetView,
+    activeWorkspace,
+    focusedTerminal,
+    selectedPane,
+    expandedPane,
+    onSelectTerminal: setFocusedTerminal,
+    onSelectPane: setSelectedPane,
+    onExpandPane: setExpandedPane,
+    onAddPane: handleAddPane,
+    onRemovePane: handleRemovePane,
+    onAddIdeTerminal: handleAddIdeTerminal,
+    onRenameTerminal: openRenameModal,
+    onToast: showToast,
+    commandPaletteOpen,
+    onCloseCommandPalette: () => setCommandPaletteOpen(false),
+    onToggleCommandPalette: () => setCommandPaletteOpen((o) => !o),
+    onSetLayoutPreset: handleShortcutLayoutPreset,
+    onToggleZoom: handleToggleZoom,
+    onJumpToBlocker: handleJumpToBlocker,
+    onToggleRightRail: handleToggleRightRail,
+    onToggleRightRailTab: handleToggleRightRailTab,
+    onCycleNotchMode: handleCycleNotchMode,
+    onSelectGridAgentIndex: handleSelectGridAgentIndex,
+  });
 
   // ── Drag & Drop file handler for terminals ──
   const handleDropToTerminal = useCallback(async (sessionId: string, paths: string[]) => {
@@ -927,7 +1928,7 @@ export default function App() {
     };
   }, [focusedTerminal, activeWorkspace, workspaces, handleDropToTerminal]);
 
-  if (!isTauri() && checkingCollabAuth) {
+  if (!isTauri() && !previewMode && checkingCollabAuth) {
     return (
       <div style={{
         height: '100vh',
@@ -944,7 +1945,7 @@ export default function App() {
     );
   }
 
-  if (!isTauri() && !collabSession) {
+  if (!isTauri() && !previewMode && !collabSession) {
     return (
       <CollaboratorLoginGate
         onLoginSuccess={(resp) => {
@@ -968,7 +1969,7 @@ export default function App() {
 
   return (
     <div style={{
-      height: '100vh', display: 'flex', flexDirection: 'column',
+      height: '100%', width: '100%', display: 'flex', flexDirection: 'column',
       background: t.colors.bg.primary, color: t.colors.text.primary,
       fontFamily: t.fontFamily.sans,
     }}>
@@ -1050,6 +2051,7 @@ export default function App() {
             onSelectWorkspace={setActiveWsId}
             onRenameWorkspace={handleRenameWorkspace}
             onSetProjectPath={handleSetProjectPath}
+            onOpenProjectFolder={handleOpenProjectFolder}
             onSetWorkspaceLogo={handleSetWorkspaceLogo}
             onCloseWorkspace={handleCloseWorkspace}
             onNewWorkspace={handleNewWorkspace}
@@ -1086,7 +2088,15 @@ export default function App() {
           flex: 1, display: 'flex', flexDirection: 'column',
           overflow: 'hidden', minWidth: 0, position: 'relative',
         }}>
-          <TerminalPool sessionIds={allSessionIds} />
+          <TerminalPool sessionIds={stableSessionIds} />
+          {isTauri() && view !== 'workspace' && (
+            <WindowTitleBar
+              view={view}
+              workspaceName={activeWorkspace?.name}
+              sidebarOpen={sidebarOpen}
+              notificationsState={notificationsState}
+            />
+          )}
           {view === 'city' && (
             <ErrorBoundary viewName="Developer City" onResetView={() => setView('workspace')}>
               <Suspense fallback={<div style={{ color: t.colors.text.muted, fontSize: 12, padding: 12 }}>Loading city…</div>}>
@@ -1142,6 +2152,7 @@ export default function App() {
               focusedTerminal={focusedTerminal}
               viewMode={viewMode}
               gotoNonce={gotoNonce}
+              onSelectWorkspace={setActiveWsId}
               onSelectTerminal={setFocusedTerminal}
               onSetViewMode={setViewMode}
               onSetGotoNonce={setGotoNonce}
@@ -1154,6 +2165,9 @@ export default function App() {
               onDismissChip={handleDismissChip}
               onClearChips={handleClearChips}
               onRenameTerminal={handleRenameTerminalDirect}
+              onReorderPanes={handleReorderPanes}
+              sidebarOpen={sidebarOpen}
+              notificationsState={notificationsState}
             />
           )}
           {view === 'grid' && (
@@ -1163,6 +2177,8 @@ export default function App() {
               terminals={unifiedTerminals}
               expandedPane={expandedPane}
               selectedPane={selectedPane}
+              focusedTerminal={focusedTerminal}
+              onSelectTerminal={setFocusedTerminal}
               onExpandPane={setExpandedPane}
               onSelectPane={setSelectedPane}
               onToast={showToast}
@@ -1173,6 +2189,15 @@ export default function App() {
               onRenameTerminal={handleRenameTerminalDirect}
               onAddPane={handleAddPane}
               onSetPaneSizeMode={handleSetPaneSizeMode}
+              onSetWorkspaceTemplate={(tpl) => activeWorkspace && handleSetWorkspaceTemplate(activeWorkspace.id, tpl)}
+              onSetWorkspaceLayoutMode={(mode) => activeWorkspace && handleSetWorkspaceLayoutMode(activeWorkspace.id, mode)}
+              layoutPreset={notchState.layoutPreset}
+              onSetLayoutPreset={handleSetLayoutPreset}
+              rightRailOpen={notchState.rightRailOpen}
+              onSetRightRailOpen={handleSetRightRailOpen}
+              rightRailTab={notchState.rightRailTab}
+              onSetRightRailTab={handleSetRightRailTab}
+              onOpenCommandPalette={() => setCommandPaletteOpen(true)}
             />
           )}
           {view === 'wizard' && (
@@ -1183,6 +2208,8 @@ export default function App() {
           )}
           {view === 'kanban' && (
             <KanbanView
+              workspaces={visibleWorkspaces}
+              activeId={activeWsId}
               terminals={unifiedTerminals}
               onToast={showToast}
             />
@@ -1207,6 +2234,9 @@ export default function App() {
             <AgentView
               projectPath={activeWorkspace?.projectPath}
               workspaces={visibleWorkspaces}
+              terminals={unifiedTerminals}
+              activeId={activeWsId}
+              sidecarConnected={sidecarConnected}
               onToast={showToast}
             />
           )}
@@ -1246,6 +2276,166 @@ export default function App() {
         onClose={() => setEditorPopupOpen(false)}
         onToast={showToast}
       />
+
+      <CallOverlay terminals={unifiedTerminals} />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        view={view}
+        layoutPreset={notchState.layoutPreset}
+        isZoomed={Boolean(expandedPane)}
+        rightRailOpen={notchState.rightRailOpen}
+        rightRailTab={notchState.rightRailTab}
+        notchMode={notchState.mode}
+        activeWorkspace={activeWorkspace}
+        workspaces={visibleWorkspaces}
+        terminals={unifiedTerminals}
+        focusedTerminal={focusedTerminal}
+        blockerCount={activeBlockerCount}
+        onSetLayoutPreset={handleShortcutLayoutPreset}
+        onToggleZoom={handleToggleZoom}
+        onToggleRightRail={handleToggleRightRail}
+        onToggleRightRailTab={handleToggleRightRailTab}
+        onCycleNotchMode={handleCycleNotchMode}
+        onSwitchView={handleSetView}
+        onJumpToBlocker={handleJumpToBlocker}
+        onAddPane={handleAddPane}
+        onClearActiveTerminal={handleClearActiveTerminal}
+        onSelectAgent={handleSelectPaletteAgent}
+      />
+
+      {renameModalTty && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Rename Session"
+          onClick={() => !renameModalBusy && setRenameModalTty(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0, 0, 0, 0.55)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 9998,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: 420,
+              maxWidth: '92vw',
+              background: t.colors.bg.secondary,
+              border: `1px solid ${t.colors.border.primary || t.colors.border.subtle}`,
+              borderRadius: 12,
+              padding: 18,
+              boxShadow: '0 20px 50px rgba(0, 0, 0, 0.45)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: 13.5, fontWeight: 600, color: t.colors.text.primary }}>
+                Rename Session
+              </span>
+              <span style={{ fontSize: 11, color: t.colors.text.muted, fontFamily: t.fontFamily.mono }}>
+                Ctrl+R
+              </span>
+            </div>
+            <input
+              autoFocus
+              value={renameModalDraft}
+              disabled={renameModalBusy}
+              placeholder="Enter title or leave empty to auto-name from session…"
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setRenameModalDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitRenameModal();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  if (!renameModalBusy) setRenameModalTty(null);
+                }
+              }}
+              style={{
+                width: '100%',
+                boxSizing: 'border-box',
+                padding: '9px 11px',
+                borderRadius: 8,
+                border: `1px solid ${t.colors.border.subtle}`,
+                background: t.colors.bg.primary,
+                color: t.colors.text.primary,
+                fontSize: 13,
+                outline: 'none',
+                fontFamily: t.fontFamily.sans,
+              }}
+            />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <button
+                type="button"
+                disabled={renameModalBusy}
+                onClick={() => renameModalTty && void handleAutoRenameSession(renameModalTty)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '7px 11px',
+                  borderRadius: 7,
+                  border: `1px solid ${t.colors.border.subtle}`,
+                  background: t.colors.bg.elevated || t.colors.bg.primary,
+                  color: t.colors.text.primary,
+                  fontSize: 12,
+                  fontWeight: 500,
+                  cursor: renameModalBusy ? 'wait' : 'pointer',
+                  opacity: renameModalBusy ? 0.65 : 1,
+                }}
+              >
+                <Sparkles size={13} />
+                {renameModalBusy ? 'Analyzing session…' : 'Auto-rename from session'}
+              </button>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  disabled={renameModalBusy}
+                  onClick={() => setRenameModalTty(null)}
+                  style={{
+                    padding: '7px 12px',
+                    borderRadius: 7,
+                    border: `1px solid ${t.colors.border.subtle}`,
+                    background: 'transparent',
+                    color: t.colors.text.secondary,
+                    fontSize: 12,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={renameModalBusy}
+                  onClick={commitRenameModal}
+                  style={{
+                    padding: '7px 14px',
+                    borderRadius: 7,
+                    border: 'none',
+                    background: t.colors.accent.primary,
+                    color: '#fff',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: renameModalBusy ? 'wait' : 'pointer',
+                  }}
+                >
+                  {renameModalDraft.trim() ? 'Save' : 'Auto-rename'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div
