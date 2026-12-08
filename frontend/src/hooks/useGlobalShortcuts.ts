@@ -428,7 +428,7 @@ export function useGlobalShortcuts({
             current.onExpandPane?.(target.id);
           }
           try {
-            TerminalManager.get(target.tty)?.term.focus();
+            TerminalManager.focus(target.tty);
           } catch {}
           current.onToast?.(`Switched to terminal ${index + 1} (⌘${key})`);
         }
@@ -457,7 +457,7 @@ export function useGlobalShortcuts({
           current.onSelectTerminal(target.tty);
           current.onSelectPane(target.id);
           try {
-            TerminalManager.get(target.tty)?.term.focus();
+            TerminalManager.focus(target.tty);
           } catch {}
         }
         return;
@@ -506,7 +506,7 @@ export function useGlobalShortcuts({
               current.onExpandPane?.(target.id);
             }
             try {
-              TerminalManager.get(target.tty)?.term.focus();
+              TerminalManager.focus(target.tty);
             } catch {}
           }
         }

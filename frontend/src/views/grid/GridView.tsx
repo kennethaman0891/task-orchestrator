@@ -533,7 +533,7 @@ const GridCard = memo(function GridCard({
       )}
 
       <div
-        className="term-pane"
+        className="term-pane-slot"
         style={{
           flex: 1,
           position: 'relative',
@@ -542,6 +542,7 @@ const GridCard = memo(function GridCard({
           minWidth: 0,
           display: 'flex',
           flexDirection: 'column',
+          overflow: 'hidden',
           background: getTerminalSurfaceBg(t),
           pointerEvents: isDraggingAny ? 'none' : 'auto',
         }}
@@ -878,13 +879,23 @@ export function GridView({
   }, [visibleStageAgents, visibleStageKey]);
 
   useEffect(() => {
-    return () => {
-      if (!isTauri()) return;
-      for (const pane of rawPanesRef.current) {
-        if (pane.tty) TerminalManager.setVisible(pane.tty, true).catch(() => {});
-      }
-    };
-  }, []);
+    if (!isTauri() || !focusedAgent?.pane.tty) return;
+    const tty = focusedAgent.pane.tty;
+    if (!visibleStageAgents.some((a) => a.pane.tty === tty)) return;
+    const activeEl = document.activeElement;
+    if (
+      activeEl &&
+      (activeEl.tagName === 'INPUT' ||
+        activeEl.tagName === 'TEXTAREA' ||
+        (activeEl as HTMLElement).isContentEditable)
+    ) {
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      TerminalManager.focus(tty);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [focusedAgent?.pane.id, focusedAgent?.pane.tty, visibleStageKey, visibleStageAgents]);
 
   const focusAgent = useCallback(
     (paneId: string, tty: string) => {
@@ -1065,6 +1076,8 @@ export function GridView({
           agent.entry?.rust_status === 'killed'
         ) {
           await tauri.restart(tty);
+          await TerminalManager.attachToPty(tty);
+          focusAgent(agent.pane.id, tty);
         } else {
           focusAgent(agent.pane.id, tty);
           await TerminalManager.sendPrompt(tty, '');

@@ -9,7 +9,8 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
 import type { UnifiedTerminal } from '@/types';
 import type { Workspace, View } from '@/lib/workspace';
-import { sessionContextStore } from '@/jarvis/contextStore';
+import { realTaskTitle, sessionContextStore } from '@/jarvis/contextStore';
+import { requestSessionSuggestion, sessionIsWorking } from '@/jarvis/sessionSuggest';
 import { jarvisManager } from '@/jarvis/agent/JarvisManager';
 import { VoiceRouter } from '@/jarvis/voice/VoiceRouter';
 import { JarvisPanel } from '@/jarvis/ui/JarvisPanel';
@@ -36,6 +37,10 @@ import {
   Filter,
   Pencil,
   Check,
+  Phone,
+  PhoneCall,
+  GripVertical,
+  Maximize2,
 } from 'lucide-react';
 
 interface Props {
@@ -75,13 +80,15 @@ export function DashboardView({
 
   // ── Per-terminal task input draft ──
   const [taskDrafts, setTaskDrafts] = useState<Record<string, string>>({});
+  const [cardOrder, setCardOrder] = useState<string[]>([]);
+  const [wideIds, setWideIds] = useState<Record<string, boolean>>({});
 
   // ── Selected terminal for Jarvis Panel drawer ──
   const [inspectTerminalId, setInspectTerminalId] = useState<string | null>(null);
 
   // ── Interactive Voice Assistant Modal ──
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
-  const [voiceTargetTerminal, setVoiceTargetTerminal] = useState<string | null>(null); // null = global
+  const [voiceTargetTerminal] = useState<string | null>(null); // null = global
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [voiceTextDraft, setVoiceTextDraft] = useState('');
@@ -112,12 +119,9 @@ export function DashboardView({
     setRenameDraft('');
   };
 
-  // Sync contexts from live terminals
+  // Sync contexts from live terminals (canonical deduplicated)
   useEffect(() => {
-    for (const [id, term] of Object.entries(terminals)) {
-      const ws = workspaces.find((w) => w.panes.some((p) => p.tty === id)) || activeWorkspace;
-      sessionContextStore.syncTerminal(id, term, ws);
-    }
+    sessionContextStore.syncAllFromApp(terminals, workspaces, activeWorkspace);
     setContexts(sessionContextStore.getAll());
   }, [terminals, workspaces, activeWorkspace]);
 
@@ -129,8 +133,11 @@ export function DashboardView({
   }, []);
 
   // Subscribe to JarvisManager updates so UI re-renders live on any assignment/task change!
+  const [activeCallIds, setActiveCallIds] = useState<string[]>(() => jarvisManager.getActiveCallTerminalIds());
+
   useEffect(() => {
     return jarvisManager.subscribe(() => {
+      setActiveCallIds(jarvisManager.getActiveCallTerminalIds());
       setAgentVersion((v) => v + 1);
     });
   }, []);
@@ -158,26 +165,66 @@ export function DashboardView({
     return Array.from(set);
   }, [workspaces]);
 
-  // Filtered session list based on chosen scope
+  // Filtered session list based on chosen scope (deduplicated by canonical session ID)
   const filteredSessionList = useMemo(() => {
-    let ids: string[] = [];
+    let rawIds: string[] = [];
     if (scope === 'active') {
-      ids = activeWorkspaceSessionIds;
+      rawIds = activeWorkspaceSessionIds;
     } else if (scope === 'all_workspaces') {
-      ids = allWorkspaceSessionIds;
+      rawIds = allWorkspaceSessionIds;
     } else {
-      const keys = new Set([...Object.keys(terminals), ...Object.keys(contexts)]);
-      ids = Array.from(keys);
+      const keys = new Set<string>();
+      for (const id of Object.keys(contexts)) {
+        if (!id.startsWith('/dev/')) keys.add(id);
+      }
+      for (const [rawKey, term] of Object.entries(terminals)) {
+        if (rawKey.startsWith('/dev/')) continue;
+        keys.add(sessionContextStore.resolveCanonicalId(rawKey, term));
+      }
+      rawIds = Array.from(keys);
     }
 
-    return ids.map((id) => {
-      const term = terminals[id];
+    const seen = new Set<string>();
+    const out: Array<{ id: string; term: UnifiedTerminal | undefined; ctx: SessionContext; agent: ReturnType<typeof jarvisManager.getAgent> }> = [];
+    for (const rawId of rawIds) {
+      const id = sessionContextStore.resolveCanonicalId(rawId, terminals[rawId]);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const term = terminals[id] || terminals[rawId];
       const ctx = contexts[id] || sessionContextStore.syncTerminal(id, term, activeWorkspace);
       const agent = jarvisManager.getAgent(id);
-      return { id, term, ctx, agent };
-    });
+      out.push({ id, term, ctx, agent });
+    }
+    return out;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, activeWorkspaceSessionIds, allWorkspaceSessionIds, terminals, contexts, activeWorkspace, tick]);
+
+  const orderedSessions = useMemo(() => {
+    const ids = filteredSessionList.map((s) => s.id);
+    const known = cardOrder.filter((id) => ids.includes(id));
+    const rest = ids.filter((id) => !known.includes(id));
+    const byId = new Map(filteredSessionList.map((s) => [s.id, s]));
+    return [...known, ...rest].map((id) => byId.get(id)!).filter(Boolean);
+  }, [filteredSessionList, cardOrder]);
+
+  const sessionsRef = useRef(orderedSessions);
+  sessionsRef.current = orderedSessions;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (jarvisManager.getActiveCallTerminalIds().length > 0) return;
+      const list = sessionsRef.current;
+      const hit = list.find((s) => sessionIsWorking(s.id, s.term) && !jarvisManager.getAgent(s.id).userGaveTask);
+      if (!hit) return;
+      void requestSessionSuggestion({
+        terminalId: hit.id,
+        entry: hit.term,
+        cwd: hit.ctx.cwd,
+        cliName: hit.ctx.cliName,
+      });
+    }, 20000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // Workstation Live Summary Metrics
   const stats = useMemo(() => {
@@ -210,22 +257,17 @@ export function DashboardView({
 
     if (agent.status !== 'UNASSIGNED') {
       try {
-        await jarvisManager.assignTask(terminalId, draft);
-        onToast(`Assigned task to ${termName}: "${draft}"`);
+        const reasoned = await agent.processVoiceTurn(draft, { source: 'typed' });
+        onToast(reasoned.response);
         setTaskDrafts((prev) => ({ ...prev, [terminalId]: '' }));
       } catch (err: any) {
         onToast(`Failed to assign task: ${err?.message || err}`, true);
       }
     } else {
-      // Unassigned terminal: send directly to real PTY
+      // Unassigned terminal: send prompt cleanly (text + 60ms + \r) so both shells and TUIs submit reliably
       try {
-        await TerminalManager.write(terminalId, `${draft}\n`);
-        const ctx = contexts[terminalId];
-        if (ctx) {
-          ctx.currentActivity = `Executing: ${draft}`;
-          ctx.recentActivity.unshift(`Ran: ${draft}`);
-          if (ctx.recentActivity.length > 10) ctx.recentActivity.pop();
-        }
+        await TerminalManager.sendPrompt(terminalId, draft);
+        sessionContextStore.recordActivity(terminalId, `Ran: ${draft}`, `Executing: ${draft}`);
         onToast(`Executed in ${termName}: "${draft}"`);
         setTaskDrafts((prev) => ({ ...prev, [terminalId]: '' }));
       } catch (err: any) {
@@ -239,8 +281,8 @@ export function DashboardView({
     jarvisManager.assignAgent(terminalId, ['OBSERVE', 'READ', 'EXECUTE', 'CONTROL']);
     const termName = contexts[terminalId]?.terminalName || terminalId;
     if (draft) {
-      await jarvisManager.assignTask(terminalId, draft);
-      onToast(`Assigned Jarvis & task to ${termName}: "${draft}"`);
+      const reasoned = await jarvisManager.getAgent(terminalId).processVoiceTurn(draft, { source: 'typed' });
+      onToast(reasoned.response);
       setTaskDrafts((prev) => ({ ...prev, [terminalId]: '' }));
     } else {
       onToast(`Assigned Jarvis to ${termName}`);
@@ -466,24 +508,35 @@ export function DashboardView({
           <button
             type="button"
             onClick={() => {
-              setVoiceTargetTerminal(null);
-              setVoiceModalOpen(true);
-              startRecordingAudio();
+              const target = focusedTerminal || filteredSessionList[0]?.id || Object.keys(terminals)[0];
+              if (target) {
+                if (activeCallIds.length > 0) {
+                  jarvisManager.endAllCalls();
+                  onToast('Ended all voice calls.');
+                } else {
+                  jarvisManager.startCall(target);
+                  onToast(`Starting voice call with ${contexts[target]?.terminalName || target}...`);
+                }
+              } else {
+                onToast('No active terminals to call', true);
+              }
             }}
             style={{
               ...buttonBase(t),
               ...buttonSize(t, 'sm'),
-              ...buttonVariant(t, 'primary'),
+              ...buttonVariant(t, activeCallIds.length > 0 ? 'primary' : 'secondary'),
               display: 'flex',
               alignItems: 'center',
               gap: 6,
               height: '30px',
               padding: '0 12px',
+              backgroundColor: activeCallIds.length > 0 ? '#10b981' : undefined,
+              color: activeCallIds.length > 0 ? '#fff' : undefined,
             }}
-            title="Global Workstation Voice: Speak an instruction to any terminal"
+            title={activeCallIds.length > 0 ? `In ${activeCallIds.length} Call${activeCallIds.length > 1 ? 's' : ''} (Click to End All)` : "Voice Call: Start interactive OpenDots voice call with terminal"}
           >
-            <Mic size={14} />
-            <span>Global Voice</span>
+            {activeCallIds.length > 0 ? <PhoneCall size={14} className="animate-pulse" /> : <Phone size={14} />}
+            <span>{activeCallIds.length > 0 ? `${activeCallIds.length} In Call` : 'Voice Call'}</span>
           </button>
         </div>
       </div>
@@ -596,17 +649,33 @@ export function DashboardView({
               gap: 16,
             }}
           >
-            {filteredSessionList.map(({ id, ctx, agent }) => {
+            {orderedSessions.map(({ id, term, ctx, agent }) => {
               const isAssigned = agent.status !== 'UNASSIGNED';
               const isWorking = agent.status === 'WORKING';
+              const isWide = Boolean(wideIds[id]);
               const startTimeStr = new Date(ctx.sessionStartTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-              const currentTask = agent.workingMemory.task && agent.workingMemory.task !== 'Unassigned'
-                ? agent.workingMemory.task
-                : ctx.currentTaskTitle;
+              const memoryTask = realTaskTitle(agent.userGaveTask ? agent.workingMemory.task : '');
+              const currentTask = memoryTask || realTaskTitle(ctx.currentTaskTitle);
+              const suggestion = (term?.suggested_task || '').trim();
 
               return (
                 <div
                   key={id}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const from = e.dataTransfer.getData('text/plain');
+                    if (!from || from === id) return;
+                    setCardOrder(() => {
+                      const ids = orderedSessions.map((s) => s.id).filter((x) => x !== from);
+                      const at = ids.indexOf(id);
+                      ids.splice(at < 0 ? ids.length : at, 0, from);
+                      return ids;
+                    });
+                  }}
                   style={{
                     backgroundColor: t.colors.bg.secondary,
                     border: `1px solid ${focusedTerminal === id ? t.colors.accent.primary : t.colors.border.subtle}`,
@@ -617,11 +686,24 @@ export function DashboardView({
                     gap: 12,
                     boxShadow: t.shadow.sm,
                     transition: `border-color ${t.transition.fast}`,
+                    gridColumn: isWide ? 'span 2' : undefined,
+                    minWidth: 0,
                   }}
                 >
                   {/* Card Header: Terminal Name, Workspace, CLI & Jarvis Status */}
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+                      <div
+                        draggable={editingCardId !== id}
+                        title="Drag to reorder"
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('text/plain', id);
+                          e.dataTransfer.effectAllowed = 'move';
+                        }}
+                        style={{ cursor: 'grab', color: t.colors.text.muted, display: 'flex', flexShrink: 0 }}
+                      >
+                        <GripVertical size={14} />
+                      </div>
                       <CliLogo cli={ctx.detectedCli} size={20} />
                       <div style={{ minWidth: 0, flex: 1 }}>
                         {editingCardId === id ? (
@@ -731,6 +813,22 @@ export function DashboardView({
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <button
+                        type="button"
+                        title={isWide ? 'Normal width' : 'Wide card'}
+                        onClick={() => setWideIds((prev) => ({ ...prev, [id]: !prev[id] }))}
+                        style={{
+                          ...buttonBase(t),
+                          ...buttonSize(t, 'sm'),
+                          ...buttonVariant(t, 'ghost'),
+                          height: 22,
+                          padding: '0 6px',
+                          fontSize: 10,
+                        }}
+                      >
+                        <Maximize2 size={11} />
+                        <span>{isWide ? 'Normal' : 'Wide'}</span>
+                      </button>
                       {/* Jarvis Status Pill */}
                       <span
                         style={{
@@ -812,6 +910,21 @@ export function DashboardView({
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {currentTask}
                         </span>
+                      </div>
+                    )}
+                    {suggestion && (
+                      <div
+                        style={{
+                          marginTop: 4,
+                          color: t.colors.text.secondary,
+                          fontWeight: 500,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title={suggestion}
+                      >
+                        Suggested: {suggestion}
                       </div>
                     )}
                   </div>
@@ -950,24 +1063,35 @@ export function DashboardView({
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      {/* Mode 1: Terminal-Specific Mic Button */}
+                      {/* Mode 1: OpenDots Terminal Voice Call Button */}
                       <button
                         type="button"
                         onClick={() => {
-                          setVoiceTargetTerminal(id);
-                          setVoiceModalOpen(true);
-                          startRecordingAudio();
+                          if (jarvisManager.isCallActive(id)) {
+                            jarvisManager.endCall(id);
+                            onToast(`Ended call with ${ctx.terminalName}`);
+                          } else {
+                            jarvisManager.startCall(id);
+                            onToast(`Added voice call with ${ctx.terminalName}...`);
+                          }
                         }}
                         style={{
                           ...buttonBase(t),
                           ...buttonSize(t, 'sm'),
-                          ...buttonVariant(t, 'ghost'),
-                          padding: '4px 6px',
+                          ...buttonVariant(t, jarvisManager.isCallActive(id) ? 'primary' : 'ghost'),
+                          padding: '4px 8px',
                           height: '26px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          fontSize: '11px',
+                          backgroundColor: jarvisManager.isCallActive(id) ? '#10b981' : undefined,
+                          color: jarvisManager.isCallActive(id) ? '#fff' : undefined,
                         }}
-                        title={`Voice command for ${ctx.terminalName}`}
+                        title={jarvisManager.isCallActive(id) ? `In call with ${ctx.terminalName} (click to end)` : `Start OpenDots voice call with ${ctx.terminalName}`}
                       >
-                        <Mic size={12} />
+                        {jarvisManager.isCallActive(id) ? <PhoneCall size={12} className="animate-pulse" /> : <Phone size={12} />}
+                        <span>{jarvisManager.isCallActive(id) ? 'In Call' : 'Call'}</span>
                       </button>
 
                       {isAssigned ? (

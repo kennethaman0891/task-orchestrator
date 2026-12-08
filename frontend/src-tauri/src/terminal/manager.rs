@@ -39,20 +39,72 @@ fn detect_agent(command: &str) -> String {
     let lower = command.to_lowercase();
     let candidates: &[(&str, &[&str])] = &[
         ("antigravity", &["antigravity", "agy", "jetski"][..]),
-        ("codex", &["codex"][..]),
+        ("codex", &["codex", "codex-cli"][..]),
         ("prime", &["prime-agent", "primeagent", "prime"][..]),
         ("opencode", &["opencode"][..]),
-        ("claude", &["claude"][..]),
+        ("claude", &["claude", "claude-code"][..]),
         ("gemini", &["gemini", "gemini-cli"][..]),
         ("cursor", &["cursor", "cursor-agent"][..]),
         ("aider", &["aider"][..]),
+        ("grok", &["grok"][..]),
+        ("qwen", &["qwen", "qwen-cli"][..]),
     ];
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
     for (name, keys) in candidates {
-        if keys.iter().any(|k| lower.contains(k)) {
-            return name.to_string();
+        for key in *keys {
+            if tokens.iter().any(|tok| {
+                let base = tok.rsplit('/').next().unwrap_or(tok);
+                base == *key
+                    || base.starts_with(&format!("{key}-"))
+                    || base.starts_with(&format!("{key}_"))
+            }) {
+                return name.to_string();
+            }
         }
     }
     String::new()
+}
+
+/// Directories the PTY adds to PATH for a GUI launch. The inject check has to
+/// see the same places, or `agy` / `claude` / `grok` in ~/.local/bin are
+/// skipped and the shell starts empty.
+fn cli_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        let home = PathBuf::from(home);
+        dirs.push(home.join(".local/bin"));
+        dirs.push(home.join(".cargo/bin"));
+    }
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    if let Ok(path_var) = std::env::var("PATH") {
+        dirs.extend(std::env::split_paths(&path_var));
+    }
+    dirs
+}
+
+/// Checks whether the primary executable token exists on disk or in PATH.
+fn is_executable_available(command: &str) -> bool {
+    let first = command
+        .split(|c| c == '|' || c == ';' || c == '&' || c == '\n')
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .next()
+        .unwrap_or("");
+    if first.is_empty() {
+        return false;
+    }
+    if first.contains('/') {
+        return std::path::Path::new(first).exists();
+    }
+    for dir in cli_search_dirs() {
+        let p = dir.join(first);
+        if p.is_file() {
+            return true;
+        }
+    }
+    false
 }
 
 /// True when `command` actually *invokes* the `claude` binary as the program
@@ -124,19 +176,39 @@ fn detect_cli(command: &str) -> String {
         .trim_start_matches('-')
         .to_lowercase();
     let table: &[(&str, &str)] = &[
-        ("vim", "vim"), ("nvim", "nvim"), ("neovim", "nvim"),
-        ("htop", "htop"), ("top", "top"), ("btop", "btop"),
+        ("vim", "vim"),
+        ("nvim", "nvim"),
+        ("neovim", "nvim"),
+        ("htop", "htop"),
+        ("top", "top"),
+        ("btop", "btop"),
         ("tmux", "tmux"),
-        ("python", "python"), ("python3", "python"),
-        ("node", "node"), ("nodejs", "node"),
-        ("npm", "npm"), ("npx", "npm"), ("yarn", "npm"), ("pnpm", "npm"),
+        ("python", "python"),
+        ("python3", "python"),
+        ("node", "node"),
+        ("nodejs", "node"),
+        ("npm", "npm"),
+        ("npx", "npm"),
+        ("yarn", "npm"),
+        ("pnpm", "npm"),
         ("git", "git"),
         ("docker", "docker"),
-        ("zsh", "zsh"), ("bash", "bash"), ("sh", "bash"), ("fish", "bash"),
+        ("zsh", "zsh"),
+        ("bash", "bash"),
+        ("sh", "bash"),
+        ("fish", "bash"),
         ("cargo", "cargo"),
-        ("ssh", "ssh"), ("curl", "curl"), ("wget", "curl"),
-        ("php", "php"), ("artisan", "php"),
-        ("prime-agent", "prime"), ("primeagent", "prime"), ("prime", "prime"),
+        ("ssh", "ssh"),
+        ("curl", "curl"),
+        ("wget", "curl"),
+        ("php", "php"),
+        ("artisan", "php"),
+        ("prime-agent", "prime"),
+        ("primeagent", "prime"),
+        ("prime", "prime"),
+        ("grok", "grok"),
+        // Cursor's agent CLI is installed as `agent`, not `cursor`.
+        ("agent", "cursor"),
     ];
     for (key, id) in table {
         if *key == base {
@@ -157,7 +229,9 @@ impl TerminalManager {
     }
 
     fn next_id(&self) -> String {
-        let n = self.counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let n = self
+            .counter
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         format!("t-{n}-{}", self.salt)
     }
 
@@ -171,7 +245,12 @@ impl TerminalManager {
         initial_command: Option<String>,
     ) -> Result<SessionMeta, String> {
         let id = self.next_id();
-        eprintln!("[MANAGER] create() id={}, cwd={:?}, ws={}", id, cwd, workspace_id);
+        crate::safe_eprintln!(
+            "[MANAGER] create() id={}, cwd={:?}, ws={}",
+            id,
+            cwd,
+            workspace_id
+        );
         let shell = pty::user_shell();
         let cwd_path = {
             let raw = cwd
@@ -206,11 +285,15 @@ impl TerminalManager {
             };
             // Validate the path exists and is a directory; fall back to HOME.
             if !expanded.is_empty() && p.is_dir() {
-                eprintln!("[MANAGER] using resolved cwd: {:?}", p);
+                crate::safe_eprintln!("[MANAGER] using resolved cwd: {:?}", p);
                 p
             } else {
                 if !raw.is_empty() {
-                    eprintln!("[MANAGER] cwd {:?} is not a directory or invalid; falling back to {:?}", raw, crate::home_dir());
+                    crate::safe_eprintln!(
+                        "[MANAGER] cwd {:?} is not a directory or invalid; falling back to {:?}",
+                        raw,
+                        crate::home_dir()
+                    );
                 }
                 crate::home_dir()
             }
@@ -234,6 +317,8 @@ impl TerminalManager {
             last_activity: now(),
             cols,
             rows,
+            pixel_width: 0,
+            pixel_height: 0,
             tui_active: false,
             pid,
             tty: pty::tty_for_pid(pid),
@@ -251,12 +336,12 @@ impl TerminalManager {
             if !trimmed.is_empty() && !is_bare_shell {
                 let cli = detect_cli(trimmed);
                 let cmd_to_send = trimmed.to_string();
-                if !cli.is_empty() {
+                if !cli.is_empty() && is_executable_available(&cmd_to_send) {
                     meta.cli = cli.clone();
                     meta.agent = cli.clone();
                     meta.title = format!("tto · {cli}");
+                    cmd_to_inject = Some(cmd_to_send);
                 }
-                cmd_to_inject = Some(cmd_to_send);
             }
         }
 
@@ -264,11 +349,37 @@ impl TerminalManager {
         if let Some(cmd) = cmd_to_inject {
             *session.pending_command.lock() = Some(cmd);
         }
-        eprintln!("[MANAGER] insert session={} tty={}", id, meta.tty);
+        crate::safe_eprintln!("[MANAGER] insert session={} tty={}", id, meta.tty);
         self.sessions.lock().insert(id.clone(), session.clone());
         let _ = self.app.emit("terminal-updated", ());
 
         Ok(meta)
+    }
+
+    /// Resolve a session by its canonical id or slave tty (e.g. "ttys004" or "/dev/ttys004").
+    pub fn get_session(&self, id: &str) -> Result<Arc<TerminalSession>, String> {
+        let sessions = self.sessions.lock();
+        if let Some(session) = sessions.get(id) {
+            return Ok(session.clone());
+        }
+        let clean_id = id.strip_prefix("/dev/").unwrap_or(id);
+        for session in sessions.values() {
+            let meta = session.meta.lock();
+            if meta.id == id {
+                return Ok(session.clone());
+            }
+            if !meta.tty.is_empty() && !id.is_empty() {
+                let clean_tty = meta.tty.strip_prefix("/dev/").unwrap_or(&meta.tty);
+                if meta.tty == id
+                    || clean_tty == clean_id
+                    || meta.tty == clean_id
+                    || clean_tty == id
+                {
+                    return Ok(session.clone());
+                }
+            }
+        }
+        Err(format!("no session {id}"))
     }
 
     /// Attach a frontend renderer channel + exit channel to an existing session
@@ -276,14 +387,13 @@ impl TerminalManager {
     pub fn attach(
         &self,
         id: &str,
-        on_output: Channel<Vec<u8>>,
+        on_output: Channel<tauri::ipc::InvokeResponseBody>,
         on_exit: Channel<()>,
     ) -> Result<(), String> {
-        eprintln!("[MANAGER] attach() id={}", id);
-        let sessions = self.sessions.lock();
-        let session = sessions.get(id).ok_or_else(|| format!("no session {id}"))?;
-        recovery::attach(session, on_output, on_exit);
-        eprintln!("[MANAGER] attach() id={} -> OK", id);
+        crate::safe_eprintln!("[MANAGER] attach() id={}", id);
+        let session = self.get_session(id)?;
+        recovery::attach(&session, on_output, on_exit);
+        crate::safe_eprintln!("[MANAGER] attach() id={} -> OK", id);
 
         // If this session has a pending initial command, execute it now that the
         // frontend has attached and established the real terminal geometry!
@@ -296,12 +406,21 @@ impl TerminalManager {
                 // Increased to ensure PATH, shell init, and prompt are ready before
                 // launching TUI apps like claude, codex, etc.
                 tokio::time::sleep(tokio::time::Duration::from_millis(1500)).await;
-                // Use newline instead of carriage return for better compatibility
-                let cmd_with_nl = format!("\n{}\n", cmd);
-                if let Err(e) = session_clone.write(cmd_with_nl.as_bytes()) {
-                    eprintln!("[MANAGER] attach() failed to inject pending command for {}: {}", id_clone, e);
+                // Use decoupled send_command (command payload + 60ms pause + \r)
+                // so interactive TUIs (OpenCode, Claude Code, Codex) process the submission
+                // cleanly without dropping characters or corrupting input buffers.
+                if let Err(e) = session_clone.send_command(&cmd) {
+                    crate::safe_eprintln!(
+                        "[MANAGER] attach() failed to inject pending command for {}: {}",
+                        id_clone,
+                        e
+                    );
                 } else {
-                    eprintln!("[MANAGER] attach() injected pending command '{}' into {}", cmd, id_clone);
+                    crate::safe_eprintln!(
+                        "[MANAGER] attach() injected pending command '{}' into {}",
+                        cmd,
+                        id_clone
+                    );
                 }
             });
         }
@@ -312,53 +431,40 @@ impl TerminalManager {
     /// Explicitly detach (e.g. window unload). PTY keeps running; output stays
     /// bounded in the queue.
     pub fn detach(&self, id: &str) -> Result<(), String> {
-        let sessions = self.sessions.lock();
-        if let Some(session) = sessions.get(id) {
-            recovery::detach(session);
+        if let Ok(session) = self.get_session(id) {
+            recovery::detach(&session);
         }
         Ok(())
     }
 
     /// Register a secondary read-only mirror subscriber (Space view renderer).
-    pub fn subscribe(&self, id: &str, sub_id: u64, channel: Channel<Vec<u8>>) -> Result<(), String> {
-        let sessions = self.sessions.lock();
-        let session = sessions.get(id).ok_or_else(|| format!("no session {id}"))?;
-        recovery::subscribe(session, sub_id, channel);
+    pub fn subscribe(
+        &self,
+        id: &str,
+        sub_id: u64,
+        channel: Channel<tauri::ipc::InvokeResponseBody>,
+    ) -> Result<(), String> {
+        let session = self.get_session(id)?;
+        recovery::subscribe(&session, sub_id, channel);
         Ok(())
     }
 
     /// Remove a secondary subscriber (idempotent).
     pub fn unsubscribe(&self, id: &str, sub_id: u64) -> Result<(), String> {
-        let sessions = self.sessions.lock();
-        if let Some(session) = sessions.get(id) {
-            recovery::unsubscribe(session, sub_id);
+        if let Ok(session) = self.get_session(id) {
+            recovery::unsubscribe(&session, sub_id);
         }
         Ok(())
     }
 
     pub fn write(&self, id: &str, data: &[u8]) -> Result<(), String> {
-        let sessions = self.sessions.lock();
-        if let Some(session) = sessions.get(id) {
-            return session.write(data);
-        }
-        for session in sessions.values() {
-            let meta = session.meta.lock();
-            if meta.id == id || meta.tty == id || (!id.is_empty() && meta.tty.contains(id)) {
-                return session.write(data);
-            }
-        }
-        Err(format!("no session {id}"))
+        let session = self.get_session(id)?;
+        session.write(data)
     }
 
     pub fn send_command(&self, id: &str, command: &str) -> Result<(), String> {
-        let sessions = self.sessions.lock();
-        let session = sessions.get(id).cloned().or_else(|| {
-            sessions.values().find(|s| {
-                let meta = s.meta.lock();
-                meta.id == id || meta.tty == id || (!id.is_empty() && meta.tty.contains(id))
-            }).cloned()
-        }).ok_or_else(|| format!("no session {id}"))?;
-        eprintln!("[MANAGER] send_command id={} cmd={:?}", id, command);
+        let session = self.get_session(id)?;
+        crate::safe_eprintln!("[MANAGER] send_command id={} cmd={:?}", id, command);
         let agent = detect_agent(command);
         // Auto-append --no-banner only when the command *invokes* claude
         // (not when it merely mentions it, e.g. `grep -r claude .`).
@@ -368,7 +474,7 @@ impl TerminalManager {
                 c.push(' ');
             }
             c.push_str("--no-banner");
-            eprintln!("[MANAGER] Appended --no-banner to claude command");
+            crate::safe_eprintln!("[MANAGER] Appended --no-banner to claude command");
             c
         } else {
             command.to_string()
@@ -381,7 +487,7 @@ impl TerminalManager {
             session.meta.lock().cli = cli;
         }
         let r = session.send_command(&cmd_to_send);
-        eprintln!("[MANAGER] send_command id={} -> {:?}", id, r.as_ref().err());
+        crate::safe_eprintln!("[MANAGER] send_command id={} -> {:?}", id, r.as_ref().err());
         r
     }
 
@@ -392,34 +498,43 @@ impl TerminalManager {
         if tty.is_empty() {
             return Err("empty tty".to_string());
         }
-        let sessions = self.sessions.lock();
-        for session in sessions.values() {
-            if session.meta.lock().tty == tty {
-                let agent = detect_agent(command);
-                // Auto-append --no-banner only when the command *invokes* claude
-                // (not when it merely mentions it, e.g. `grep -r claude .`).
-                let cmd_to_send = if invokes_claude(command) && !command.contains("--no-banner") {
-                    let mut c = command.to_string();
-                    if !c.ends_with(' ') {
-                        c.push(' ');
-                    }
-                    c.push_str("--no-banner");
-                    eprintln!("[MANAGER] Appended --no-banner to claude command");
-                    c
-                } else {
-                    command.to_string()
-                };
-                if !agent.is_empty() {
-                    session.meta.lock().agent = agent;
-                }
-                let cli = detect_cli(&cmd_to_send);
-                if !cli.is_empty() {
-                    session.meta.lock().cli = cli;
-                }
-                return session.send_command(&cmd_to_send);
+        let session = {
+            let sessions = self.sessions.lock();
+            let clean_tty = tty.strip_prefix("/dev/").unwrap_or(tty);
+            sessions
+                .values()
+                .find(|s| {
+                    let m = s.meta.lock();
+                    let s_clean = m.tty.strip_prefix("/dev/").unwrap_or(&m.tty);
+                    m.tty == tty || s_clean == clean_tty || m.tty == clean_tty || s_clean == tty
+                })
+                .cloned()
+        };
+        let Some(session) = session else {
+            return Err(format!("no session with tty {tty}"));
+        };
+        let agent = detect_agent(command);
+        // Auto-append --no-banner only when the command *invokes* claude
+        // (not when it merely mentions it, e.g. `grep -r claude .`).
+        let cmd_to_send = if invokes_claude(command) && !command.contains("--no-banner") {
+            let mut c = command.to_string();
+            if !c.ends_with(' ') {
+                c.push(' ');
             }
+            c.push_str("--no-banner");
+            crate::safe_eprintln!("[MANAGER] Appended --no-banner to claude command");
+            c
+        } else {
+            command.to_string()
+        };
+        if !agent.is_empty() {
+            session.meta.lock().agent = agent;
         }
-        Err(format!("no session with tty {tty}"))
+        let cli = detect_cli(&cmd_to_send);
+        if !cli.is_empty() {
+            session.meta.lock().cli = cli;
+        }
+        session.send_command(&cmd_to_send)
     }
 
     /// Write raw bytes to a session found by its slave tty (remote /stop
@@ -428,13 +543,22 @@ impl TerminalManager {
         if tty.is_empty() {
             return Err("empty tty".to_string());
         }
-        let sessions = self.sessions.lock();
-        for session in sessions.values() {
-            if session.meta.lock().tty == tty {
-                return session.write(data.as_bytes());
-            }
-        }
-        Err(format!("no session with tty {tty}"))
+        let session = {
+            let sessions = self.sessions.lock();
+            let clean_tty = tty.strip_prefix("/dev/").unwrap_or(tty);
+            sessions
+                .values()
+                .find(|s| {
+                    let m = s.meta.lock();
+                    let s_clean = m.tty.strip_prefix("/dev/").unwrap_or(&m.tty);
+                    m.tty == tty || s_clean == clean_tty || m.tty == clean_tty || s_clean == tty
+                })
+                .cloned()
+        };
+        let Some(session) = session else {
+            return Err(format!("no session with tty {tty}"));
+        };
+        session.write(data.as_bytes())
     }
 
     /// Restart the shell inside the session whose slave tty matches
@@ -458,41 +582,92 @@ impl TerminalManager {
 
     fn id_for_tty(&self, tty: &str) -> Result<String, String> {
         let sessions = self.sessions.lock();
+        let clean_tty = tty.strip_prefix("/dev/").unwrap_or(tty);
         for (id, session) in sessions.iter() {
-            if session.meta.lock().tty == tty {
+            let m = session.meta.lock();
+            let s_clean = m.tty.strip_prefix("/dev/").unwrap_or(&m.tty);
+            if m.tty == tty || s_clean == clean_tty || m.tty == clean_tty || s_clean == tty {
                 return Ok(id.clone());
             }
         }
         Err(format!("no session with tty {tty}"))
     }
 
-    pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
+    pub fn resize(
+        &self,
+        id: &str,
+        cols: u16,
+        rows: u16,
+        pixel_width: u16,
+        pixel_height: u16,
+    ) -> Result<(), String> {
         use super::resize as rz;
-        let sessions = self.sessions.lock();
-        let session = sessions.get(id).ok_or_else(|| format!("no session {id}"))?;
+        let session = self.get_session(id)?;
         let (cols, rows) = rz::clamp(cols, rows);
-        {
+        // A 0 from the caller means "unknown", not "clear the pixel grid".
+        let (pixel_width, pixel_height) = {
             let m = session.meta.lock();
-            if !rz::changed(m.cols, m.rows, cols, rows) {
+            let pw = if pixel_width == 0 {
+                m.pixel_width
+            } else {
+                pixel_width
+            };
+            let ph = if pixel_height == 0 {
+                m.pixel_height
+            } else {
+                pixel_height
+            };
+            if !rz::changed(m.cols, m.rows, cols, rows)
+                && m.pixel_width == pw
+                && m.pixel_height == ph
+            {
                 return Ok(()); // no-op: avoids ioctl + resize loops (spec §35)
             }
-        }
+            (pw, ph)
+        };
         {
             let pty = session.pty.lock();
-            pty::resize(&*pty.master, cols, rows)?;
+            pty::resize(&*pty.master, cols, rows, pixel_width, pixel_height)?;
         }
         {
             let mut m = session.meta.lock();
             m.cols = cols;
             m.rows = rows;
+            m.pixel_width = pixel_width;
+            m.pixel_height = pixel_height;
         }
         Ok(())
     }
 
     /// Kill the process and drop the session. The frontend recreates on demand.
     pub fn close(&self, id: &str) -> Result<(), String> {
-        let mut sessions = self.sessions.lock();
-        if let Some(session) = sessions.remove(id) {
+        let session_to_kill = {
+            let mut sessions = self.sessions.lock();
+            let clean_id = id.strip_prefix("/dev/").unwrap_or(id);
+            let target_key = if sessions.contains_key(id) {
+                Some(id.to_string())
+            } else {
+                sessions.iter().find_map(|(k, s)| {
+                    let meta = s.meta.lock();
+                    if meta.id == id {
+                        return Some(k.clone());
+                    }
+                    if !meta.tty.is_empty() && !id.is_empty() {
+                        let clean_tty = meta.tty.strip_prefix("/dev/").unwrap_or(&meta.tty);
+                        if meta.tty == id
+                            || clean_tty == clean_id
+                            || meta.tty == clean_id
+                            || clean_tty == id
+                        {
+                            return Some(k.clone());
+                        }
+                    }
+                    None
+                })
+            };
+            target_key.and_then(|k| sessions.remove(&k))
+        };
+        if let Some(session) = session_to_kill {
             let _ = session.pty.lock().child.kill();
             let _ = session.pty.lock().child.wait();
         }
@@ -504,8 +679,11 @@ impl TerminalManager {
     /// are NOT orphaned with a dead terminal — orphaned TUI processes spin at
     /// 100% CPU and can crash their runtime (Bun SIGTRAP in the renderer).
     pub fn kill_all(&self) {
-        let sessions = self.sessions.lock();
-        for session in sessions.values() {
+        let sessions: Vec<Arc<TerminalSession>> = {
+            let sessions = self.sessions.lock();
+            sessions.values().cloned().collect()
+        };
+        for session in sessions {
             let mut pty = session.pty.lock();
             let _ = pty.child.kill();
             let _ = pty.child.wait();
@@ -515,8 +693,7 @@ impl TerminalManager {
     /// Restart the shell process inside the same session (same id, same cwd).
     /// The renderer channel is preserved; the reader queue is swapped.
     pub fn restart(&self, id: &str) -> Result<(), String> {
-        let sessions = self.sessions.lock();
-        let session = sessions.get(id).ok_or_else(|| format!("no session {id}"))?;
+        let session = self.get_session(id)?;
 
         let (cwd, cols, rows, grid_mode) = {
             let m = session.meta.lock();
@@ -535,7 +712,7 @@ impl TerminalManager {
         let _reader = spawn_reader(reader, tx);
 
         // Swap PTY + queue; keep id + channels (detach/re-attach handled by UI).
-        recovery::detach(session);
+        recovery::detach(&session);
         session.reset_scrollback();
         *session.pty.lock() = handle;
         *session.rx.lock() = Some(rx);
@@ -554,108 +731,61 @@ impl TerminalManager {
 
     pub fn list(&self) -> Vec<SessionMeta> {
         let sessions = self.sessions.lock();
-        sessions.values().map(|s| {
-            let pid = s.meta.lock().pid;
-            let current_cli = s.meta.lock().cli.clone();
-            if let Some(active) = pty::active_child_process(pid) {
-                let detected = detect_cli(&active);
-                let cli_to_set = if !detected.is_empty() { detected } else { active };
-                s.meta.lock().cli = cli_to_set.clone();
-                s.meta.lock().agent = cli_to_set;
-            } else if !current_cli.is_empty() && current_cli != "zsh" && current_cli != "bash" && current_cli != "sh" {
-                s.meta.lock().cli = "zsh".to_string();
-                s.meta.lock().agent = "shell".to_string();
-            }
-            s.meta()
-        }).collect()
+        sessions.values().map(|s| s.meta()).collect()
     }
 
     pub fn get_meta(&self, id: &str) -> Option<SessionMeta> {
-        let sessions = self.sessions.lock();
-        sessions.get(id).map(|s| {
-            let pid = s.meta.lock().pid;
-            let current_cli = s.meta.lock().cli.clone();
-            if let Some(active) = pty::active_child_process(pid) {
-                let detected = detect_cli(&active);
-                let cli_to_set = if !detected.is_empty() { detected } else { active };
-                s.meta.lock().cli = cli_to_set.clone();
-                s.meta.lock().agent = cli_to_set;
-            } else if !current_cli.is_empty() && current_cli != "zsh" && current_cli != "bash" && current_cli != "sh" {
-                s.meta.lock().cli = "zsh".to_string();
-                s.meta.lock().agent = "shell".to_string();
-            }
-            s.meta()
-        })
+        self.get_session(id).ok().map(|s| s.meta())
     }
 
     /// Return the full persistent scrollback for a session (FIX: full-history
     /// replay). The frontend calls this after (re)creating a renderer so the
     /// terminal shows the ENTIRE output history, not just the newest chunks.
     pub fn get_scrollback(&self, id: &str) -> Result<Vec<u8>, String> {
-        let sessions = self.sessions.lock();
-        let session = sessions.get(id).ok_or_else(|| format!("no session {id}"))?;
+        let session = self.get_session(id)?;
         Ok(session.scrollback_copy())
     }
 
     pub fn set_title(&self, id: &str, title: &str) {
-        let sessions = self.sessions.lock();
-        if let Some(session) = sessions.get(id) {
+        if let Ok(session) = self.get_session(id) {
             session.meta.lock().title = title.to_string();
-        } else if let Some(session) = sessions.values().find(|s| {
-            let meta = s.meta.lock();
-            meta.id == id || meta.tty == id || (!id.is_empty() && meta.tty.contains(id))
-        }) {
-            session.meta.lock().title = title.to_string();
+            let _ = self.app.emit("terminal-updated", ());
         }
-        let _ = self.app.emit("terminal-updated", ());
     }
 
     pub fn set_tui(&self, id: &str, active: bool) {
-        let sessions = self.sessions.lock();
-        if let Some(session) = sessions.get(id) {
+        if let Ok(session) = self.get_session(id) {
             session.meta.lock().tui_active = active;
         }
     }
 
     pub fn set_focus(&self, id: &str, focused: bool) {
-        let sessions = self.sessions.lock();
-        if let Some(session) = sessions.get(id) {
-            let changed = session.focused.load(std::sync::atomic::Ordering::Relaxed) != focused;
+        if let Ok(session) = self.get_session(id) {
+            // The scheduler reads this atomic on its own tick. Emitting
+            // terminal-updated here made the webview re-list every session
+            // and rebuild the xterm pool on each click.
             session
                 .focused
                 .store(focused, std::sync::atomic::Ordering::Relaxed);
-            if changed {
-                drop(sessions);
-                let _ = self.app.emit("terminal-updated", ());
-            }
         }
     }
 
     pub fn set_visible(&self, id: &str, visible: bool) {
-        let sessions = self.sessions.lock();
-        if let Some(session) = sessions.get(id) {
-            let changed = session.visible.load(std::sync::atomic::Ordering::Relaxed) != visible;
+        if let Ok(session) = self.get_session(id) {
             session
                 .visible
                 .store(visible, std::sync::atomic::Ordering::Relaxed);
-            if changed {
-                drop(sessions);
-                let _ = self.app.emit("terminal-updated", ());
-            }
         }
     }
 
     /// Update the grid layout mode for a session (auto | grid | compact | large).
-    /// Stored in metadata so the scheduler and diagnostics know the presentation
-    /// context. Also emits a terminal-updated event so the frontend can react.
+    /// Stored in metadata so the scheduler reads it on the next tick.
     pub fn set_grid_mode(&self, id: &str, mode: &str) {
         let valid = matches!(mode, "auto" | "grid" | "compact" | "large");
         let mode = if valid { mode } else { "auto" };
         let sessions = self.sessions.lock();
         if let Some(session) = sessions.get(id) {
             session.meta.lock().grid_mode = mode.to_string();
-            drop(sessions);
-            let _ = self.app.emit("terminal-updated", ());
         }
     }
 
@@ -665,21 +795,29 @@ impl TerminalManager {
     pub fn batch_resize(&self, workspace_id: &str, cols: u16, rows: u16) -> usize {
         use super::resize as rz;
         let (cols, rows) = rz::clamp(cols, rows);
+        let sessions: Vec<Arc<TerminalSession>> = {
+            let sessions = self.sessions.lock();
+            sessions
+                .values()
+                .filter(|s| s.meta.lock().workspace_id == workspace_id)
+                .cloned()
+                .collect()
+        };
         let mut resized = 0usize;
-        let sessions = self.sessions.lock();
-        for session in sessions.values() {
+        for session in sessions {
             {
                 let m = session.meta.lock();
-                if m.workspace_id != workspace_id {
-                    continue;
-                }
                 if !rz::changed(m.cols, m.rows, cols, rows) {
                     continue;
                 }
             }
+            let (pixel_width, pixel_height) = {
+                let m = session.meta.lock();
+                (m.pixel_width, m.pixel_height)
+            };
             {
                 let pty = session.pty.lock();
-                if pty::resize(&*pty.master, cols, rows).is_err() {
+                if pty::resize(&*pty.master, cols, rows, pixel_width, pixel_height).is_err() {
                     continue;
                 }
             }
@@ -690,10 +828,6 @@ impl TerminalManager {
             }
             resized += 1;
         }
-        if resized > 0 {
-            drop(sessions);
-            let _ = self.app.emit("terminal-updated", ());
-        }
         resized
     }
 
@@ -701,30 +835,61 @@ impl TerminalManager {
         self.sessions.lock().values().map(|s| s.diag()).collect()
     }
 
-    /// Drain one terminal's pending output up to `budget` chunks, forwarding to
-    /// the attached renderer channel AND/OR mirror subscribers. Returns (forwarded, exited).
-    ///
-    /// IMPORTANT (fix: blank-terminal bug): output is ONLY consumed while a
-    /// renderer is listening — either the PRIMARY channel (old grid view) or at
-    /// least ONE mirror SUBSCRIBER (Space view). While nothing listens (e.g.
-    /// the first ~200 ms between spawn and webview attach, or a pane swap),
-    /// chunks stay queued — bounded by QUEUE_CAP — so the next listener resumes
-    /// exactly where output left off.
-    ///
-    /// FIX (missing-content bug): previously drain refused to run unless the
-    /// PRIMARY channel existed. The Space view only ever SUBSCRIBES (mirrors),
-    /// never attaches — so its sessions had channel=None forever, the queue
-    /// filled to QUEUE_CAP (~2 MB), the PTY reader blocked on backpressure,
-    /// and terminals froze with truncated/missing content. Now mirrors count
-    /// as listeners too.
     /// Drain up to `budget` chunks from a specific session directly without holding the sessions map lock.
-    pub fn drain_session(&self, session: &Arc<TerminalSession>, budget: usize) -> (usize, bool) {
+    ///
+    /// Chunks are ALWAYS drained from `rx`, appended to the persistent scrollback, and
+    /// tapped for Rust subscribers (like the gateway bridge) regardless of whether a frontend
+    /// renderer is currently attached. This prevents the bounded `QUEUE_CAP` channel from
+    /// saturating and halting the PTY reader thread on `tx.blocking_send()`, which would
+    /// freeze child processes at the kernel PTY buffer level when detached or in the background.
+    ///
+    /// Forwarding via `recovery::send_chunk` and exit notification via `recovery::notify_exit`
+    /// are gated by `has_listeners`. When a frontend renderer attaches later, it retrieves
+    /// the full accumulated scrollback via `get_scrollback`.
+    pub fn drain_session(
+        &self,
+        session: &Arc<TerminalSession>,
+        budget: usize,
+        max_bytes: usize,
+    ) -> (usize, bool) {
         let has_primary = session.channel.lock().is_some();
         let has_subscribers = !session.subscribers.lock().is_empty();
         let has_listeners = has_primary || has_subscribers;
         let mut forwarded = 0usize;
         let mut exited = false;
+        let mut total_bytes_drained = 0usize;
+        // One raw binary IPC message per scheduler tick (or per 32 KB), not one
+        // message per PTY read, bounded by `max_bytes` per tick so WKWebView is
+        // never flooded.
+        let mut batch: Vec<u8> = Vec::new();
+        let mut batch_chunks = 0usize;
+        const BATCH_CAP: usize = 32 * 1024;
+
+        let flush_batch = |batch: &mut Vec<u8>,
+                           batch_chunks: &mut usize,
+                           forwarded: &mut usize,
+                           session: &Arc<TerminalSession>,
+                           has_listeners: bool| {
+            if batch.is_empty() {
+                *batch_chunks = 0;
+                return;
+            }
+            let data = std::mem::take(batch);
+            let n = std::mem::take(batch_chunks);
+            session.append_scrollback(&data);
+            session.publish_rust_taps(&data);
+            if has_listeners && recovery::send_chunk(session, data) {
+                session
+                    .chunks_sent
+                    .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                *forwarded += n;
+            }
+        };
+
         for _ in 0..budget {
+            if total_bytes_drained >= max_bytes {
+                break;
+            }
             let chunk = {
                 let mut rx_guard = session.rx.lock();
                 match rx_guard.as_mut().map(|r| r.try_recv()) {
@@ -735,26 +900,40 @@ impl TerminalManager {
             session
                 .dropped
                 .fetch_add(chunk.dropped, std::sync::atomic::Ordering::Relaxed);
-            session.append_scrollback(&chunk.data);
             if chunk.eof {
                 exited = true;
                 let _ = session.pty.lock().child.try_wait();
                 session.meta.lock().status = "exited".to_string();
             }
             if !chunk.data.is_empty() {
-                session.publish_rust_taps(&chunk.data);
-                if has_listeners && recovery::send_chunk(session, chunk.data) {
-                    session
-                        .chunks_sent
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    forwarded += 1;
+                total_bytes_drained += chunk.data.len();
+                if !batch.is_empty() && batch.len() + chunk.data.len() > BATCH_CAP {
+                    flush_batch(
+                        &mut batch,
+                        &mut batch_chunks,
+                        &mut forwarded,
+                        session,
+                        has_listeners,
+                    );
                 }
+                batch.extend_from_slice(&chunk.data);
+                batch_chunks += 1;
             }
-            if chunk.eof {
-                recovery::notify_exit(session);
+            if chunk.eof || total_bytes_drained >= max_bytes {
+                break;
             }
         }
+        flush_batch(
+            &mut batch,
+            &mut batch_chunks,
+            &mut forwarded,
+            session,
+            has_listeners,
+        );
         if exited {
+            if has_listeners {
+                recovery::notify_exit(session);
+            }
             let _ = self.app.emit("terminal-updated", ());
         }
         (forwarded, exited)
@@ -766,7 +945,7 @@ impl TerminalManager {
             sessions.get(id).cloned()
         };
         if let Some(session) = session {
-            self.drain_session(&session, budget)
+            self.drain_session(&session, budget, 64 * 1024)
         } else {
             (0, false)
         }
@@ -807,4 +986,109 @@ fn base36(mut v: u64) -> String {
     }
     out.reverse();
     String::from_utf8(out).expect("base36 digits are ASCII")
+}
+
+/// Background worker that queries child processes asynchronously.
+/// Runs completely off the central sessions lock and off the main thread,
+/// eliminating any process-spawning lock contention or beachballs.
+pub fn spawn_detector(manager: Arc<TerminalManager>) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(3500));
+        loop {
+            interval.tick().await;
+
+            // 1. Snapshot running sessions without holding sessions lock during external process queries
+            let targets: Vec<(String, u32, String)> = {
+                let sessions = manager.sessions.lock();
+                sessions
+                    .values()
+                    .filter_map(|s| {
+                        let m = s.meta.lock();
+                        if m.status == "running" && m.pid > 0 {
+                            Some((m.id.clone(), m.pid, m.cli.clone()))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            };
+
+            if targets.is_empty() {
+                continue;
+            }
+
+            let mut updates = Vec::new();
+            for (id, pid, current_cli) in targets {
+                let active = tokio::task::spawn_blocking(move || pty::active_child_process(pid))
+                    .await
+                    .unwrap_or(None);
+
+                if let Some(active_cmd) = active {
+                    let detected = detect_cli(&active_cmd);
+                    let cli_to_set = if !detected.is_empty() {
+                        detected
+                    } else {
+                        active_cmd
+                    };
+                    if cli_to_set != current_cli {
+                        updates.push((id, cli_to_set));
+                    }
+                } else if !current_cli.is_empty()
+                    && current_cli != "zsh"
+                    && current_cli != "bash"
+                    && current_cli != "sh"
+                {
+                    updates.push((id, "zsh".to_string()));
+                }
+            }
+
+            if !updates.is_empty() {
+                {
+                    let sessions = manager.sessions.lock();
+                    for (id, cli_name) in updates {
+                        if let Some(session) = sessions.get(&id) {
+                            let mut m = session.meta.lock();
+                            let agent_name = if cli_name == "zsh" {
+                                "shell".to_string()
+                            } else {
+                                cli_name.clone()
+                            };
+                            m.cli = cli_name;
+                            m.agent = agent_name;
+                        }
+                    }
+                }
+                let _ = manager.app.emit("terminal-updated", ());
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_invokes_claude() {
+        assert!(invokes_claude("claude --resume"));
+        assert!(invokes_claude("cd ~/proj && claude"));
+        assert!(invokes_claude("sudo claude"));
+        assert!(!invokes_claude("grep -r claude ."));
+        assert!(!invokes_claude("cd ~/claude-app && npm dev"));
+    }
+
+    #[test]
+    fn test_detect_agent() {
+        assert_eq!(detect_agent("claude"), "claude");
+        assert_eq!(detect_agent("codex"), "codex");
+        assert_eq!(detect_agent("antigravity"), "antigravity");
+        assert_eq!(detect_agent("ls -la"), "");
+    }
+
+    #[test]
+    fn test_detect_cli() {
+        assert_eq!(detect_cli("nvim file.txt"), "nvim");
+        assert_eq!(detect_cli("git status"), "git");
+        assert_eq!(detect_cli("cargo test"), "cargo");
+    }
 }

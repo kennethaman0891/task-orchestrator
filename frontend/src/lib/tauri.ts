@@ -5,12 +5,12 @@
 
 import type { NativeSessionEntry } from '@/types';
 
-function isTauri(): boolean {
+export function isTauri(): boolean {
   if (typeof window === 'undefined') return false;
   return '__TAURI_INTERNALS__' in window;
 }
 
-async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauri()) throw new Error('Not in Tauri');
   const mod = await import('@tauri-apps/api/core');
   return mod.invoke(cmd, args);
@@ -28,18 +28,20 @@ export const tauri = {
   create: (cwd?: string, workspaceId?: string, cols?: number, rows?: number, command?: string) =>
     invoke<NativeSessionEntry>('terminal_create', {
       cwd: cwd || null,
-      // Tauri v2 expects camelCase JS keys for snake_case Rust params.
-      // `workspace_id` is silently dropped, so the PTY loses its workspace.
       workspaceId: workspaceId || null,
-      cols: cols || 80,
-      rows: rows || 25,
+      cols: cols || 120,
+      rows: rows || 40,
       command: command || null,
     }),
 
   // Attach to a session's output stream via Tauri Channels
-  attach: async (id: string, onOutput: (data: number[]) => void, onExit: () => void) => {
+  attach: async (
+    id: string,
+    onOutput: (data: ArrayBuffer | Uint8Array | number[]) => void,
+    onExit: () => void,
+  ) => {
     const { Channel } = await import('@tauri-apps/api/core');
-    const outputChannel = new Channel<number[]>();
+    const outputChannel = new Channel<ArrayBuffer | Uint8Array | number[]>();
     outputChannel.onmessage = onOutput;
     const exitChannel = new Channel<void>();
     exitChannel.onmessage = onExit;
@@ -52,13 +54,14 @@ export const tauri = {
 
   detach: (id: string) => invoke('terminal_detach', { id }),
 
-  getScrollback: (id: string) => invoke<number[]>('terminal_get_scrollback', { id }),
+  getScrollback: (id: string) => invoke<ArrayBuffer | number[]>('terminal_get_scrollback', { id }),
 
   write: (id: string, data: number[]) => invoke('terminal_write', { id, data }),
 
   sendCommand: (id: string, command: string) => invoke('terminal_send_command', { id, command }),
 
-  resize: (id: string, cols: number, rows: number) => invoke('terminal_resize', { id, cols, rows }),
+  resize: (id: string, cols: number, rows: number, pixelWidth = 0, pixelHeight = 0) =>
+    invoke('terminal_resize', { id, cols, rows, pixelWidth, pixelHeight }),
 
   close: (id: string) => invoke('terminal_close', { id }),
 
@@ -73,6 +76,8 @@ export const tauri = {
   setFocus: (id: string, focused: boolean) => invoke('terminal_set_focus', { id, focused }),
 
   setVisible: (id: string, visible: boolean) => invoke('terminal_set_visible', { id, visible }),
+
+  setGridMode: (id: string, mode: string) => invoke('terminal_set_grid_mode', { id, mode }),
 
   diagnostics: () => invoke<any[]>('terminal_diagnostics'),
 
@@ -94,6 +99,7 @@ export const tauri = {
   // ── System ──────────────────────────────────────────────────────
 
   pickFolder: () => invoke<string>('pick_folder'),
+  pickFile: () => invoke<string>('pick_file'),
   getLaunchCwd: () => invoke<string>('get_launch_cwd'),
   pathExists: (path: string) => invoke<boolean>('path_exists', { path }),
   egoLiteStatus: () => invoke<any>('ego_lite_status'),
@@ -147,5 +153,5 @@ export const tauri = {
   },
 };
 
-export { isTauri, listenEvent };
+export { listenEvent };
 

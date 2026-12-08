@@ -22,6 +22,11 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+try:
+    from backend.project_scanner import scan_project
+except ImportError:
+    from project_scanner import scan_project
+
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -122,6 +127,11 @@ def _next_free_slot(occupied: set) -> Dict[str, int]:
                 return {"x": x, "y": y}
     # Grid full — keep stacking outside the nominal grid (city can grow).
     return {"x": 0, "y": GRID_SIZE + 1}
+
+
+def project_record(project_id: str) -> Optional[Dict[str, Any]]:
+    """In-memory registry lookup. Callers must not persist from this dict."""
+    return _projects.get(project_id)
 
 
 def _assign_missing_plots() -> None:
@@ -293,5 +303,52 @@ async def save_agent_snapshot(project_id: str, body: Dict[str, Any]) -> Dict[str
         _save()
     await _broadcast("snapshot", project_id)
     return {"ok": True, "id": project_id}
+
+
+@router.get("/{project_id}/floor-plan")
+async def get_project_floor_plan(project_id: str) -> Dict[str, Any]:
+    """Return dynamically scanned, realistic 3D floor architecture and objects."""
+    async with _lock:
+        p = _projects.get(project_id)
+        if p is None:
+            raise HTTPException(404, "project not found")
+        project_path = p.get("path") or ""
+
+    stored_path = project_path
+    if not project_path or not os.path.exists(project_path):
+        project_path = str(Path(__file__).resolve().parent.parent.parent)
+
+    try:
+        plan = scan_project(project_path)
+        # Update project floor names if they were generic defaults
+        scanned_floor_names = [f["name"] for f in plan.get("floors", [])]
+        if scanned_floor_names and (not p.get("floors") or len(p.get("floors", [])) != len(scanned_floor_names)):
+            async with _lock:
+                p["floors"] = scanned_floor_names
+                _save()
+        # Nero anchors only a path that really exists. A missing path falls
+        # back to this repo for the visual plan and must not enter the graph.
+        if stored_path and os.path.exists(stored_path):
+            try:
+                from routers import neurocity as _neuro
+                _neuro.ingest_scanned_plan(p, plan)
+            except Exception:
+                pass
+        return plan
+    except Exception as e:
+        return {"error": str(e), "floors": []}
+
+
+@router.post("/scan-floor-plan")
+async def scan_custom_floor_plan(body: Dict[str, Any]) -> Dict[str, Any]:
+    """Scan any directory path on demand and return its 3D architectural floor plan."""
+    path = body.get("path", "")
+    if not path or not os.path.exists(path):
+        path = str(Path.cwd())
+    try:
+        return scan_project(path)
+    except Exception as e:
+        raise HTTPException(500, f"Scan failed: {e}")
+
 
 

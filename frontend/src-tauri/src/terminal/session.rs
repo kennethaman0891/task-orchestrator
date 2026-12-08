@@ -30,6 +30,9 @@ pub struct SessionMeta {
     pub last_activity: f64,
     pub cols: u16,
     pub rows: u16,
+    /// Last TIOCGWINSZ pixel size. 0 until the frontend reports a cell size.
+    pub pixel_width: u16,
+    pub pixel_height: u16,
     pub tui_active: bool,
     pub pid: u32,
     /// Slave tty name (e.g. "ttys004") — links the session to the sidecar's
@@ -47,7 +50,7 @@ pub struct SessionDiag {
     pub queue_len: usize,
     pub dropped_bytes: u64,
     pub chunks_sent: u64,
-    pub mode: String, // focused | visible | background
+    pub mode: String,      // focused | visible | background
     pub grid_mode: String, // auto | grid | compact | large
 }
 
@@ -57,14 +60,14 @@ pub struct TerminalSession {
     /// Output queue receiver. Wrapped in Option so `restart` can swap it.
     pub rx: Mutex<Option<tokio::sync::mpsc::Receiver<OutputChunk>>>,
     /// Attached frontend renderer channel. None while detached (recovery.rs).
-    pub channel: Mutex<Option<Channel<Vec<u8>>>>,
+    pub channel: Mutex<Option<Channel<tauri::ipc::InvokeResponseBody>>>,
     /// Attached exit-notify channel.
     pub exit_channel: Mutex<Option<Channel<()>>>,
     /// Secondary read-only mirror subscribers (the Space view's renderers).
     /// They receive a COPY of every chunk via fan-out in recovery::send_chunk,
     /// so the Space view can watch a PTY without owning the primary channel.
     /// Keyed by a frontend-chosen u64 id for idempotent subscribe/unsubscribe.
-    pub subscribers: Mutex<Vec<(u64, Channel<Vec<u8>>)>>,
+    pub subscribers: Mutex<Vec<(u64, Channel<tauri::ipc::InvokeResponseBody>)>>,
     /// Rust-side output taps (e.g. the gateway bridge). Each subscriber
     /// receives a COPY of every output chunk, so a remote client can stream
     /// terminal output without owning a JS renderer channel.
@@ -93,7 +96,11 @@ pub struct TerminalSession {
 pub const SCROLLBACK_CAP: usize = 16 * 1024 * 1024;
 
 impl TerminalSession {
-    pub fn new(meta: SessionMeta, pty: PtyHandle, rx: tokio::sync::mpsc::Receiver<OutputChunk>) -> Self {
+    pub fn new(
+        meta: SessionMeta,
+        pty: PtyHandle,
+        rx: tokio::sync::mpsc::Receiver<OutputChunk>,
+    ) -> Self {
         Self {
             meta: Mutex::new(meta),
             pty: Mutex::new(pty),

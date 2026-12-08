@@ -1722,6 +1722,11 @@ export default function App() {
       setFocusedTerminal(resolvedTarget.pane.tty);
       setExpandedPane(resolvedTarget.pane.id);
       handleSetView('grid');
+      if (isTauri()) {
+        try {
+          TerminalManager.focus(resolvedTarget.pane.tty);
+        } catch {}
+      }
       showToast(`Zoomed ${resolvedTarget.displayName} (⌘⇧Z)`);
       return;
     }
@@ -1736,6 +1741,11 @@ export default function App() {
       setSelectedPane(resolvedTarget.pane.id);
       setFocusedTerminal(resolvedTarget.pane.tty);
       setExpandedPane(resolvedTarget.pane.id);
+      if (isTauri()) {
+        try {
+          TerminalManager.focus(resolvedTarget.pane.tty);
+        } catch {}
+      }
       showToast(`Zoomed ${resolvedTarget.displayName} (⌘⇧Z)`);
     }
   }, [activeWorkspace, unifiedTerminals, selectedPane, focusedTerminal, view, expandedPane, handleSetView, showToast]);

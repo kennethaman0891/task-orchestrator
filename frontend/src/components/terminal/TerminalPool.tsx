@@ -1,12 +1,15 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
+import { buildXtermTheme, darkTheme, getTerminalSurfaceBg } from '@/lib/theme';
 import { isTauri as checkTauri, tauri } from '@/lib/tauri';
 import { TerminalManager } from '@/terminal/TerminalManager';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
+import { patchXtermDecrqm } from '@/terminal/xtermPatches';
 
+export { buildXtermTheme };
 
 /** Style used when a host div is parked in the hidden pool (never measured). */
 const POOL_HOST_STYLE =
@@ -14,39 +17,6 @@ const POOL_HOST_STYLE =
 
 /** Style used when a host div is anchored into a visible container. */
 const ANCHOR_HOST_STYLE = 'position:absolute;left:0;top:0;width:100%;height:100%;';
-
-/**
- * Builds the full xterm.js ITheme — including all 16 ANSI palette colors —
- * from the current app Theme. Without these, xterm falls back to its own
- * defaults and every cell renders monochrome.
- */
-function buildXtermTheme(t: import('@/lib/theme').Theme) {
-  const isLight = t.name === 'Paper';
-  return {
-    background: t.colors.bg.primary,
-    foreground: t.colors.text.primary,
-    cursor: t.colors.accent.primary,
-    selectionBackground: t.colors.accent.light,
-    // ANSI 0–7 (standard)
-    black: isLight ? '#1a1a1a' : '#3d3d3d',
-    red: '#f87171',
-    green: '#4ade80',
-    yellow: '#facc15',
-    blue: '#60a5fa',
-    magenta: '#c084fc',
-    cyan: '#22d3ee',
-    white: isLight ? '#374151' : '#e4e4e4',
-    // ANSI 8–15 (bright)
-    brightBlack: isLight ? '#4b5563' : '#6b7280',
-    brightRed: '#fca5a5',
-    brightGreen: '#86efac',
-    brightYellow: '#fde047',
-    brightBlue: '#93c5fd',
-    brightMagenta: '#d8b4fe',
-    brightCyan: '#67e8f9',
-    brightWhite: isLight ? '#111827' : '#ffffff',
-  };
-}
 
 interface PoolProps {
   sessionIds: string[];
@@ -73,12 +43,32 @@ export function TerminalPool({ sessionIds }: PoolProps) {
   const themeRef = useRef(theme);
   themeRef.current = theme;
 
+  const latestSessionIdsRef = useRef(new Set<string>(sessionIds));
+  latestSessionIdsRef.current = new Set(sessionIds);
+
+  const pruneTimersRef = useRef<Map<string, NodeJS.Timeout>>(new Map());
+  const effectRunIdRef = useRef(0);
+
+  // Clean up pending prune timers on component unmount
+  useEffect(() => {
+    return () => {
+      for (const timer of pruneTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      pruneTimersRef.current.clear();
+      creatingRef.current.clear();
+    };
+  }, []);
+
   // Update theme on all existing terminals when theme changes (no recreation)
   useEffect(() => {
     for (const handle of TerminalManager.all()) {
       try {
         handle.term.options.theme = buildXtermTheme(theme);
-        handle.term.options.fontFamily = theme.fontFamily.mono;
+        handle.term.options.fontFamily = theme.preserveTerminal
+          ? darkTheme.fontFamily.mono
+          : theme.fontFamily.mono;
+        handle.term.refresh(0, Math.max(0, (handle.term.rows || 1) - 1));
       } catch {}
     }
   }, [theme]);
@@ -89,13 +79,33 @@ export function TerminalPool({ sessionIds }: PoolProps) {
       return;
     }
     mountedRef.current = true;
+    const runId = ++effectRunIdRef.current;
+
     // Publish the pool root so TerminalAnchor's park() can re-parent hosts
     // back here (previous park() only restyled the host but left it orphaned
     // in a removed DOM subtree → disconnected → fitNow bails → blank).
     TerminalManager.setPoolRoot(containerRef.current);
 
     const currentIds = new Set(sessionIds);
+    latestSessionIdsRef.current = currentIds;
     console.log('[TerminalPool] Effect running, sessionIds:', Array.from(currentIds));
+
+    // Cancel any pending prune timers for sessions that are present
+    for (const sid of currentIds) {
+      const timer = pruneTimersRef.current.get(sid);
+      if (timer) {
+        clearTimeout(timer);
+        pruneTimersRef.current.delete(sid);
+      }
+      const resolved = TerminalManager.resolveSessionId(sid);
+      if (resolved && resolved !== sid) {
+        const rTimer = pruneTimersRef.current.get(resolved);
+        if (rTimer) {
+          clearTimeout(rTimer);
+          pruneTimersRef.current.delete(resolved);
+        }
+      }
+    }
 
     // Create terminals for new sessions — with error handling
     (async () => {
@@ -103,108 +113,116 @@ export function TerminalPool({ sessionIds }: PoolProps) {
         const { Terminal } = await import('@xterm/xterm');
         const { Unicode11Addon } = await import('@xterm/addon-unicode11');
 
-        let createdCount = 0;
         for (const sessionId of currentIds) {
+          if (effectRunIdRef.current !== runId || !containerRef.current || !mountedRef.current) {
+            console.log(`[TerminalPool] Container gone or unmounted, stopping`);
+            break;
+          }
           if (TerminalManager.has(sessionId)) {
             continue;
           }
           if (creatingRef.current.has(sessionId)) {
             continue;
           }
-          if (!containerRef.current || !mountedRef.current) {
-            console.log(`[TerminalPool] Container gone or unmounted, stopping`);
-            continue;
-          }
 
           creatingRef.current.add(sessionId);
-          createdCount++;
-          // Yield to browser event loop every 4 terminals so UI remains 100% responsive during bulk creation
-          if (createdCount % 4 === 0) {
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            if (!containerRef.current || !mountedRef.current) break;
-          }
-
-          // Use latest theme from ref
-          const t = themeRef.current;
-          const term = new Terminal({
-            fontFamily: t.fontFamily.mono,
-            fontSize: 13,
-            lineHeight: 1.0,
-            cursorBlink: true,
-            cursorStyle: 'bar',
-            // Moderate scrollback (5,000 lines = ~150 screens) keeps RAM light with 100-200 terminals
-            scrollback: 5000,
-            allowProposedApi: true,
-            cols: 80,
-            rows: 25,
-            theme: buildXtermTheme(t),
-            // TUI/Full-screen app support (Claude Code, vim, htop, etc.)
-            convertEol: true,
-            macOptionIsMeta: true,
-            minimumContrastRatio: 1,
-            disableStdin: false,
-            allowTransparency: true,
-            drawBoldTextInBrightColors: true,
-          });
-
-          const fitAddon = new FitAddon();
-          term.loadAddon(fitAddon);
-          term.loadAddon(
-            new WebLinksAddon((event, uri) => {
-              event.preventDefault();
-              console.log('[TerminalPool] Opening link:', uri);
-              tauri.openUrl(uri).catch((err) => {
-                console.error('[TerminalPool] Failed to open link:', uri, err);
-              });
-            })
-          );
-
-          // Create host div, parked off-screen until an anchor claims it
-          const host = document.createElement('div');
-          host.style.cssText = POOL_HOST_STYLE;
-          containerRef.current.appendChild(host);
-
-          term.open(host);
-
-          // Use DOM renderer for all terminals to ensure proper ANSI color rendering.
-          // CanvasAddon has known issues with color rendering in some environments.
-
-          // Unicode 11 addon for accurate glyph widths
           try {
-            const unicode11Addon = new Unicode11Addon();
-            term.loadAddon(unicode11Addon);
-            term.unicode.activeVersion = '11';
-          } catch (e) {
-            console.warn(`[TerminalPool] Unicode11Addon failed for ${sessionId}:`, e);
+            // Yield to browser event loop so UI and WindowServer remain 100% responsive during creation
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            if (effectRunIdRef.current !== runId || !containerRef.current || !mountedRef.current) break;
+
+            if (TerminalManager.has(sessionId)) {
+              continue;
+            }
+
+            // Use latest theme from ref
+            const t = themeRef.current;
+            const term = new Terminal({
+              fontFamily: t.preserveTerminal ? darkTheme.fontFamily.mono : t.fontFamily.mono,
+              fontSize: 13,
+              // 1.0 is xterm's own default. 1.15 left empty leading around
+              // Menlo's block glyphs, so splash logos painted as gapped bricks.
+              lineHeight: 1,
+              cursorBlink: false,
+              cursorStyle: 'block',
+              scrollback: 2000,
+              allowProposedApi: true,
+              cols: 120,
+              rows: 40,
+              theme: buildXtermTheme(t),
+              disableStdin: false,
+              allowTransparency: false,
+              drawBoldTextInBrightColors: true,
+              // Shells stay on the DOM renderer. Canvas is promoted later for
+              // full-screen CLIs so idle panes do not each own a GPU layer.
+              customGlyphs: false,
+            });
+
+            const fitAddon = new FitAddon();
+            term.loadAddon(fitAddon);
+            term.loadAddon(
+              new WebLinksAddon((event, uri) => {
+                event.preventDefault();
+                console.log('[TerminalPool] Opening link:', uri);
+                tauri.openUrl(uri).catch((err) => {
+                  console.error('[TerminalPool] Failed to open link:', uri, err);
+                });
+              })
+            );
+
+            // Create host div, parked off-screen until an anchor claims it
+            const host = document.createElement('div');
+            host.style.cssText = POOL_HOST_STYLE;
+            containerRef.current.appendChild(host);
+
+            // DOM renderer at birth. promoteCanvas() swaps in canvas once the
+            // session is a known agent CLI or enters the alternate screen.
+            // xterm's setRenderer disposes the DOM renderer when that happens.
+            term.open(host);
+            patchXtermDecrqm(term);
+            host.dataset.ttoRenderer = 'dom';
+
+            // Unicode 11 addon for accurate glyph widths
+            try {
+              const unicode11Addon = new Unicode11Addon();
+              term.loadAddon(unicode11Addon);
+              term.unicode.activeVersion = '11';
+            } catch (e) {
+              console.warn(`[TerminalPool] Unicode11Addon failed for ${sessionId}:`, e);
+            }
+
+            // Wire keyboard input → PTY
+            term.onData((data) => {
+              TerminalManager.write(sessionId, data);
+            });
+
+            // Register with TerminalManager
+            TerminalManager.register({ sessionId, term, host });
+            console.log(`[TerminalPool] Registered ${sessionId} with TerminalManager`);
+
+            // Attach to PTY output stream
+            TerminalManager.attachToPty(sessionId, () => {
+              // Shell exited — show exit indicator in xterm
+              term.write('\r\n\x1b[90m[Process exited]\x1b[0m\r\n');
+            }).then(() => {
+              console.log(`[TerminalPool] attachToPty resolved for ${sessionId}`);
+            }).catch((err) => {
+              console.error(`[TerminalPool] attachToPty FAILED for ${sessionId}:`, err);
+            });
+
+            // Wire resize: xterm geometry change → PTY SIGWINCH (fit-driven)
+            const resizeDisposable = term.onResize(({ cols, rows }) => {
+              TerminalManager.resize(sessionId, cols, rows);
+            });
+            (host as any).__ttoFitAddon = fitAddon;
+            (host as any).__ttoResizeDisposable = resizeDisposable;
+
+            console.log(`[TerminalPool] Terminal ${sessionId} fully created and registered`);
+          } catch (itemErr) {
+            console.error(`[TerminalPool] Failed to create terminal for ${sessionId}:`, itemErr);
+          } finally {
+            creatingRef.current.delete(sessionId);
           }
-
-          // Wire keyboard input → PTY
-          term.onData((data) => {
-            TerminalManager.write(sessionId, data);
-          });
-
-          // Register with TerminalManager
-          TerminalManager.register({ sessionId, term, host });
-          console.log(`[TerminalPool] Registered ${sessionId} with TerminalManager`);
-
-          // Attach to PTY output stream
-          TerminalManager.attachToPty(sessionId, () => {
-            // Shell exited — show exit indicator in xterm
-            term.write('\r\n\x1b[90m[Process exited]\x1b[0m\r\n');
-          }).then(() => {
-            console.log(`[TerminalPool] attachToPty resolved for ${sessionId}`);
-          }).catch((err) => {
-            console.error(`[TerminalPool] attachToPty FAILED for ${sessionId}:`, err);
-          });
-
-          // Wire resize: xterm geometry change → PTY SIGWINCH (fit-driven)
-          const resizeDisposable = term.onResize(({ cols, rows }) => {
-            TerminalManager.resize(sessionId, cols, rows);
-          });
-          (host as any).__ttoFitAddon = fitAddon;
-          (host as any).__ttoResizeDisposable = resizeDisposable;
-
-          console.log(`[TerminalPool] Terminal ${sessionId} fully created and registered`);
         }
         console.log('[TerminalPool] IIFE loop complete');
       } catch (err) {
@@ -213,13 +231,48 @@ export function TerminalPool({ sessionIds }: PoolProps) {
     })();
 
     // Cleanup: remove terminals that are no longer in sessionIds
-    for (const handle of TerminalManager.all()) {
-      if (!currentIds.has(handle.sessionId)) {
-        const host = handle.host;
-        const resizeDisp = (host as any).__ttoResizeDisposable;
-        if (resizeDisp) resizeDisp.dispose();
-        host.remove();
-        TerminalManager.unregister(handle.sessionId);
+    // Safeguard: If currentIds is empty and we have existing handles, DO NOT immediately destroy all terminals.
+    // This protects against empty flashes during boot or workspace transitions.
+    if (currentIds.size === 0) {
+      if (TerminalManager.all().length > 0) {
+        console.log(`[TerminalPool] sessionIds flashed empty (${TerminalManager.all().length} handles preserved)`);
+      }
+    } else {
+      for (const handle of TerminalManager.all()) {
+        const sid = handle.sessionId;
+        const isPresent =
+          currentIds.has(sid) ||
+          (handle.tty && currentIds.has(handle.tty)) ||
+          currentIds.has(TerminalManager.resolveSessionId(sid));
+
+        if (!isPresent) {
+          if (!pruneTimersRef.current.has(sid)) {
+            const timer = setTimeout(() => {
+              pruneTimersRef.current.delete(sid);
+              // Verify again that sessionIds is non-empty and the session is truly still absent
+              const latest = latestSessionIdsRef.current;
+              const stillPresent =
+                latest.has(sid) ||
+                (handle.tty && latest.has(handle.tty)) ||
+                latest.has(TerminalManager.resolveSessionId(sid));
+
+              if (latest.size > 0 && !stillPresent) {
+                console.log(`[TerminalPool] Pruning absent session ${sid} after grace period`);
+                const h = TerminalManager.get(sid);
+                if (h) {
+                  const host = h.host;
+                  const resizeDisp = (host as any).__ttoResizeDisposable;
+                  if (resizeDisp) {
+                    try { resizeDisp.dispose(); } catch {}
+                  }
+                  try { host.remove(); } catch {}
+                  TerminalManager.unregister(sid);
+                }
+              }
+            }, 1000);
+            pruneTimersRef.current.set(sid, timer);
+          }
+        }
       }
     }
 
@@ -276,7 +329,9 @@ export function TerminalPool({ sessionIds }: PoolProps) {
       // Guarded fit first (no-op when geometry unchanged → no SIGWINCH),
       // then a pure-repaint nudge on every attached terminal.
       for (const h of TerminalManager.all()) {
-        if (h.host.isConnected) TerminalManager.fitNow(h.sessionId);
+        if (!TerminalManager.isParked(h.sessionId)) {
+          TerminalManager.fitNow(h.sessionId);
+        }
       }
       const count = TerminalManager.nudgeAll();
       if (count > 0) {
@@ -325,10 +380,33 @@ export function TerminalPool({ sessionIds }: PoolProps) {
  * so a stale observer can never resize a terminal that a different anchor
  * (or the hidden pool) currently owns.
  */
-export function TerminalAnchor({ sessionId }: { sessionId: string }) {
+export interface TerminalAnchorProps {
+  sessionId: string;
+  className?: string;
+  style?: React.CSSProperties;
+}
+
+export function TerminalAnchor({ sessionId, className, style }: TerminalAnchorProps) {
+  const { theme } = useTheme();
   const containerRef = useRef<HTMLDivElement>(null);
   const attachedRef = useRef(false);
   const rafRef = useRef<number>(0);
+  const [tuiActive, setTuiActive] = useState(() => TerminalManager.isTui(sessionId));
+
+  useEffect(() => {
+    const handle = TerminalManager.get(sessionId);
+    if (handle) {
+      setTuiActive(handle.tuiActive);
+      const prevCb = handle.onTuiChange;
+      handle.onTuiChange = (active) => {
+        setTuiActive(active);
+        prevCb?.(active);
+      };
+      return () => {
+        handle.onTuiChange = prevCb;
+      };
+    }
+  }, [sessionId]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -340,8 +418,18 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
 
     /** Park the host back in the hidden pool — only if WE still own it. */
     const park = () => {
-      if (!TerminalManager.isOwnedBy(sessionId, container)) return;
-      TerminalManager.park(sessionId);
+      try {
+        if (!TerminalManager.isOwnedBy(sessionId, container)) return;
+        const handle = TerminalManager.get(sessionId);
+        if (handle) {
+          try {
+            handle.term.options.cursorBlink = false;
+          } catch {}
+        }
+        TerminalManager.park(sessionId);
+      } catch (e) {
+        console.error(`[TerminalAnchor] Failed to park ${sessionId}:`, e);
+      }
     };
 
     /** rAF-debounced fit request (ResizeObserver can fire in bursts). */
@@ -367,16 +455,34 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
       attachedRef.current = true;
 
       console.log(`[TerminalAnchor] Found handle for ${sessionId}, moving host into anchor`);
-      handle.host.style.cssText = ANCHOR_HOST_STYLE;
-      container.appendChild(handle.host);
+      try {
+        handle.host.style.cssText = ANCHOR_HOST_STYLE;
+        if (handle.host.parentElement !== container) {
+          container.appendChild(handle.host);
+        }
+        if (handle.host.dataset.ttoRenderer === 'canvas' || handle.host.classList.contains('oc-canvas')) {
+          container.classList.add('oc-canvas');
+        }
+      } catch (e) {
+        console.error(`[TerminalAnchor] Failed to reparent host for ${sessionId}:`, e);
+        attachedRef.current = false;
+        return;
+      }
+
+      setTuiActive(handle.tuiActive);
 
       TerminalManager.setVisible(sessionId, true);
-      TerminalManager.setFocus(sessionId, true);
-
-      // Focus the terminal instance so user input is accepted immediately
+      const shouldFocus = TerminalManager.isFocused(sessionId);
       try {
-        handle.term.focus();
+        handle.term.options.cursorBlink = shouldFocus;
       } catch {}
+      if (shouldFocus) {
+        requestAnimationFrame(() => {
+          try {
+            handle.term.focus();
+          } catch {}
+        });
+      }
 
       // Immediately repaint buffer onto canvas after DOM reparenting (WebKit canvas context restore)
       try {
@@ -394,14 +500,26 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
           TerminalManager.fitNow(sessionId);
           try {
             handle.term.refresh(0, Math.max(0, handle.term.rows - 1));
-            handle.term.scrollToBottom();
           } catch {}
         }
       }, 80);
 
+      let lastW = 0;
+      let lastH = 0;
       let ro: ResizeObserver | null = null;
       try {
-        ro = new ResizeObserver(requestFit);
+        ro = new ResizeObserver((entries) => {
+          const entry = entries[0];
+          if (entry) {
+            const cr = entry.contentRect;
+            if (Math.abs(cr.width - lastW) < 2 && Math.abs(cr.height - lastH) < 2) {
+              return;
+            }
+            lastW = cr.width;
+            lastH = cr.height;
+          }
+          requestFit();
+        });
         ro.observe(container);
       } catch {
         // ResizeObserver unavailable (very old webview) — the window resize
@@ -409,10 +527,17 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
       }
       window.addEventListener('resize', requestFit);
 
+      const onWheel = (e: WheelEvent) => {
+        // Prevent terminal history scroll from bubbling up and displacing/scrolling outer grid or workspace view
+        e.stopPropagation();
+      };
+      container.addEventListener('wheel', onWheel, { passive: true });
+
       teardownEvents = () => {
         clearTimeout(stabilizeTimer);
-        ro?.disconnect();
-        window.removeEventListener('resize', requestFit);
+        try { ro?.disconnect(); } catch {}
+        try { window.removeEventListener('resize', requestFit); } catch {}
+        try { container.removeEventListener('wheel', onWheel); } catch {}
         ro = null;
       };
       console.log(`[TerminalAnchor] Attached and visible: ${sessionId}`);
@@ -432,9 +557,9 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
       disposed = true;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
-      unsub();
+      try { unsub(); } catch {}
       clearInterval(pollTimer);
-      teardownEvents?.();
+      try { teardownEvents?.(); } catch {}
       park();
     };
   }, [sessionId]);
@@ -442,10 +567,19 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
   return (
     <div
       ref={containerRef}
+      className={`term-pane${tuiActive ? ' tui-active' : ''} ${className || ''}`.trim()}
       onClick={() => {
         const handle = TerminalManager.get(sessionId);
         try {
-          handle?.term.focus();
+          TerminalManager.setFocus(sessionId, true).catch(() => {});
+          if (handle) {
+            handle.term.options.cursorBlink = true;
+          }
+          requestAnimationFrame(() => {
+            try {
+              handle?.term.focus();
+            } catch {}
+          });
         } catch {}
       }}
       style={{
@@ -458,7 +592,8 @@ export function TerminalAnchor({ sessionId }: { sessionId: string }) {
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
-        background: '#0a0a0a',
+        background: getTerminalSurfaceBg(theme),
+        ...style,
       }}
     />
   );

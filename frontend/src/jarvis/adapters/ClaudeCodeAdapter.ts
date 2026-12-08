@@ -5,19 +5,18 @@ export class ClaudeCodeAdapter implements ICLIAdapter {
   name = 'Claude Code';
 
   detect(bufferLines: string[], processCli?: string, ttyAgent?: string): boolean {
-    // 1. Buffer evidence is the active ground truth of what is rendered on screen
-    if (this.detectBuffer(bufferLines)) return true;
-
-    // 2. Metadata fallback when buffer is empty/initializing
     const p = (processCli || '').toLowerCase();
     const a = (ttyAgent || '').toLowerCase();
-    return p.includes('claude') || a.includes('claude');
+    if (p.includes('claude') || a.includes('claude')) {
+      return true;
+    }
+    return this.detectBuffer(bufferLines);
   }
 
   detectBuffer(bufferLines: string[]): boolean {
     if (!bufferLines || bufferLines.length === 0) return false;
     const text = bufferLines.join('\n');
-    return /claude\s+code\s+v\d+|anthropics?\/claude\b|welcome to claude\b|\bauto mode on\b|shift\+tab to cycle\b|thought for\s+\d+|bypass permissions\b|compact mode\b|api usage billing\b|security-review\b/i.test(text);
+    return /claude\s*>|claude\s+code\b|anthropics?\/claude\b|welcome to claude\b|@anthropic-ai\/claude|\bauto mode on\b|shift\+tab to cycle\b|api usage billing\b|[⏺]\s*(?:Bash|Read|Edit|Write|Update)\s*\(/i.test(text);
   }
 
 
@@ -38,7 +37,10 @@ export class ClaudeCodeAdapter implements ICLIAdapter {
       (/^([❯>]{1,2})\s*$/.test(lastLine) ||
        /\?\s*\(y\/n\)/i.test(lastLine) ||
        /\b(do you want to proceed|allow\s+)/i.test(lastLine) ||
-       (secondLastLine.startsWith('>') && /auto mode on/i.test(lastLine)));
+       /auto mode on/i.test(lastLine) ||
+       /auto mode on/i.test(secondLastLine) ||
+       /^[>❯]\s*Try\s+["']/i.test(secondLastLine) ||
+       /^[>❯]\s*Try\s+["']/i.test(lastLine));
 
     let taskTitle: string | undefined;
     let currentActivity: string | undefined;

@@ -7,7 +7,8 @@
 //   filters  — city-wide search/filter
 
 import { create } from 'zustand';
-import type { AgentBot, CityNavMode, Project, ProjectStatus, ProjectType } from '@/city/types';
+import type { AgentBot, CarSpec, CityNavMode, MemoryFloor, MemoryHit, Project, ProjectStatus, ProjectType, TerminalCar, InteriorViewMode, FloorPlanObject } from '@/city/types';
+import { parseCarSpec } from '@/city/scene/carSpec';
 
 export interface CityFilters {
   query: string;
@@ -39,6 +40,7 @@ interface CityStore {
   navHistory: CityNavMode[];
   goExterior: (projectId: string) => void;
   goInterior: (projectId: string, floorIndex: number, room?: string | null) => void;
+  goCar: (projectId: string, paneId: string, terminalId: string) => void;
   exitOneLevel: () => void;
   exitToCity: () => void;
 
@@ -48,10 +50,32 @@ interface CityStore {
   selectProject: (id: string | null) => void;
   selectAgent: (id: string | null) => void;
 
+  // ── terminal cars (live, keyed by car.id) ──
+  terminalCars: Record<string, TerminalCar>;
+  setTerminalCars: (list: TerminalCar[]) => void;
+  selectedTerminalCarId: string | null;
+  selectTerminalCar: (id: string | null) => void;
+  /** Checked parts list per pane. Missing key means the built-in sedan. */
+  carSpecs: Record<string, CarSpec>;
+  setCarSpec: (paneId: string, spec: CarSpec | null) => void;
+
+  /** First-level folders and temp files for each project plot. */
+  plotDistricts: Record<string, { dirs: string[]; files: { name: string }[] }>;
+  setPlotDistricts: (map: Record<string, { dirs: string[]; files: { name: string }[] }>) => void;
+
   // ── camera ──
   cameraTarget: CameraTarget | null;
   setCameraTarget: (t: Omit<CameraTarget, 'nonce'>) => void;
   clearCameraTarget: () => void;
+  turntable: boolean;
+  setTurntable: (active: boolean) => void;
+  toggleTurntable: () => void;
+
+  // ── interior view mode (dollhouse overview vs walk-in first person) ──
+  interiorViewMode: InteriorViewMode;
+  setInteriorViewMode: (m: InteriorViewMode) => void;
+  activeObjectInspection: FloorPlanObject | null;
+  setActiveObjectInspection: (obj: FloorPlanObject | null) => void;
 
   // ── filters ──
   filters: CityFilters;
@@ -85,9 +109,35 @@ interface CityStore {
   setShowNature: (s: boolean) => void;
   showBirds: boolean;
   setShowBirds: (s: boolean) => void;
+
+  // ── Nero recall (HTML overlay; not a 3D ghost) ──
+  memoryOpen: boolean;
+  memoryFloor: MemoryFloor | null;
+  memoryHits: MemoryHit[];
+  openMemory: (projectId: string, floorIndex: number | null) => void;
+  closeMemory: () => void;
+  setMemoryHits: (hits: MemoryHit[]) => void;
 }
 
 const initialNav: CityNavMode = { mode: 'city' };
+const CAR_SPECS_KEY = 'tto-city-car-specs';
+
+function loadCarSpecs(): Record<string, CarSpec> {
+  try {
+    const raw = localStorage.getItem(CAR_SPECS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const specs: Record<string, CarSpec> = {};
+    for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const result = parseCarSpec(value);
+      if (result.spec) specs[id] = result.spec;
+    }
+    return specs;
+  } catch {
+    return {};
+  }
+}
 
 export const useCityStore = create<CityStore>((set, get) => ({
   projects: {},
@@ -127,29 +177,61 @@ export const useCityStore = create<CityStore>((set, get) => ({
     navHistory: [...s.navHistory, s.nav],
     selectedProjectId: projectId,
   })),
-  goInterior: (projectId, floorIndex, room = null) => set((s) => ({
-    nav: { mode: 'interior', projectId, floorIndex, room },
+  goInterior: (projectId, floorIndex, room = null) => set((s) => {
+    const alreadyInside = s.nav.mode === 'interior' && s.nav.projectId === projectId;
+    return {
+      nav: { mode: 'interior' as const, projectId, floorIndex, room },
+      navHistory: alreadyInside ? s.navHistory : [...s.navHistory, s.nav],
+      selectedProjectId: projectId,
+    };
+  }),
+  goCar: (projectId, paneId, terminalId) => set((s) => ({
+    nav: { mode: 'car', projectId, paneId, terminalId },
     navHistory: [...s.navHistory, s.nav],
-    selectedProjectId: projectId,
   })),
   exitOneLevel: () => set((s) => {
     const history = [...s.navHistory];
     const prev = history.pop();
-    if (!prev) return { nav: { mode: 'city' as const }, navHistory: [] };
-    return { nav: prev, navHistory: history };
+    if (!prev) return { nav: { mode: 'city' as const }, navHistory: [], interiorViewMode: 'dollhouse', activeObjectInspection: null };
+    return { nav: prev, navHistory: history, interiorViewMode: prev.mode === 'interior' ? s.interiorViewMode : 'dollhouse', activeObjectInspection: null };
   }),
-  exitToCity: () => set({ nav: { mode: 'city' }, navHistory: [], selectedProjectId: null }),
+  exitToCity: () => set({ nav: { mode: 'city' }, navHistory: [], selectedProjectId: null, interiorViewMode: 'dollhouse', activeObjectInspection: null }),
 
   selectedProjectId: null,
   selectedAgentId: null,
   selectProject: (id) => set({ selectedProjectId: id }),
   selectAgent: (id) => set({ selectedAgentId: id }),
 
+  terminalCars: {},
+  setTerminalCars: (list) => set({
+    terminalCars: Object.fromEntries(list.map((c) => [c.id, c])),
+  }),
+  selectedTerminalCarId: null,
+  selectTerminalCar: (id) => set({ selectedTerminalCarId: id }),
+  carSpecs: loadCarSpecs(),
+  setCarSpec: (paneId, spec) => set((s) => {
+    const carSpecs = { ...s.carSpecs };
+    if (spec) carSpecs[paneId] = spec;
+    else delete carSpecs[paneId];
+    try { localStorage.setItem(CAR_SPECS_KEY, JSON.stringify(carSpecs)); } catch { /* ignore */ }
+    return { carSpecs };
+  }),
+  plotDistricts: {},
+  setPlotDistricts: (map) => set({ plotDistricts: map }),
+
   cameraTarget: null,
   setCameraTarget: (t) => set((s) => ({
     cameraTarget: { ...t, nonce: (s.cameraTarget?.nonce ?? 0) + 1 },
   })),
   clearCameraTarget: () => set({ cameraTarget: null }),
+  turntable: false,
+  setTurntable: (active) => set({ turntable: active }),
+  toggleTurntable: () => set((s) => ({ turntable: !s.turntable })),
+
+  interiorViewMode: 'dollhouse',
+  setInteriorViewMode: (mode) => set({ interiorViewMode: mode }),
+  activeObjectInspection: null,
+  setActiveObjectInspection: (obj) => set({ activeObjectInspection: obj }),
 
   filters: { query: '', types: [], statuses: [], agentActive: false },
   setFilters: (f) => set((s) => ({ filters: { ...s.filters, ...f } })),
@@ -179,6 +261,16 @@ export const useCityStore = create<CityStore>((set, get) => ({
   setShowNature: (s) => set({ showNature: s }),
   showBirds: true,
   setShowBirds: (s) => set({ showBirds: s }),
+
+  memoryOpen: false,
+  memoryFloor: null,
+  memoryHits: [],
+  openMemory: (projectId, floorIndex) => set({
+    memoryOpen: true,
+    memoryFloor: { projectId, floorIndex },
+  }),
+  closeMemory: () => set({ memoryOpen: false }),
+  setMemoryHits: (hits) => set({ memoryHits: hits }),
 }));
 
 function loadCityMood(): 'day' | 'night' {

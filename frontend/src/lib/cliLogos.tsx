@@ -25,6 +25,9 @@ import primeRaw from '../assets/cli-logos/prime.svg?raw';
 // in the pane header instead of the Anthropic Simple Icons mark.
 import claudePng from '../assets/cli-logos/claude.png';
 
+const aiderRaw = '<svg viewBox="0 0 24 24"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>';
+const kiloRaw = '<svg viewBox="0 0 24 24"><path d="M12 2l9 5.2v10.4L12 22.8 3 17.6V7.2L12 2zm-1.5 5.5v9h2.2v-3.4l3.1 3.4h2.7l-3.8-4.2 3.5-4.8h-2.6l-2.9 4v-4h-2.2z"/></svg>';
+
 interface LogoDef {
   /** Brand color applied to the monochrome mark. */
   color: string;
@@ -36,6 +39,18 @@ interface LogoDef {
 
 /** Strip the outer <svg> wrapper and <title> so the inner paths can be inlined
  *  and colored via CSS `fill: currentColor`. Returns { viewBox, inner }. */
+/** Drop active content from inlined SVG. The marks are first-party assets. */
+function sanitizeSvgInner(inner: string): string {
+  return inner
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<\/?script\b[^>]*>/gi, '')
+    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/<iframe\b[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s(?:href|xlink:href)\s*=\s*("\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, '');
+}
+
 function parseSvg(raw: string): { viewBox: string; inner: string } {
   const viewBox = raw.match(/viewBox="([^"]+)"/)?.[1] || '0 0 24 24';
   const inner = raw
@@ -43,10 +58,13 @@ function parseSvg(raw: string): { viewBox: string; inner: string } {
     .replace(/<\/svg>[\s\S]*$/, '')
     .replace(/<title>[\s\S]*?<\/title>/g, '')
     .trim();
-  return { viewBox, inner };
+  return { viewBox, inner: sanitizeSvgInner(inner) };
 }
 
 const LOGOS: Record<string, LogoDef> = {
+  aider: { color: '#8B5CF6', raw: aiderRaw },
+  kilo: { color: '#F59E0B', raw: kiloRaw },
+  'kilo-code': { color: '#F59E0B', raw: kiloRaw },
   prime: { color: '#ffffff', raw: primeRaw },
   'prime-agent': { color: '#ffffff', raw: primeRaw },
   primeagent: { color: '#ffffff', raw: primeRaw },
@@ -107,6 +125,7 @@ const BADGE_COLORS: Record<string, string> = {
   kubernetes: '#326CE5',
   vscode: '#007ACC',
   cursor: '#ffffff',
+  grok: '#e6e6e6',
   freebuff: '#10B981',
   'atomic-agent': '#6366F1',
   codeium: '#3B82F6',
