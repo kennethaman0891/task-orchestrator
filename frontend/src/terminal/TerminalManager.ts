@@ -5,7 +5,7 @@
 
 import type { Terminal } from '@xterm/xterm';
 import { WriteQueue } from './writeQueue';
-import { getAutoTerminalName, clearAutoTerminalName } from './autoTerminalName';
+import { getAutoTerminalName, clearAutoTerminalName, scheduleWholeSessionTitle } from './autoTerminalName';
 
 /** Normalize raw binary IPC payloads (ArrayBuffer, TypedArray/DataView, or legacy number[]) to Uint8Array. */
 function toUint8Array(data: unknown): Uint8Array | null {
@@ -702,10 +702,19 @@ export const TerminalManager = {
 
   async setFocus(id: string, focused: boolean): Promise<void> {
     const resolvedId = TerminalManager.resolveSessionId(id);
-    await ensureTauri();
     if (focused) {
       const prev = _focusedId;
       _focusedId = resolvedId;
+      if (prev && prev !== resolvedId) {
+        const prevHandle = TerminalManager.get(prev);
+        if (prevHandle) {
+          try {
+            prevHandle.term.options.cursorBlink = false;
+          } catch {}
+        }
+      }
+      await ensureTauri();
+      if (_focusedId !== resolvedId) return;
       if (prev && prev !== resolvedId) {
         try {
           await cachedInvoke('terminal_set_focus', { id: prev, focused: false });
@@ -717,10 +726,22 @@ export const TerminalManager = {
       } catch {}
     } else {
       if (_focusedId === resolvedId) _focusedId = null;
+      await ensureTauri();
       try {
         await cachedInvoke('terminal_set_focus', { id: resolvedId, focused: false });
       } catch {}
     }
+  },
+
+  /** Return whether the given session currently holds exclusive focus. */
+  isFocused(id: string): boolean {
+    const resolvedId = TerminalManager.resolveSessionId(id);
+    return Boolean(_focusedId && _focusedId === resolvedId);
+  },
+
+  /** Return the currently focused session ID, or null if none. */
+  getFocusedId(): string | null {
+    return _focusedId;
   },
 
   /** True when the terminal's host is parked in the hidden pool or disconnected. */
@@ -1245,9 +1266,15 @@ export const TerminalManager = {
       cliName = CLI_DISPLAY_NAMES[cli] || 'Terminal';
     }
 
+    const ocTitle = (entry?.opencode_status?.session_title || '').trim();
+    const lines200 = h ? TerminalManager.lastLines(tty, 200) : [];
     const autoName = h
-      ? getAutoTerminalName(tty, lines120, cli, lastOut)
-      : cached?.autoName;
+      ? getAutoTerminalName(tty, lines200, cli, lastOut, ocTitle)
+      : (ocTitle && !/^new session\s*-/i.test(ocTitle) ? ocTitle : cached?.autoName);
+
+    if (h && (!ocTitle || /^new session\s*-/i.test(ocTitle))) {
+      scheduleWholeSessionTitle(tty, lines200, cli, lastOut);
+    }
 
     if (h) {
       h.detectedCli = cli;
@@ -1319,4 +1346,11 @@ const _metaCache = new Map<string, {
   lastOutputAt: number;
   cachedAt: number;
 }>();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('tto:auto-name-updated', (e: Event) => {
+    const tty = (e as CustomEvent<{ tty?: string }>).detail?.tty;
+    if (tty) _metaCache.delete(tty);
+  });
+}
 

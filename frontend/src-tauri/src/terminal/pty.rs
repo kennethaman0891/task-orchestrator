@@ -270,6 +270,25 @@ pub fn spawn_shell(
             path_entries.push(existing_path);
         }
         cmd.env("PATH", path_entries.join(":"));
+
+        // Ensure loopback/local addresses bypass any inherited HTTP proxy so
+        // local CLI services (e.g. opencode on 0.0.0.0:49374) remain reachable.
+        let existing_no_proxy = std::env::var("NO_PROXY")
+            .or_else(|_| std::env::var("no_proxy"))
+            .unwrap_or_default();
+        let mut no_proxy_parts: Vec<String> = existing_no_proxy
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        for host in ["localhost", "127.0.0.1", "0.0.0.0", "::1"] {
+            if !no_proxy_parts.iter().any(|p| p == host) {
+                no_proxy_parts.push(host.to_string());
+            }
+        }
+        let no_proxy_val = no_proxy_parts.join(",");
+        cmd.env("NO_PROXY", &no_proxy_val);
+        cmd.env("no_proxy", &no_proxy_val);
     }
 
     let child = pair

@@ -31,7 +31,9 @@ import { TerminalInput } from '@/terminal/TerminalInput';
 import { TerminalManager } from '@/terminal/TerminalManager';
 import { detectCLI } from '@/jarvis/adapters';
 import { NotificationPopover } from '@/components/notifications/NotificationPopover';
-import { useWorkspaceNotifications } from '@/hooks/useWorkspaceNotifications';
+import type { WorkspaceNotificationsState } from '@/hooks/useWorkspaceNotifications';
+import { useWindowFullscreen } from '@/hooks/useWindowFullscreen';
+import { isTauri } from '@/lib/tauri';
 import { useChromeTabDrag } from './useChromeTabDrag';
 
 interface Props {
@@ -55,6 +57,8 @@ interface Props {
   onClearChips?: (sessionId: string) => void;
   onRenameTerminal?: (tty: string, currentLabel: string) => void;
   onSelectWorkspace?: (workspaceId: string) => void;
+  sidebarOpen?: boolean;
+  notificationsState?: WorkspaceNotificationsState;
   onReorderPanes?: (
     workspaceId: string,
     fromPaneOrIndex: string | number,
@@ -65,23 +69,25 @@ interface Props {
 
 export function WorkspaceView({
   activeWorkspace,
-  workspaces,
+  workspaces: _workspaces,
   terminals,
   focusedTerminal,
   viewMode: _viewMode,
-  onSelectWorkspace,
   onSelectTerminal,
   onAddPane,
   onRemovePane,
   onDropToTerminal,
-  onToast,
+  onToast: _onToast,
   dropChips,
   onDismissChip,
   onClearChips,
   onRenameTerminal,
   onReorderPanes,
+  sidebarOpen = true,
+  notificationsState,
 }: Props) {
   const { theme: t } = useTheme();
+  const { isFullscreen } = useWindowFullscreen();
   const [tick, setTick] = useState(0);
   const [dragOverTerminal, setDragOverTerminal] = useState(false);
 
@@ -98,6 +104,9 @@ export function WorkspaceView({
   const [canScrollRight, setCanScrollRight] = useState(false);
   const [tabDropdownOpen, setTabDropdownOpen] = useState(false);
   const tabDropdownRef = useRef<HTMLDivElement>(null);
+  const [dropdownHoveredTty, setDropdownHoveredTty] = useState<string | null>(null);
+  const [dropdownEditingTty, setDropdownEditingTty] = useState<string | null>(null);
+  const [dropdownRenameDraft, setDropdownRenameDraft] = useState('');
 
   // Status dots refresh once a second. A 500ms tick re-rendered the whole
   // workspace, including every terminal tab, twice as often as the label changes.
@@ -105,18 +114,6 @@ export function WorkspaceView({
     const id = window.setInterval(() => setTick((v) => v + 1), 1000);
     return () => window.clearInterval(id);
   }, []);
-
-  // ── Unified Notifications across all workspaces ──
-  const notificationsState = useWorkspaceNotifications({
-    workspaces,
-    terminals,
-    activeWorkspaceId: activeWorkspace?.id,
-    onToast,
-    onNavigate: (wsId, tty) => {
-      onSelectWorkspace?.(wsId);
-      onSelectTerminal(tty);
-    },
-  });
 
   // Dynamic Terminal List with live process & buffer detection
   const terminalList = useMemo(() => {
@@ -188,14 +185,26 @@ export function WorkspaceView({
 
   // Close tab switcher dropdown on outside click or Escape
   useEffect(() => {
-    if (!tabDropdownOpen) return;
+    if (!tabDropdownOpen) {
+      setDropdownHoveredTty(null);
+      setDropdownEditingTty(null);
+      setDropdownRenameDraft('');
+      return;
+    }
     const handleDown = (e: MouseEvent) => {
       if (tabDropdownRef.current && !tabDropdownRef.current.contains(e.target as Node)) {
         setTabDropdownOpen(false);
       }
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTabDropdownOpen(false);
+      if (e.key === 'Escape') {
+        if (dropdownEditingTty) {
+          setDropdownEditingTty(null);
+          setDropdownRenameDraft('');
+        } else {
+          setTabDropdownOpen(false);
+        }
+      }
     };
     document.addEventListener('mousedown', handleDown);
     document.addEventListener('keydown', handleKey);
@@ -203,7 +212,7 @@ export function WorkspaceView({
       document.removeEventListener('mousedown', handleDown);
       document.removeEventListener('keydown', handleKey);
     };
-  }, [tabDropdownOpen]);
+  }, [tabDropdownOpen, dropdownEditingTty]);
 
   const startRename = (tty: string, label: string) => {
     setEditingTty(tty);
@@ -215,6 +224,18 @@ export function WorkspaceView({
     if (name && onRenameTerminal) onRenameTerminal(tty, name);
     setEditingTty(null);
     setRenameDraft('');
+  };
+
+  const startDropdownRename = (tty: string, label: string) => {
+    setDropdownEditingTty(tty);
+    setDropdownRenameDraft(label);
+  };
+
+  const commitDropdownRename = (tty: string) => {
+    const name = dropdownRenameDraft.trim();
+    if (name && onRenameTerminal) onRenameTerminal(tty, name);
+    setDropdownEditingTty(null);
+    setDropdownRenameDraft('');
   };
 
   // ── Chrome-Style Pointer Tab Drag & Drop Engine ──
@@ -255,54 +276,68 @@ export function WorkspaceView({
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       {/* ── Top Terminal Tab Strip ── */}
       <div
+        data-tauri-drag-region
         style={{
           display: 'flex',
           alignItems: 'stretch',
           borderBottom: `1px solid ${t.colors.border.subtle}`,
           background: t.colors.bg.secondary,
-          height: '34px',
+          height: '40px',
+          paddingLeft: !sidebarOpen && isTauri() && !isFullscreen ? '36px' : undefined,
+          transition: 'padding-left 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
           flexShrink: 0,
           userSelect: 'none',
           position: 'relative',
         }}
       >
-        {/* Scroll Left Button (visible when scrolled right) */}
-        {canScrollLeft && (
-          <button
-            onClick={() => scrollTabs('left')}
-            aria-label="Scroll tabs left"
-            style={{
-              width: '20px',
-              height: '100%',
-              background: 'linear-gradient(90deg, rgba(18,18,22,0.95) 60%, rgba(18,18,22,0) 100%)',
-              border: 'none',
-              color: t.colors.text.muted,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: 0,
-              zIndex: 5,
-              flexShrink: 0,
-            }}
-          >
-            <ChevronLeft size={13} />
-          </button>
-        )}
-
-        {/* Scrollable Tabs Container */}
+        {/* Scrollable Tabs Wrapper with Flanking Chevrons */}
         <div
-          ref={tabsContainerRef}
           style={{
+            position: 'relative',
+            flex: '0 1 auto',
+            minWidth: 0,
+            overflow: 'hidden',
             display: 'flex',
             alignItems: 'stretch',
-            overflowX: 'auto',
-            ...scrollbarStyle(t, false),
-            flex: 1,
-            minWidth: 0,
-            scrollBehavior: 'smooth',
           }}
         >
+          {/* Scroll Left Button (visible when scrolled right) */}
+          {canScrollLeft && (
+            <button
+              onClick={() => scrollTabs('left')}
+              aria-label="Scroll tabs left"
+              style={{
+                width: '22px',
+                height: '100%',
+                flexShrink: 0,
+                background: t.colors.bg.secondary,
+                border: 'none',
+                borderRight: `1px solid ${t.colors.border.subtle}`,
+                color: t.colors.text.muted,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: 0,
+              }}
+            >
+              <ChevronLeft size={13} />
+            </button>
+          )}
+
+          {/* Scrollable Tabs Container */}
+          <div
+            ref={tabsContainerRef}
+            style={{
+              display: 'flex',
+              alignItems: 'stretch',
+              overflowX: 'auto',
+              ...scrollbarStyle(t, false),
+              flex: '0 1 auto',
+              minWidth: 0,
+              scrollBehavior: 'smooth',
+            }}
+          >
           {terminalList.map(({ paneId, tty, status, label, cli, index }) => {
             const { color } = statusLabel(status);
             const isEditing = editingTty === tty;
@@ -541,85 +576,93 @@ export function WorkspaceView({
               </div>
             );
           })}
+          </div>
 
-          {/* New terminal tab button */}
-          <button
-            onClick={onAddPane}
-            title="New terminal tab (⌘T)"
-            style={{
-              ...buttonBase(t),
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '5px',
-              height: '24px',
-              flexShrink: 0,
-              margin: '5px 8px',
-              padding: '0 8px',
-              background: 'linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.02) 100%)',
-              border: `1px solid ${t.colors.border.subtle}`,
-              borderRadius: '5px',
-              color: t.colors.text.secondary,
-              cursor: 'pointer',
-              fontSize: '10px',
-              boxShadow: '0 1px 2px rgba(0,0,0,0.2), inset 0 1px 0 rgba(255,255,255,0.06)',
-              transition: 'all 0.14s cubic-bezier(0.16, 1, 0.3, 1)',
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.background = 'linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.04) 100%)';
-              e.currentTarget.style.borderColor = t.colors.border.primary;
-              e.currentTarget.style.color = t.colors.text.primary;
-              e.currentTarget.style.boxShadow = '0 2px 6px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.1)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.background = 'linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.02) 100%)';
-              e.currentTarget.style.borderColor = t.colors.border.subtle;
-              e.currentTarget.style.color = t.colors.text.secondary;
-              e.currentTarget.style.boxShadow = '0 1px 2px rgba(0,0,0,0.2), inset 0 1px 0 rgba(255,255,255,0.06)';
-              e.currentTarget.style.transform = 'scale(1)';
-            }}
-          >
-            <Plus size={12} />
-            <span
+          {/* Scroll Right Button (visible when overflow exists to the right) */}
+          {canScrollRight && (
+            <button
+              onClick={() => scrollTabs('right')}
+              aria-label="Scroll tabs right"
               style={{
-                fontSize: '9px',
-                fontWeight: 600,
-                fontFamily: t.fontFamily.mono,
-                background: t.colors.bg.elevated,
-                padding: '1px 4px',
-                borderRadius: '3px',
-                border: `1px solid ${t.colors.border.subtle}`,
+                width: '22px',
+                height: '100%',
+                flexShrink: 0,
+                background: t.colors.bg.secondary,
+                border: 'none',
+                borderLeft: `1px solid ${t.colors.border.subtle}`,
                 color: t.colors.text.muted,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: 0,
               }}
             >
-              ⌘T
-            </span>
-          </button>
+              <ChevronRight size={13} />
+            </button>
+          )}
         </div>
 
-        {/* Scroll Right Button (visible when overflow exists to the right) */}
-        {canScrollRight && (
-          <button
-            onClick={() => scrollTabs('right')}
-            aria-label="Scroll tabs right"
+        {/* Pinned New terminal tab button */}
+        <button
+          onClick={onAddPane}
+          title="New terminal tab (⌘T)"
+          style={{
+            ...buttonBase(t),
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            alignSelf: 'center',
+            gap: '5px',
+            height: '24px',
+            flexShrink: 0,
+            margin: '0 4px',
+            padding: '0 8px',
+            background: 'linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.02) 100%)',
+            border: `1px solid ${t.colors.border.subtle}`,
+            borderRadius: '5px',
+            color: t.colors.text.secondary,
+            cursor: 'pointer',
+            fontSize: '10px',
+            boxShadow: '0 1px 2px rgba(0,0,0,0.2), inset 0 1px 0 rgba(255,255,255,0.06)',
+            transition: 'all 0.14s cubic-bezier(0.16, 1, 0.3, 1)',
+          }}
+          onMouseEnter={(e) => {
+            e.currentTarget.style.background = 'linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.04) 100%)';
+            e.currentTarget.style.borderColor = t.colors.border.primary;
+            e.currentTarget.style.color = t.colors.text.primary;
+            e.currentTarget.style.boxShadow = '0 2px 6px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.1)';
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.background = 'linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.02) 100%)';
+            e.currentTarget.style.borderColor = t.colors.border.subtle;
+            e.currentTarget.style.color = t.colors.text.secondary;
+            e.currentTarget.style.boxShadow = '0 1px 2px rgba(0,0,0,0.2), inset 0 1px 0 rgba(255,255,255,0.06)';
+            e.currentTarget.style.transform = 'scale(1)';
+          }}
+        >
+          <Plus size={12} />
+          <span
             style={{
-              width: '20px',
-              height: '100%',
-              background: 'linear-gradient(270deg, rgba(18,18,22,0.95) 60%, rgba(18,18,22,0) 100%)',
-              border: 'none',
+              fontSize: '9px',
+              fontWeight: 600,
+              fontFamily: t.fontFamily.mono,
+              background: t.colors.bg.elevated,
+              padding: '1px 4px',
+              borderRadius: '3px',
+              border: `1px solid ${t.colors.border.subtle}`,
               color: t.colors.text.muted,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: 0,
-              zIndex: 5,
-              flexShrink: 0,
             }}
           >
-            <ChevronRight size={13} />
-          </button>
-        )}
+            ⌘T
+          </span>
+        </button>
+
+        {/* Guaranteed draggable titlebar spacer between + New Tab and right-side controls */}
+        <div
+          data-tauri-drag-region
+          style={{ flex: '1 1 36px', minWidth: '36px', height: '100%' }}
+        />
 
         {/* ── Right-Side Controls: Active Pill, Quick Switcher, Notifications ── */}
         <div
@@ -641,11 +684,12 @@ export function WorkspaceView({
               aria-expanded={tabDropdownOpen}
               title="Click to jump to any terminal in this workspace"
               style={{
-                display: 'flex',
+                display: 'inline-flex',
                 alignItems: 'center',
                 gap: '5px',
+                height: '24px',
                 fontSize: '10px',
-                padding: '2px 8px',
+                padding: '0 8px',
                 borderRadius: '6px',
                 background: tabDropdownOpen ? t.colors.bg.elevated : 'rgba(255, 255, 255, 0.04)',
                 border: `1px solid ${tabDropdownOpen ? t.colors.accent.primary : t.colors.border.subtle}`,
@@ -679,9 +723,9 @@ export function WorkspaceView({
                   position: 'absolute',
                   top: 'calc(100% + 6px)',
                   right: 0,
-                  width: '240px',
+                  width: '264px',
                   maxHeight: '320px',
-                  background: 'rgba(22, 22, 26, 0.95)',
+                  background: t.colors.bg.elevated,
                   backdropFilter: 'blur(16px)',
                   WebkitBackdropFilter: 'blur(16px)',
                   border: `1px solid ${t.colors.border.subtle}`,
@@ -707,67 +751,198 @@ export function WorkspaceView({
                 >
                   Workspace Terminals
                 </div>
-                {terminalList.map(({ tty, label, cli, status, index }) => {
+                {terminalList.map(({ paneId, tty, label, cli, status, index }) => {
                   const isActive = tty === focusedTerminal;
+                  const isDropdownHovered = dropdownHoveredTty === tty;
+                  const isDropdownEditing = dropdownEditingTty === tty;
                   const { color } = statusLabel(status);
                   const isShell = ['zsh', 'bash', 'sh'].includes(cli);
                   const shortcut = index < 9 ? `⌘${index + 1}` : null;
 
                   return (
-                    <button
+                    <div
                       key={tty}
                       role="menuitem"
+                      tabIndex={0}
                       onClick={() => {
-                        onSelectTerminal(tty);
-                        setTabDropdownOpen(false);
+                        if (!isDropdownEditing) {
+                          onSelectTerminal(tty);
+                          setTabDropdownOpen(false);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (!isDropdownEditing && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault();
+                          onSelectTerminal(tty);
+                          setTabDropdownOpen(false);
+                        }
                       }}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
+                        gap: '6px',
                         padding: '6px 8px',
                         borderRadius: '5px',
-                        background: isActive ? `${t.colors.accent.primary}22` : 'transparent',
+                        background: isActive
+                          ? `${t.colors.accent.primary}22`
+                          : isDropdownHovered
+                          ? t.colors.bg.elevated
+                          : 'transparent',
                         border: `1px solid ${isActive ? `${t.colors.accent.primary}44` : 'transparent'}`,
                         color: isActive ? t.colors.text.primary : t.colors.text.secondary,
-                        cursor: 'pointer',
+                        cursor: isDropdownEditing ? 'default' : 'pointer',
                         textAlign: 'left',
                         fontSize: '11px',
                         width: '100%',
                         transition: 'background 0.1s ease',
                       }}
-                      onMouseEnter={(e) => {
-                        if (!isActive) e.currentTarget.style.background = t.colors.bg.elevated;
-                      }}
-                      onMouseLeave={(e) => {
-                        if (!isActive) e.currentTarget.style.background = 'transparent';
-                      }}
+                      onMouseEnter={() => setDropdownHoveredTty(tty)}
+                      onMouseLeave={() =>
+                        setDropdownHoveredTty((cur) => (cur === tty ? null : cur))
+                      }
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1 }}>
                         <span style={{ width: 6, height: 6, borderRadius: '50%', background: color, flexShrink: 0 }} />
-                        {cli && (isShell ? <Terminal size={11} style={{ opacity: 0.7 }} /> : <CliLogo cli={cli} size={11} />)}
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {label}
-                        </span>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                        {shortcut && (
-                          <span
-                            style={{
-                              fontSize: '9px',
-                              fontFamily: t.fontFamily.mono,
-                              color: t.colors.text.muted,
-                              padding: '1px 3px',
-                              borderRadius: '3px',
-                              background: t.colors.bg.elevated,
+                        {cli && (isShell ? <Terminal size={11} style={{ opacity: 0.7, flexShrink: 0 }} /> : <CliLogo cli={cli} size={11} />)}
+                        {isDropdownEditing ? (
+                          <input
+                            autoFocus
+                            value={dropdownRenameDraft}
+                            onChange={(e) => setDropdownRenameDraft(e.target.value)}
+                            onBlur={() => commitDropdownRename(tty)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.stopPropagation();
+                                commitDropdownRename(tty);
+                              }
+                              if (e.key === 'Escape') {
+                                e.stopPropagation();
+                                setDropdownEditingTty(null);
+                                setDropdownRenameDraft('');
+                              }
                             }}
+                            onClick={(e) => e.stopPropagation()}
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              height: '20px',
+                              fontSize: '11px',
+                              padding: '1px 6px',
+                              borderRadius: '4px',
+                              background: t.colors.bg.primary,
+                              border: `1px solid ${t.colors.accent.primary}`,
+                              color: t.colors.text.primary,
+                              outline: 'none',
+                            }}
+                          />
+                        ) : (
+                          <span
+                            onDoubleClick={(e) => {
+                              if (onRenameTerminal) {
+                                e.stopPropagation();
+                                startDropdownRename(tty, label);
+                              }
+                            }}
+                            style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                           >
-                            {shortcut}
+                            {label}
                           </span>
                         )}
-                        {isActive && <Check size={11} color={t.colors.accent.primary} />}
                       </div>
-                    </button>
+                      {!isDropdownEditing && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                          {isDropdownHovered ? (
+                            <>
+                              {onRenameTerminal && (
+                                <button
+                                  type="button"
+                                  title="Rename terminal"
+                                  aria-label={`Rename ${label}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    startDropdownRename(tty, label);
+                                  }}
+                                  style={{
+                                    width: '20px',
+                                    height: '20px',
+                                    borderRadius: '4px',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    background: 'transparent',
+                                    border: 'none',
+                                    color: t.colors.text.muted,
+                                    cursor: 'pointer',
+                                    padding: 0,
+                                  }}
+                                  onMouseEnter={(e) => {
+                                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.08)';
+                                    e.currentTarget.style.color = t.colors.text.primary;
+                                  }}
+                                  onMouseLeave={(e) => {
+                                    e.currentTarget.style.background = 'transparent';
+                                    e.currentTarget.style.color = t.colors.text.muted;
+                                  }}
+                                >
+                                  <Pencil size={11} />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                title="Close terminal"
+                                aria-label={`Close ${label}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onRemovePane(paneId);
+                                }}
+                                style={{
+                                  width: '20px',
+                                  height: '20px',
+                                  borderRadius: '4px',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  background: 'transparent',
+                                  border: 'none',
+                                  color: t.colors.text.muted,
+                                  cursor: 'pointer',
+                                  padding: 0,
+                                }}
+                                onMouseEnter={(e) => {
+                                  e.currentTarget.style.background = 'rgba(239, 68, 68, 0.15)';
+                                  e.currentTarget.style.color = '#f87171';
+                                }}
+                                onMouseLeave={(e) => {
+                                  e.currentTarget.style.background = 'transparent';
+                                  e.currentTarget.style.color = t.colors.text.muted;
+                                }}
+                              >
+                                <X size={12} />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              {shortcut && (
+                                <span
+                                  style={{
+                                    fontSize: '9px',
+                                    fontFamily: t.fontFamily.mono,
+                                    color: t.colors.text.muted,
+                                    padding: '1px 3px',
+                                    borderRadius: '3px',
+                                    background: t.colors.bg.elevated,
+                                  }}
+                                >
+                                  {shortcut}
+                                </span>
+                              )}
+                              {isActive && <Check size={11} color={t.colors.accent.primary} />}
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -775,14 +950,16 @@ export function WorkspaceView({
           </div>
 
           {/* Fixed Notifications Bell & Popover ("Poplar") */}
-          <NotificationPopover
-            notifications={notificationsState.notifications}
-            unreadCount={notificationsState.unreadCount}
-            hasAsking={notificationsState.hasAsking}
-            onClearAll={notificationsState.clearAll}
-            onDismiss={notificationsState.dismissNotification}
-            onNavigate={notificationsState.onNavigate}
-          />
+          {notificationsState && (
+            <NotificationPopover
+              notifications={notificationsState.notifications}
+              unreadCount={notificationsState.unreadCount}
+              hasAsking={notificationsState.hasAsking}
+              onClearAll={notificationsState.clearAll}
+              onDismiss={notificationsState.dismissNotification}
+              onNavigate={notificationsState.onNavigate}
+            />
+          )}
         </div>
       </div>
 
@@ -942,7 +1119,7 @@ export function WorkspaceView({
           >
             <span>{focusedTerminal}</span>
             <span>·</span>
-            <span>Clear: ⌘K</span>
+            <span>Commands: ⌘K</span>
             <span>·</span>
             <span>New Tab: ⌘T</span>
             <span>·</span>

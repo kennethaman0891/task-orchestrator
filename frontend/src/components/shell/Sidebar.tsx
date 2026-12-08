@@ -33,13 +33,12 @@ import {
   Search,
   Bot,
   RefreshCw,
-  Maximize2,
-  Minimize2,
 } from 'lucide-react';
 import { listFiles, renameFile, searchProjectFiles, type FileEntry, type FileSearchResult } from '@/lib/api';
 import { isTauri as checkTauri, tauri } from '@/lib/tauri';
 import { FolderIcon, FileIcon } from '@/lib/treeIcons';
 import { usePointerFileDrag } from '@/hooks/usePointerFileDrag';
+import { useWindowFullscreen } from '@/hooks/useWindowFullscreen';
 import { extractDropPaths } from '@/terminal/dropPaths';
 import type { UnifiedTerminal } from '@/types';
 import { isClosed } from '@/lib/format';
@@ -278,39 +277,7 @@ export function Sidebar({
   const [terminalsOpen, setTerminalsOpen] = useState(true);
   const [tick, setTick] = useState(0);
   const [menuOpenWsId, setMenuOpenWsId] = useState<string | null>(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-
-  useEffect(() => {
-    if (!checkTauri()) return;
-    let active = true;
-    const syncFullscreen = () => {
-      void import('@tauri-apps/api/window')
-        .then(async ({ getCurrentWindow }) => {
-          const fs = await getCurrentWindow().isFullscreen();
-          if (active) setIsFullscreen(fs);
-        })
-        .catch(() => {});
-    };
-    syncFullscreen();
-    window.addEventListener('resize', syncFullscreen);
-    return () => {
-      active = false;
-      window.removeEventListener('resize', syncFullscreen);
-    };
-  }, []);
-
-  const handleToggleFullscreen = useCallback(() => {
-    if (!checkTauri()) return;
-    void import('@tauri-apps/api/window')
-      .then(async ({ getCurrentWindow }) => {
-        const win = getCurrentWindow();
-        const fs = await win.isFullscreen();
-        await win.setFullscreen(!fs);
-        setIsFullscreen(!fs);
-        setTimeout(() => window.dispatchEvent(new Event('resize')), 150);
-      })
-      .catch(() => {});
-  }, []);
+  const { isFullscreen } = useWindowFullscreen();
 
   useEffect(() => {
     if (!menuOpenWsId) return;
@@ -607,6 +574,26 @@ export function Sidebar({
     }
   }, [activeWorkspace?.projectPath, fileSearchQuery, onToast]);
 
+  // Keep sidebar project file tree synced when files change in IDE, terminal, or disk
+  useEffect(() => {
+    const targetPath = fileTreePath || activeWorkspace?.projectPath || rootPathRef.current;
+    if (!targetPath) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onFilesChanged = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        listFiles(targetPath)
+          .then((r) => setFileTree(r.files || []))
+          .catch(() => {});
+      }, 300);
+    };
+    window.addEventListener('tto:files-changed', onFilesChanged);
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('tto:files-changed', onFilesChanged);
+    };
+  }, [fileTreePath, activeWorkspace?.projectPath]);
+
   const renderFileRow = (
     name: string,
     fullPath: string,
@@ -725,7 +712,7 @@ export function Sidebar({
         flexDirection: 'column',
         overflow: 'hidden',
         flexShrink: 0,
-        transition: 'width 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
+        transition: 'width 0.2s cubic-bezier(0.4, 0, 0.2, 1), min-width 0.2s cubic-bezier(0.4, 0, 0.2, 1), max-width 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
         userSelect: 'none',
       }}
     >
@@ -739,48 +726,51 @@ export function Sidebar({
       />
       {/* ── Top Header ── */}
       <div
+        data-tauri-drag-region
         style={{
-          height: '48px',
-          padding: '0 10px',
+          height: '40px',
+          paddingLeft: sidebarOpen ? (checkTauri() && !isFullscreen ? '72px' : '10px') : 0,
+          paddingRight: sidebarOpen ? '8px' : 0,
           display: 'flex',
           alignItems: 'center',
-          gap: '8px',
-          borderBottom: `1px solid ${t.colors.border.primary}`,
+          gap: sidebarOpen && checkTauri() && !isFullscreen ? '5px' : '8px',
+          borderBottom: `1px solid ${t.colors.border.subtle}`,
           flexShrink: 0,
         }}
       >
-        <button
-          style={{
-            ...buttonBase(t),
-            ...buttonSize(t, 'sm'),
-            ...buttonVariant(t, 'ghost'),
-            width: '28px',
-            height: '28px',
-            padding: 0,
-            flexShrink: 0,
-            borderRadius: '6px',
-          }}
-          onClick={onToggleSidebar}
-          title={sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
-        >
-          {sidebarOpen ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
-        </button>
-
         {sidebarOpen && (
           <>
+            <button
+              style={{
+                ...buttonBase(t),
+                ...buttonSize(t, 'sm'),
+                ...buttonVariant(t, 'ghost'),
+                width: '26px',
+                height: '26px',
+                padding: 0,
+                flexShrink: 0,
+                borderRadius: '6px',
+              }}
+              onClick={onToggleSidebar}
+              title="Collapse sidebar"
+            >
+              <PanelLeftClose size={15} />
+            </button>
             <img
               src="/desktop-icon.png"
               alt="Task Orchestrator Logo"
               style={{
-                width: '26px',
-                height: '26px',
+                width: '22px',
+                height: '22px',
                 borderRadius: '6px',
                 flexShrink: 0,
                 objectFit: 'cover',
                 boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
+                pointerEvents: 'none',
               }}
             />
             <span
+              data-tauri-drag-region
               style={{
                 flex: 1,
                 minWidth: 0,
@@ -796,6 +786,7 @@ export function Sidebar({
               Task Orchestrator
             </span>
             <span
+              data-tauri-drag-region
               style={{
                 fontSize: '10px',
                 padding: '2px 6px',
@@ -805,30 +796,11 @@ export function Sidebar({
                 color: t.colors.text.muted,
                 fontWeight: '500',
                 fontFamily: t.fontFamily.mono,
+                flexShrink: 0,
               }}
             >
               v1.0
             </span>
-            {checkTauri() && (
-              <button
-                type="button"
-                style={{
-                  ...buttonBase(t),
-                  ...buttonSize(t, 'sm'),
-                  ...buttonVariant(t, 'ghost'),
-                  width: '28px',
-                  height: '28px',
-                  padding: 0,
-                  flexShrink: 0,
-                  borderRadius: '6px',
-                }}
-                onClick={handleToggleFullscreen}
-                title={isFullscreen ? 'Exit Full Screen (⌃⌘F)' : 'Enter Full Screen (⌃⌘F)'}
-                aria-label={isFullscreen ? 'Exit Full Screen' : 'Enter Full Screen'}
-              >
-                {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-              </button>
-            )}
           </>
         )}
       </div>
@@ -841,10 +813,30 @@ export function Sidebar({
             flexDirection: 'column',
             alignItems: 'center',
             gap: '10px',
-            padding: '12px 0',
+            padding: '10px 0 12px',
             flex: 1,
           }}
         >
+          <button
+            onClick={onToggleSidebar}
+            title="Expand sidebar"
+            aria-label="Expand sidebar"
+            style={{
+              width: '32px',
+              height: '32px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              borderRadius: '6px',
+              border: 'none',
+              background: 'transparent',
+              color: t.colors.text.muted,
+              cursor: 'pointer',
+            }}
+          >
+            <PanelLeftOpen size={15} />
+          </button>
+
           <img
             src="/desktop-icon.png"
             alt="Task Orchestrator"
@@ -899,26 +891,6 @@ export function Sidebar({
             }}
           >
             <Settings size={14} />
-          </button>
-
-          <button
-            onClick={onToggleSidebar}
-            title="Expand sidebar"
-            aria-label="Expand sidebar"
-            style={{
-              width: '32px',
-              height: '32px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              borderRadius: '6px',
-              border: 'none',
-              background: 'transparent',
-              color: t.colors.text.muted,
-              cursor: 'pointer',
-            }}
-          >
-            <PanelLeftOpen size={15} />
           </button>
         </div>
       )}

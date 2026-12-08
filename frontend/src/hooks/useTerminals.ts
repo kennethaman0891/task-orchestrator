@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import type { TerminalEntry, TokenUsage } from '@/types';
 import { getTerminals, wsBase } from '@/lib/api';
-import { withSessionToken } from '@/lib/sessionAuth';
+import { isWorkbenchPreview, withSessionToken } from '@/lib/sessionAuth';
 
 function sameTokenUsage(prev: TokenUsage | null, next: TokenUsage | null): boolean {
   if (prev === next) return true;
@@ -20,6 +20,9 @@ export function useTerminals() {
   const [lastUpdate, setLastUpdate] = useState(0);
 
   useEffect(() => {
+    if (isWorkbenchPreview()) {
+      return;
+    }
     let ws: WebSocket | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let closed = false;
@@ -40,6 +43,10 @@ export function useTerminals() {
       ws.onmessage = (e) => {
         try {
           const msg = JSON.parse(e.data);
+          if (msg && msg.type === 'file_changed' && typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('tto:files-changed', { detail: msg }));
+            return;
+          }
           if (msg && msg.type === 'state' && msg.terminals) {
             const h = JSON.stringify(msg.terminals);
             if (h !== lastHash) {

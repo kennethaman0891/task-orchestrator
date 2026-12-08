@@ -324,13 +324,16 @@ async def _trusted_host_guard(request: Request, call_next):
 # Security headers middleware
 @app.middleware("http")
 async def _security_headers_middleware(request: Request, call_next):
-    """Add security headers to all responses."""
+    """Add security headers and prevent stale WebKit caching on API responses."""
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-XSS-Protection"] = "1; mode=block"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    if request.url.path.startswith("/api/") and "Cache-Control" not in response.headers:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
     return response
 
 
@@ -2315,6 +2318,77 @@ def generate_session_summary(tty: str) -> str:
     label = re.sub(r"[*_#`\"'()\[\]{}]|\s+", lambda m: "" if m.group(0) in "*_#`\"'()[]{}" else " ", raw).strip()
     label = re.sub(r"\s+", " ", label)
     return label[:60]
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+
+
+def generate_session_title(tty: str, screen: str = "", cli_name: str = "") -> str:
+    """Generate a concise 2-5 word title by understanding the whole terminal session.
+
+    Mirrors OpenCode's `ensureTitle` / `title` agent: inspects the full session
+    context (user prompts, assistant responses, tasks, history, and live buffer)
+    rather than literally truncating the first words of the prompt.
+    """
+    t = terminals.get(tty)
+    context = (t.session_context or "").strip() if t else ""
+    cur = t.current_task if t else None
+    cur_desc = cur.description if cur else ""
+    cur_status = cur.status if cur else ""
+    history_lines = []
+    for h in (t.history[-8:] if t else []):
+        line = f"- {h.description}"
+        if h.summary:
+            line += f" (done: {h.summary})"
+        history_lines.append(line)
+    history = "\n".join(history_lines)
+
+    raw_screen = screen or (t.live_output if t else "") or ""
+    clean_screen = _ANSI_RE.sub("", raw_screen).strip()
+    if len(clean_screen) > 4500:
+        # Keep the beginning (initial prompt/goal) + most recent activity
+        clean_screen = clean_screen[:1200] + "\n...\n" + clean_screen[-3200:]
+
+    if not context and not cur_desc and not history and not clean_screen:
+        return ""
+
+    # If OpenCode already generated a non-default human title, prefer it
+    if t:
+        try:
+            oc = _opencode_live_status(tty)
+            oc_title = (oc.get("session_title") or "").strip()
+            if oc_title and not oc_title.lower().startswith("new session -"):
+                return oc_title[:36]
+        except Exception:
+            pass
+
+    system = (
+        "You are a title generator. You output ONLY a short thread title. Nothing else.\n"
+        "Read the entire terminal session (user prompts, assistant replies, tasks, commands, and file edits) "
+        "and understand what the user is actually trying to accomplish.\n"
+        "Rules:\n"
+        "- 2 to 5 words, maximum 32 characters.\n"
+        "- Title Case, preserving technical acronyms (API, UI, CSS, DB, SQL, PTY, SSH, etc.).\n"
+        "- No quotes, no markdown, no trailing punctuation, no filler words.\n"
+        "- Summarize the core topic/goal of the whole session, not literal conversational phrasing."
+    )
+    user = (
+        f"CLI: {cli_name or (t.info.cli if t else '')}\n"
+        f"Folder: {t.info.cwd if t else ''}\n"
+        f"Session context: {context}\n"
+        f"Current task: {cur_desc} ({cur_status})\n"
+        f"Recent tasks:\n{history}\n\n"
+        f"Session transcript:\n{clean_screen}\n"
+    )
+    try:
+        raw = call_llm(system, user, max_tokens=24)
+    except Exception:
+        return ""
+    raw = raw.strip().splitlines()[0] if raw.strip() else ""
+    title = re.sub(r"[*_#`\"'()\[\]{}]", "", raw).strip()
+    title = re.sub(r"[,:;!?.]+$", "", title).strip()
+    title = re.sub(r"\s+", " ", title)
+    return title[:36]
 
 class Task(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4())[:8])
@@ -5787,6 +5861,18 @@ async def update_session_name(tty: str, session_name: str):
     asyncio.create_task(broadcast_state())
     return {"ok": True}
 
+
+@app.post("/api/terminals/{tty}/auto-title")
+async def generate_auto_title(tty: str, payload: Optional[dict] = None):
+    """Analyze the whole terminal session and generate a concise OpenCode-style title."""
+    body = payload or {}
+    screen = str(body.get("screen") or "")
+    cli_name = str(body.get("cli") or "")
+    if tty not in terminals and not screen.strip():
+        raise HTTPException(404, "Terminal not found")
+    title = await asyncio.to_thread(generate_session_title, tty, screen, cli_name)
+    return {"ok": True, "title": title}
+
 class TokenLimitUpdate(BaseModel):
     key: str
     limit: Optional[int] = None
@@ -6598,18 +6684,25 @@ async def list_files(path: str = ""):
         ]}
     items = []
     try:
-        for child in sorted(p.iterdir(), key=lambda c: (not c.is_dir(), c.name.lower())):
+        entries = list(p.iterdir())
+    except PermissionError:
+        raise HTTPException(403, "Permission denied")
+    for child in entries:
+        try:
             if _is_blocked_path(child):
                 continue  # hide sensitive files from directory listings
+            is_dir = child.is_dir()
             st = child.stat()
             items.append({
                 "name": child.name,
-                "is_dir": child.is_dir(),
-                "size": st.st_size if child.is_file() else None,
+                "is_dir": is_dir,
+                "size": st.st_size if not is_dir else None,
                 "mtime": st.st_mtime,
             })
-    except PermissionError:
-        raise HTTPException(403, "Permission denied")
+        except OSError:
+            # Skip broken symlinks, transiently deleted entries, or unreadable items
+            continue
+    items.sort(key=lambda item: (not item["is_dir"], item["name"].lower()))
     return {"path": _display_path(p), "files": items}
 
 _DJANGO_SKIP_DIRS = {
@@ -6848,6 +6941,19 @@ async def get_file_blob(path: str):
         headers={"Cache-Control": "private, max-age=0, must-revalidate"},
     )
 
+async def _broadcast_file_change(path: Path, event_type: str, is_dir: bool = False) -> None:
+    """Notify connected dashboards immediately after a file/folder mutation."""
+    try:
+        await manager.broadcast_to_dashboards({
+            "type": "file_changed",
+            "path": str(path),
+            "event": event_type,
+            "is_dir": is_dir,
+        })
+    except Exception:
+        pass
+
+
 @app.post("/api/file/rename")
 async def rename_file(payload: dict):
     """Rename or move a file/directory.
@@ -6881,7 +6987,9 @@ async def rename_file(payload: dict):
         if new.exists():
             raise HTTPException(409, "A file with that name already exists")
 
+        was_dir = old.is_dir()
         old.rename(new)
+        await _broadcast_file_change(new, "modified", is_dir=was_dir)
         return JSONResponse({"ok": True, "path": _display_path(new)})
     except HTTPException:
         raise
@@ -6902,6 +7010,7 @@ async def delete_dir(path: str = Query(...)):
             raise HTTPException(400, "Not a directory")
         import shutil
         shutil.rmtree(p)
+        await _broadcast_file_change(p, "deleted", is_dir=True)
         return {"ok": True}
     except HTTPException:
         raise
@@ -6914,12 +7023,12 @@ async def delete_dir(path: str = Query(...)):
 @app.post("/api/file/create")
 async def create_file(payload: FileContent):
     """Create a new file. Parent directories are auto-created.
-    payload.path must be an absolute path (starting with /).
+    payload.path must be an absolute path (starting with / or ~).
     payload.content is optional — empty string if omitted.
     """
     try:
-        if not payload.path or not payload.path.startswith('/'):
-            raise HTTPException(422, "Path must be absolute (start with /)")
+        if not payload.path or not (payload.path.startswith('/') or payload.path.startswith('~')):
+            raise HTTPException(422, "Path must be absolute (start with / or ~)")
         p = _safe_path(payload.path)
         if _is_blocked_path(p):
             raise HTTPException(403, "Access denied: sensitive file")
@@ -6928,6 +7037,7 @@ async def create_file(payload: FileContent):
             raise HTTPException(409, f"File already exists: {p}")
         content = payload.content if hasattr(payload, "content") else ""
         p.write_text(content, encoding="utf-8")
+        await _broadcast_file_change(p, "created", is_dir=False)
         return {"ok": True, "path": _display_path(p)}
     except HTTPException:
         raise
@@ -6944,12 +7054,14 @@ async def delete_file(path: str):
             raise HTTPException(403, "Cannot delete protected system file or directory")
         if not p.exists():
             raise HTTPException(404, "Path not found")
-        if p.is_dir():
+        was_dir = p.is_dir()
+        if was_dir:
             if any(p.iterdir()):
                 raise HTTPException(400, "Directory not empty")
             p.rmdir()
         else:
             p.unlink()
+        await _broadcast_file_change(p, "deleted", is_dir=was_dir)
         return {"ok": True}
     except HTTPException:
         raise
@@ -6962,14 +7074,15 @@ async def delete_file(path: str):
 @app.post("/api/dir/create")
 async def create_dir(payload: dict):
     """Create a directory (recursive).
-    payload: {"path": "..."} — path must be absolute (start with /).
+    payload: {"path": "..."} — path must be absolute (start with / or ~).
     """
     path_str = payload.get("path", "")
     try:
-        if not path_str or not path_str.startswith('/'):
-            raise HTTPException(422, "Path must be absolute (start with /)")
+        if not path_str or not (path_str.startswith('/') or path_str.startswith('~')):
+            raise HTTPException(422, "Path must be absolute (start with / or ~)")
         p = _safe_path(path_str)
         p.mkdir(parents=True, exist_ok=True)
+        await _broadcast_file_change(p, "created", is_dir=True)
         return {"ok": True, "path": _display_path(p)}
     except HTTPException:
         raise
@@ -7154,7 +7267,7 @@ async def start_watcher(path: str = ""):
     try:
         target = _safe_path(path) if path else Path.home()
         from file_watcher import watch_directory
-        asyncio.create_task(watch_directory(str(target), broadcast_state))
+        await watch_directory(str(target), manager.broadcast_to_dashboards)
         return {"ok": True, "watching": str(target)}
     except Exception as e:
         return {"ok": False, "error": str(e)}

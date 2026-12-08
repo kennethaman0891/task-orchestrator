@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import type { View, Workspace } from '@/lib/workspace';
+import type { LayoutPreset } from '@/views/grid/notchState';
 import { isTauri } from '@/lib/tauri';
+import { toggleWindowFullscreen } from '@/hooks/useWindowFullscreen';
 import { TerminalManager } from '@/terminal/TerminalManager';
 
 interface GlobalShortcutsOptions {
@@ -16,21 +18,69 @@ interface GlobalShortcutsOptions {
   onAddPane: (targetSlotIndex?: number) => void | Promise<void>;
   onRemovePane: (paneId: string) => void;
   onAddIdeTerminal?: () => Promise<string | undefined>;
+  onRenameTerminal?: (tty: string) => void;
   onToast?: (msg: string, error?: boolean) => void;
+  commandPaletteOpen?: boolean;
+  onCloseCommandPalette?: () => void;
+  onToggleCommandPalette?: () => void;
+  onSetLayoutPreset?: (preset: LayoutPreset) => void;
+  onToggleZoom?: () => void;
+  onJumpToBlocker?: () => void;
+  onToggleRightRail?: () => void;
+  onToggleRightRailTab?: () => void;
+  onCycleNotchMode?: () => void;
+  onSelectGridAgentIndex?: (index: number) => boolean;
+}
+
+const PRESET_BY_CODE: Record<string, LayoutPreset> = {
+  Digit1: '1up',
+  Digit2: '2up',
+  Digit3: '1plus2',
+  Digit4: '2x2',
+};
+
+const PRESET_BY_KEY: Record<string, LayoutPreset> = {
+  '1': '1up',
+  '!': '1up',
+  '2': '2up',
+  '@': '2up',
+  '3': '1plus2',
+  '#': '1plus2',
+  '4': '2x2',
+  $: '2x2',
+};
+
+function isFormInput(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || typeof el.tagName !== 'string') return false;
+  if (el.classList?.contains('xterm-helper-textarea')) return false;
+  return (
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.isContentEditable ||
+    Boolean(el.closest?.('.cm-editor'))
+  );
 }
 
 /**
  * useGlobalShortcuts — provides browser-grade keyboard shortcuts across the app.
  *
  * Supported shortcuts:
+ *   - Cmd+K / Ctrl+K: Toggle Command Palette
  *   - Cmd+T / Ctrl+T: New Tab / New Terminal (auto-fills empty slot in Grid or appends tab in Workspace)
  *   - Cmd+W / Ctrl+W: Close active terminal tab or grid pane
- *   - Cmd+1..9 / Ctrl+1..9: Quick switch to terminal 1 through 9
+ *   - Cmd+1..9 / Ctrl+1..9: Quick switch to terminal/agent 1 through 9 (priority-sorted in Grid)
+ *   - Cmd+Shift+1..4 / Ctrl+Shift+1..4: Switch Grid layout preset (1-Up, 2-Up, 1+2, 2×2)
+ *   - Cmd+Shift+Z / Ctrl+Shift+Z: Toggle Grid pane zoom
+ *   - Cmd+Shift+B / Ctrl+Shift+B: Jump to next blocker (ASKING / ERROR)
+ *   - Cmd+\ / Ctrl+\ (Grid): Toggle Right Unified Rail
+ *   - Cmd+I / Ctrl+I (Grid): Switch Right Rail tab (Agents <-> Inspector)
+ *   - Cmd+. / Ctrl+. (Grid): Cycle Floating Notch (Island <-> Orb)
  *   - Cmd+Shift+[ / Cmd+Shift+]: Cycle to previous / next terminal tab
  *   - Cmd+Shift+G / Ctrl+Shift+G: Toggle between Workspace and Grid views
  *   - Cmd+Alt+Arrow: Spatial navigation between cards in Grid View
  *   - Ctrl+Cmd+F / F11: Toggle native fullscreen window (Tauri)
- *   - Esc (Grid, maximized): Restore the expanded pane (skipped while renaming or in a TUI)
+ *   - Esc: Close Command Palette first, or restore expanded grid pane
  *
  * Registered with `{ capture: true }` so it intercepts keydown before child
  * elements, and works seamlessly alongside xterm.js custom key handler.
@@ -48,7 +98,18 @@ export function useGlobalShortcuts({
   onAddPane,
   onRemovePane,
   onAddIdeTerminal,
+  onRenameTerminal,
   onToast,
+  commandPaletteOpen,
+  onCloseCommandPalette,
+  onToggleCommandPalette,
+  onSetLayoutPreset,
+  onToggleZoom,
+  onJumpToBlocker,
+  onToggleRightRail,
+  onToggleRightRailTab,
+  onCycleNotchMode,
+  onSelectGridAgentIndex,
 }: GlobalShortcutsOptions) {
   const stateRef = useRef({
     view,
@@ -63,7 +124,18 @@ export function useGlobalShortcuts({
     onAddPane,
     onRemovePane,
     onAddIdeTerminal,
+    onRenameTerminal,
     onToast,
+    commandPaletteOpen,
+    onCloseCommandPalette,
+    onToggleCommandPalette,
+    onSetLayoutPreset,
+    onToggleZoom,
+    onJumpToBlocker,
+    onToggleRightRail,
+    onToggleRightRailTab,
+    onCycleNotchMode,
+    onSelectGridAgentIndex,
   });
 
   useEffect(() => {
@@ -80,7 +152,18 @@ export function useGlobalShortcuts({
       onAddPane,
       onRemovePane,
       onAddIdeTerminal,
+      onRenameTerminal,
       onToast,
+      commandPaletteOpen,
+      onCloseCommandPalette,
+      onToggleCommandPalette,
+      onSetLayoutPreset,
+      onToggleZoom,
+      onJumpToBlocker,
+      onToggleRightRail,
+      onToggleRightRailTab,
+      onCycleNotchMode,
+      onSelectGridAgentIndex,
     };
   });
 
@@ -95,20 +178,18 @@ export function useGlobalShortcuts({
       if (isFullscreenShortcut && isTauri()) {
         e.preventDefault();
         e.stopPropagation();
-        void import('@tauri-apps/api/window')
-          .then(async ({ getCurrentWindow }) => {
-            const win = getCurrentWindow();
-            const fs = await win.isFullscreen();
-            await win.setFullscreen(!fs);
-            setTimeout(() => window.dispatchEvent(new Event('resize')), 150);
-          })
-          .catch(() => {});
+        void toggleWindowFullscreen();
         return;
       }
 
-      // Esc restores a maximized grid pane. Must run before the Cmd/Ctrl
-      // early-out — Esc is not a modifier combo, so it never reached here.
+      // Esc closes Command Palette first, or restores a maximized grid pane.
       if (e.key === 'Escape') {
+        if (current.commandPaletteOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          current.onCloseCommandPalette?.();
+          return;
+        }
         if (current.view === 'grid' && current.expandedPane) {
           const active = document.activeElement as HTMLElement | null;
           const isRenaming = Boolean(
@@ -134,6 +215,96 @@ export function useGlobalShortcuts({
 
       const key = e.key.toLowerCase();
       const ws = current.activeWorkspace;
+
+      // ── Cmd+K / Ctrl+K: Toggle Command Palette (even inside xterm or palette input) ──
+      if (key === 'k' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        current.onToggleCommandPalette?.();
+        return;
+      }
+
+      // Command Palette Open Guard: only Cmd+K and Escape act globally while open.
+      if (current.commandPaletteOpen) {
+        return;
+      }
+
+      // ── Cmd+Shift+1..4 / Ctrl+Shift+1..4: Switch Grid Layout Preset ──
+      if (e.shiftKey && !e.altKey && current.onSetLayoutPreset) {
+        const nextPreset = PRESET_BY_CODE[e.code] || PRESET_BY_KEY[e.key];
+        if (nextPreset) {
+          e.preventDefault();
+          e.stopPropagation();
+          current.onSetLayoutPreset(nextPreset);
+          return;
+        }
+      }
+
+      // ── Cmd+Shift+Z / Ctrl+Shift+Z: Toggle Pane Zoom ──
+      if (key === 'z' && e.shiftKey && !e.altKey) {
+        if (isFormInput(e.target)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        current.onToggleZoom?.();
+        return;
+      }
+
+      // ── Cmd+Shift+B / Ctrl+Shift+B: Jump to Next Blocker ──
+      if (key === 'b' && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        current.onJumpToBlocker?.();
+        return;
+      }
+
+      // ── Cmd+\ / Ctrl+\ (Grid only): Toggle Right Unified Rail ──
+      if ((e.code === 'Backslash' || key === '\\') && !e.shiftKey && !e.altKey) {
+        if (current.view !== 'grid' || isFormInput(e.target)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        current.onToggleRightRail?.();
+        return;
+      }
+
+      // ── Cmd+I / Ctrl+I (Grid only): Switch Right Rail Tab ──
+      if (key === 'i' && !e.shiftKey && !e.altKey) {
+        if (current.view !== 'grid' || isFormInput(e.target)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        current.onToggleRightRailTab?.();
+        return;
+      }
+
+      // ── Cmd+. / Ctrl+. (Grid only): Cycle Floating Notch Island <-> Orb ──
+      if ((e.code === 'Period' || key === '.') && !e.shiftKey && !e.altKey) {
+        if (current.view !== 'grid' || isFormInput(e.target)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        current.onCycleNotchMode?.();
+        return;
+      }
+
+      // ── Ctrl+R: Rename active terminal session (OpenCode-style) ──
+      // Uses Ctrl+R specifically (never intercepts Cmd+R browser/webview reload).
+      if (key === 'r' && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        const active = document.activeElement as HTMLElement | null;
+        if (!isFormInput(active) && current.onRenameTerminal) {
+          let targetTty: string | null = null;
+          if (current.view === 'grid' && current.selectedPane && ws) {
+            targetTty = ws.panes.find((p) => p.id === current.selectedPane)?.tty || null;
+          }
+          if (!targetTty) targetTty = current.focusedTerminal;
+          if (!targetTty && ws) {
+            targetTty = ws.panes.find((p) => Boolean(p.tty))?.tty || null;
+          }
+          if (targetTty) {
+            e.preventDefault();
+            e.stopPropagation();
+            current.onRenameTerminal(targetTty);
+            return;
+          }
+        }
+      }
 
       if (key === 'm' && e.shiftKey && !e.altKey) {
         if (current.view === 'grid' && current.expandedPane) {
@@ -201,14 +372,7 @@ export function useGlobalShortcuts({
       // ── Cmd + W / Ctrl + W: Close Active Tab / Pane ──
       if (key === 'w' && !e.shiftKey && !e.altKey) {
         // Do not intercept if user is typing in a form or code editor
-        const target = e.target as HTMLElement | null;
-        const isEditable = target && (
-          target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.isContentEditable ||
-          target.closest('.cm-editor')
-        );
-        if (isEditable) return;
+        if (isFormInput(e.target)) return;
 
         e.preventDefault();
         e.stopPropagation();
@@ -242,11 +406,18 @@ export function useGlobalShortcuts({
         return;
       }
 
-      // ── Cmd + 1..9 / Ctrl + 1..9: Jump to Tab / Slot 1..9 ──
+      // ── Cmd + 1..9 / Ctrl + 1..9: Jump to Priority Agent (Grid) or Tab 1..9 ──
       if (/^[1-9]$/.test(key) && !e.shiftKey && !e.altKey) {
+        const index = parseInt(key, 10) - 1;
+        if (current.view === 'grid' && current.onSelectGridAgentIndex) {
+          if (current.onSelectGridAgentIndex(index)) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          return;
+        }
         if (!ws) return;
         const terminalsInWs = ws.panes.filter((p) => p.tty);
-        const index = parseInt(key, 10) - 1;
         const target = terminalsInWs[index];
         if (target && target.tty) {
           e.preventDefault();
@@ -257,7 +428,7 @@ export function useGlobalShortcuts({
             current.onExpandPane?.(target.id);
           }
           try {
-            TerminalManager.get(target.tty)?.term.focus();
+            TerminalManager.focus(target.tty);
           } catch {}
           current.onToast?.(`Switched to terminal ${index + 1} (⌘${key})`);
         }
@@ -286,7 +457,7 @@ export function useGlobalShortcuts({
           current.onSelectTerminal(target.tty);
           current.onSelectPane(target.id);
           try {
-            TerminalManager.get(target.tty)?.term.focus();
+            TerminalManager.focus(target.tty);
           } catch {}
         }
         return;
@@ -335,7 +506,7 @@ export function useGlobalShortcuts({
               current.onExpandPane?.(target.id);
             }
             try {
-              TerminalManager.get(target.tty)?.term.focus();
+              TerminalManager.focus(target.tty);
             } catch {}
           }
         }

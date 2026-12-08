@@ -3,7 +3,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 import type { TokenUsage, Task } from '@/types';
-import { appendSessionToken } from './sessionAuth';
+import { appendSessionToken, isWorkbenchPreview } from './sessionAuth';
 
 // ── Base URL resolution ───────────────────────────────────────────────
 
@@ -15,14 +15,31 @@ export function isTauri(): boolean {
 }
 
 let livePort: number | null = null;
+let portSyncStarted = false;
+
+function ensureSidecarPortSynced() {
+  if (portSyncStarted || !isTauri() || typeof window === 'undefined') return;
+  portSyncStarted = true;
+  import('./tauri')
+    .then(({ tauri }) => tauri.sidecarPort())
+    .then((p) => {
+      if (typeof p === 'number' && p > 0) livePort = p;
+    })
+    .catch(() => {});
+}
 
 export function apiBase(): string {
   if (!isTauri()) return '';
+  ensureSidecarPortSynced();
   return `http://127.0.0.1:${livePort ?? SIDECAR_PORT}`;
 }
 
 export function wsBase(): string {
-  if (isTauri()) return `ws://127.0.0.1:${livePort ?? SIDECAR_PORT}`;
+  if (isWorkbenchPreview()) return '';
+  if (isTauri()) {
+    ensureSidecarPortSynced();
+    return `ws://127.0.0.1:${livePort ?? SIDECAR_PORT}`;
+  }
   if (typeof window === 'undefined') return '';
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
   return `${proto}://${window.location.host}`;
@@ -47,6 +64,9 @@ function api(path: string): string { return `${apiBase()}${path}`; }
 const FETCH_TIMEOUT_MS = 10000;
 
 function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, timeoutMs = FETCH_TIMEOUT_MS): Promise<Response> {
+  if (isWorkbenchPreview()) {
+    return Promise.reject(new Error('Sidecar requests disabled in workbench preview'));
+  }
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
   const signal = init.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
@@ -59,7 +79,7 @@ function fetchWithTimeout(input: RequestInfo | URL, init: RequestInit = {}, time
     }
   }
 
-  return fetch(input, { ...init, headers, signal }).finally(() => clearTimeout(id));
+  return fetch(input, { cache: 'no-store', ...init, headers, signal }).finally(() => clearTimeout(id));
 }
 
 async function handle<T>(res: Response): Promise<T> {
@@ -83,6 +103,7 @@ function sanitizePath(path: string): string {
 // ── Terminals ─────────────────────────────────────────────────────────
 
 export function getTerminals(): Promise<{ terminals: Record<string, any>; token_usage?: TokenUsage }> {
+  if (isWorkbenchPreview()) return Promise.resolve({ terminals: {} });
   return fetchWithTimeout(api('/api/terminals')).then((r) => handle(r));
 }
 
@@ -99,7 +120,9 @@ export function openTerminal(cwd = ''): Promise<{ ok: boolean; tty: string }> {
 export interface FileEntry { name: string; is_dir: boolean; size: number | null; mtime: number; }
 
 export function listFiles(path = ''): Promise<{ path: string; files: FileEntry[] }> {
-  return fetchWithTimeout(api(`/api/files?path=${encodeURIComponent(sanitizePath(path))}`)).then((r) => handle(r));
+  const clean = sanitizePath(path);
+  if (isWorkbenchPreview()) return Promise.resolve({ path: clean, files: [] });
+  return fetchWithTimeout(api(`/api/files?path=${encodeURIComponent(clean)}`)).then((r) => handle(r));
 }
 
 export interface GetFileResponse {
@@ -125,6 +148,7 @@ export function searchProjectFiles(
   query: string,
   limit = 100
 ): Promise<{ query: string; results: FileSearchResult[]; total: number }> {
+  if (isWorkbenchPreview()) return Promise.resolve({ query, results: [], total: 0 });
   const clean = sanitizePath(path);
   return fetchWithTimeout(
     api(`/api/files/search?path=${encodeURIComponent(clean)}&query=${encodeURIComponent(query)}&limit=${limit}`)
@@ -161,12 +185,23 @@ export function deleteFile(path: string): Promise<{ ok: boolean }> {
   }).then((r) => handle(r));
 }
 
+export function deleteDir(path: string): Promise<{ ok: boolean }> {
+  return fetchWithTimeout(api(`/api/dir/delete?path=${encodeURIComponent(sanitizePath(path))}`), {
+    method: 'DELETE',
+  }).then((r) => handle(r));
+}
+
 export function createDir(path: string): Promise<{ ok: boolean }> {
   return fetchWithTimeout(api('/api/dir/create'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ path }),
   }).then((r) => handle(r));
+}
+
+export function startFileWatcher(path: string): Promise<{ ok: boolean; watching?: string; error?: string }> {
+  if (isWorkbenchPreview() || !path) return Promise.resolve({ ok: false });
+  return fetchWithTimeout(api(`/api/watcher/start?path=${encodeURIComponent(sanitizePath(path))}`)).then((r) => handle(r));
 }
 
 // ── Git ───────────────────────────────────────────────────────────────
@@ -178,6 +213,7 @@ export interface GitStatus {
 }
 
 export function getGitStatus(workspacePath = ''): Promise<GitStatus> {
+  if (isWorkbenchPreview()) return Promise.resolve({ in_repo: false, branch: null, files: [] });
   const clean = sanitizePath(workspacePath);
   const q = clean ? `?path=${encodeURIComponent(clean)}` : '';
   return fetchWithTimeout(api(`/api/git/status${q}`)).then((r) => handle(r));
@@ -261,6 +297,7 @@ export function dismissSuggestedTask(tty: string): Promise<{ ok: boolean }> {
 // ── Token Usage ───────────────────────────────────────────────────────
 
 export function getTokenUsage(): Promise<TokenUsage> {
+  if (isWorkbenchPreview()) return Promise.resolve({});
   return fetchWithTimeout(api('/api/token-usage')).then((r) => handle(r));
 }
 
@@ -269,6 +306,7 @@ export function getTokenUsage(): Promise<TokenUsage> {
 export interface RemoteSessionLink { id: string; tty: string; cwd?: string; agent?: string; }
 
 export function pushSessions(sessions: RemoteSessionLink[]): Promise<{ ok: boolean }> {
+  if (isWorkbenchPreview()) return Promise.resolve({ ok: false });
   return fetchWithTimeout(api('/api/sessions'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -277,6 +315,7 @@ export function pushSessions(sessions: RemoteSessionLink[]): Promise<{ ok: boole
 }
 
 export function fetchRemoteSessions(): Promise<RemoteSessionLink[]> {
+  if (isWorkbenchPreview()) return Promise.resolve([]);
   return fetchWithTimeout(api('/api/sessions')).then(async (r) => {
     const d = await handle<{ sessions?: RemoteSessionLink[] }>(r);
     return Array.isArray(d.sessions) ? d.sessions : [];
@@ -284,6 +323,7 @@ export function fetchRemoteSessions(): Promise<RemoteSessionLink[]> {
 }
 
 export function pushWorkspaces(workspaces: unknown[]): Promise<{ ok: boolean }> {
+  if (isWorkbenchPreview()) return Promise.resolve({ ok: false });
   return fetchWithTimeout(api('/api/workspaces'), {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -292,6 +332,7 @@ export function pushWorkspaces(workspaces: unknown[]): Promise<{ ok: boolean }> 
 }
 
 export function fetchRemoteWorkspaces(): Promise<unknown[]> {
+  if (isWorkbenchPreview()) return Promise.resolve([]);
   return fetchWithTimeout(api('/api/workspaces')).then(async (r) => {
     const d = await handle<{ workspaces?: unknown[] }>(r);
     return Array.isArray(d.workspaces) ? d.workspaces : [];
@@ -301,6 +342,7 @@ export function fetchRemoteWorkspaces(): Promise<unknown[]> {
 // ── Models ────────────────────────────────────────────────────────────
 
 export async function fetchModels(): Promise<{ models: Array<{ key: string; provider: string }>; recent: string[] }> {
+  if (isWorkbenchPreview()) return { models: [], recent: [] };
   const r = await fetchWithTimeout(api('/api/models'));
   const d = await handle<{ models?: any[]; recent?: string[] }>(r);
   return { models: Array.isArray(d.models) ? d.models : [], recent: Array.isArray(d.recent) ? d.recent : [] };
@@ -329,11 +371,24 @@ export function remoteConnect(): Promise<{ ok: boolean; qr?: string | null; erro
 // ── Session Management ────────────────────────────────────────────────
 
 export function updateSessionName(tty: string, name: string): Promise<{ ok: boolean }> {
+  if (isWorkbenchPreview()) return Promise.resolve({ ok: true });
   return fetchWithTimeout(api(`/api/terminals/${tty}/session-name?session_name=${encodeURIComponent(name)}`), { method: 'PATCH' }).then((r) => handle(r));
 }
 
 export function generateSessionSummary(tty: string): Promise<{ ok: boolean; summary: string }> {
   return fetchWithTimeout(api(`/api/terminals/${tty}/session-summary/generate`), { method: 'POST' }).then((r) => handle(r));
+}
+
+export function generateAutoTitle(
+  tty: string,
+  screen = '',
+  cli = ''
+): Promise<{ ok: boolean; title: string }> {
+  return fetchWithTimeout(api(`/api/terminals/${tty}/auto-title`), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ screen, cli }),
+  }, 15000).then((r) => handle(r));
 }
 
 // ── Launch CLI ────────────────────────────────────────────────────────

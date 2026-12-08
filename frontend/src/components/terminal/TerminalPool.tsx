@@ -472,11 +472,17 @@ export function TerminalAnchor({ sessionId, className, style }: TerminalAnchorPr
       setTuiActive(handle.tuiActive);
 
       TerminalManager.setVisible(sessionId, true);
-      // Attach never marks focus. Focus is exclusive and is set only when
-      // the user selects this card (GridView / IDEView call TerminalManager.focus).
+      const shouldFocus = TerminalManager.isFocused(sessionId);
       try {
-        handle.term.options.cursorBlink = false;
+        handle.term.options.cursorBlink = shouldFocus;
       } catch {}
+      if (shouldFocus) {
+        requestAnimationFrame(() => {
+          try {
+            handle.term.focus();
+          } catch {}
+        });
+      }
 
       // Immediately repaint buffer onto canvas after DOM reparenting (WebKit canvas context restore)
       try {

@@ -1,7 +1,7 @@
 // tto — Antigravity IDE View
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
 import type { UnifiedTerminal } from '@/types';
 import type { Workspace } from '@/lib/workspace';
@@ -12,9 +12,11 @@ import {
   createFile,
   createDir,
   deleteFile,
+  deleteDir,
   renameFile,
   getGitStatus,
   searchProjectFiles,
+  startFileWatcher,
   type GitStatus,
   type FileSearchResult,
 } from '@/lib/api';
@@ -48,7 +50,7 @@ import {
   FolderMinus,
   FileUp,
 } from 'lucide-react';
-import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { open as openDialog, confirm as confirmDialog } from '@tauri-apps/plugin-dialog';
 import { tauri, isTauri } from '@/lib/tauri';
 import { FolderIcon, FileIcon } from '@/lib/treeIcons';
 
@@ -199,57 +201,78 @@ export function IDEView({
     };
   }, [searchFilter, rootPath, openFiles]);
 
-  // Load directory tree for a specific path
-  const fetchDirectory = useCallback(async (dirPath: string): Promise<TreeNode[]> => {
-    try {
-      const res = await listFiles(dirPath);
-      return (res.files || [])
-        .map((f) => ({
-          name: f.name,
-          path: dirPath ? `${dirPath}/${f.name}` : f.name,
-          is_dir: f.is_dir,
-          size: f.size,
-          mtime: f.mtime,
-          children: f.is_dir ? [] : undefined,
-          loaded: false,
-        }))
-        .sort((a, b) => {
-          if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
-          return a.name.localeCompare(b.name);
-        });
-    } catch {
-      return [];
-    }
-  }, []);
+  const expandedFoldersRef = useRef<Set<string>>(expandedFolders);
+  useEffect(() => {
+    expandedFoldersRef.current = expandedFolders;
+  }, [expandedFolders]);
 
-  // Refresh tree preserving all open/expanded folders
-  const refreshTree = useCallback(async () => {
-    if (!rootPath) {
-      setTreeData([]);
-      return;
-    }
-    setLoadingTree(true);
-    try {
-      const loadTreeRecursively = async (dirPath: string): Promise<TreeNode[]> => {
-        const nodes = await fetchDirectory(dirPath);
-        return Promise.all(
-          nodes.map(async (n) => {
-            if (n.is_dir && expandedFolders.has(n.path)) {
-              const children = await loadTreeRecursively(n.path);
-              return { ...n, children, loaded: true };
-            }
-            return n;
-          }),
-        );
-      };
-      const rootFiles = await loadTreeRecursively(rootPath);
-      setTreeData(rootFiles);
-    } catch (err: any) {
-      onToast(`Failed to load directory: ${err?.message || err}`, true);
-    } finally {
-      setLoadingTree(false);
-    }
-  }, [rootPath, expandedFolders, fetchDirectory, onToast]);
+  const refreshSeqRef = useRef(0);
+
+  // Load directory tree for a specific path
+  const fetchDirectory = useCallback(
+    async (dirPath: string, throwOnError = false): Promise<TreeNode[]> => {
+      try {
+        const res = await listFiles(dirPath);
+        const base = dirPath.replace(/\/+$/, '');
+        return (res.files || [])
+          .map((f) => ({
+            name: f.name,
+            path: base ? `${base}/${f.name}` : f.name,
+            is_dir: f.is_dir,
+            size: f.size,
+            mtime: f.mtime,
+            children: f.is_dir ? [] : undefined,
+            loaded: false,
+          }))
+          .sort((a, b) => {
+            if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+            return a.name.localeCompare(b.name);
+          });
+      } catch (err) {
+        if (throwOnError) throw err;
+        return [];
+      }
+    },
+    [],
+  );
+
+  // Refresh tree preserving all open/expanded folders (race-safe via sequence counter)
+  const refreshTree = useCallback(
+    async (opts?: { throwOnError?: boolean; expandedOverride?: Set<string> }) => {
+      if (!rootPath) {
+        setTreeData([]);
+        return;
+      }
+      const seq = ++refreshSeqRef.current;
+      const expanded = opts?.expandedOverride ?? expandedFoldersRef.current;
+      setLoadingTree(true);
+      try {
+        const loadTreeRecursively = async (dirPath: string, isRoot: boolean): Promise<TreeNode[]> => {
+          const nodes = await fetchDirectory(dirPath, isRoot && Boolean(opts?.throwOnError));
+          return Promise.all(
+            nodes.map(async (n) => {
+              if (n.is_dir && expanded.has(n.path)) {
+                const children = await loadTreeRecursively(n.path, false);
+                return { ...n, children, loaded: true };
+              }
+              return n;
+            }),
+          );
+        };
+        const rootFiles = await loadTreeRecursively(rootPath, true);
+        if (seq !== refreshSeqRef.current) return;
+        setTreeData(rootFiles);
+      } catch (err: any) {
+        if (opts?.throwOnError) throw err;
+        onToast(`Failed to load directory: ${err?.message || err}`, true);
+      } finally {
+        if (seq === refreshSeqRef.current) {
+          setLoadingTree(false);
+        }
+      }
+    },
+    [rootPath, fetchDirectory, onToast],
+  );
 
   // Refresh git status
   const refreshGit = useCallback(async () => {
@@ -266,6 +289,40 @@ export function IDEView({
     refreshTree();
     refreshGit();
   }, [refreshTree, refreshGit]);
+
+  // Start backend file watcher + listen for live filesystem changes & window focus
+  useEffect(() => {
+    if (!rootPath) return;
+    startFileWatcher(rootPath).catch(() => {});
+
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        refreshTree();
+        refreshGit();
+      }, 250);
+    };
+
+    const handleFilesChanged = () => {
+      scheduleRefresh();
+    };
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        scheduleRefresh();
+      }
+    };
+
+    window.addEventListener('tto:files-changed', handleFilesChanged);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      window.removeEventListener('tto:files-changed', handleFilesChanged);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [rootPath, refreshTree, refreshGit]);
 
   // Native macOS Finder File Picker
   const handlePickFile = useCallback(async () => {
@@ -349,39 +406,34 @@ export function IDEView({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [handlePickFile]);
 
-  // Toggle folder expansion and dynamically load contents if not loaded yet
+  // Toggle folder expansion and always fetch fresh contents on expand
   const toggleFolder = useCallback(
     async (folderPath: string) => {
-      setExpandedFolders((prev) => {
-        const next = new Set(prev);
-        if (next.has(folderPath)) {
-          next.delete(folderPath);
-        } else {
-          next.add(folderPath);
-        }
-        return next;
-      });
+      const wasExpanded = expandedFoldersRef.current.has(folderPath);
+      const nextExpanded = new Set(expandedFoldersRef.current);
+      if (wasExpanded) {
+        nextExpanded.delete(folderPath);
+      } else {
+        nextExpanded.add(folderPath);
+      }
+      expandedFoldersRef.current = nextExpanded;
+      setExpandedFolders(nextExpanded);
 
-      // Populate children in tree data if needed
-      const updateNode = async (nodes: TreeNode[]): Promise<TreeNode[]> => {
-        return Promise.all(
-          nodes.map(async (n) => {
-            if (n.path === folderPath && n.is_dir && !n.loaded) {
-              const children = await fetchDirectory(folderPath);
-              return { ...n, children, loaded: true };
-            }
-            if (n.children && n.children.length > 0) {
-              return { ...n, children: await updateNode(n.children) };
-            }
-            return n;
-          }),
-        );
-      };
+      if (wasExpanded) return;
 
-      setTreeData((curr) => {
-        updateNode(curr).then((updated) => setTreeData(updated));
-        return curr;
-      });
+      const children = await fetchDirectory(folderPath);
+      const patchChildren = (nodes: TreeNode[]): TreeNode[] =>
+        nodes.map((n) => {
+          if (n.path === folderPath && n.is_dir) {
+            return { ...n, children, loaded: true };
+          }
+          if (n.children && n.children.length > 0) {
+            return { ...n, children: patchChildren(n.children) };
+          }
+          return n;
+        });
+
+      setTreeData((curr) => patchChildren(curr));
     },
     [fetchDirectory],
   );
@@ -481,12 +533,12 @@ export function IDEView({
   const handleCreateConfirm = useCallback(async () => {
     if (!creatingItem || !newItemName.trim()) return;
     const name = newItemName.trim();
-    const parent = creatingItem.parentPath || rootPath;
+    const parent = (creatingItem.parentPath || rootPath).replace(/\/+$/, '');
     if (!parent) {
       onToast('Cannot create item: project path is missing', true);
       return;
     }
-    const fullPath = parent.endsWith('/') ? `${parent}${name}` : `${parent}/${name}`;
+    const fullPath = `${parent}/${name}`;
     try {
       if (creatingItem.isDir) {
         await createDir(fullPath);
@@ -498,58 +550,137 @@ export function IDEView({
       }
       setCreatingItem(null);
       setNewItemName('');
-      await refreshTree();
+
+      // Auto-expand parent folder (and intermediate ancestors) so the new item is immediately visible
+      const nextExpanded = new Set(expandedFoldersRef.current);
+      const cleanRoot = rootPath.replace(/\/+$/, '');
+      if (parent && parent !== cleanRoot) {
+        let cur = parent;
+        while (cur && cur.length >= cleanRoot.length && cur !== cleanRoot) {
+          nextExpanded.add(cur);
+          const idx = cur.lastIndexOf('/');
+          if (idx <= 0) break;
+          cur = cur.slice(0, idx);
+        }
+      }
+      expandedFoldersRef.current = nextExpanded;
+      setExpandedFolders(nextExpanded);
+
+      await Promise.all([refreshTree({ expandedOverride: nextExpanded }), refreshGit()]);
+      window.dispatchEvent(new CustomEvent('tto:files-changed', { detail: { path: fullPath, event: 'created' } }));
     } catch (err: any) {
       onToast(`Create failed: ${err?.message || err}`, true);
     }
-  }, [creatingItem, newItemName, rootPath, onOpenFile, onToast, refreshTree]);
+  }, [creatingItem, newItemName, rootPath, onOpenFile, onToast, refreshTree, refreshGit]);
 
   // Manual refresh with full feedback
   const handleManualRefresh = useCallback(async () => {
     try {
-      await Promise.all([refreshTree(), refreshGit()]);
+      const tasks: Promise<unknown>[] = [refreshTree({ throwOnError: true }), refreshGit()];
+      if (searchFilter.trim() && rootPath) {
+        tasks.push(
+          searchProjectFiles(rootPath, searchFilter.trim(), 100).then((res) => {
+            setSearchResults(res.results || []);
+          }),
+        );
+      }
+      await Promise.all(tasks);
       onToast('Explorer refreshed');
     } catch (err: any) {
       onToast(`Refresh failed: ${err?.message || err}`, true);
     }
-  }, [refreshTree, refreshGit, onToast]);
+  }, [refreshTree, refreshGit, searchFilter, rootPath, onToast]);
 
   // Collapse all open folders in explorer
   const handleCollapseAll = useCallback(() => {
-    setExpandedFolders(new Set());
+    const empty = new Set<string>();
+    expandedFoldersRef.current = empty;
+    setExpandedFolders(empty);
     onToast('Collapsed all folders');
   }, [onToast]);
 
   // Rename item
   const handleRenameConfirm = useCallback(async () => {
     if (!renamingItem || !renameDraft.trim()) return;
+    const newName = renameDraft.trim();
+    const oldPath = renamingItem.path;
+    const parentDir = oldPath.slice(0, oldPath.lastIndexOf('/'));
+    const newPath = parentDir ? `${parentDir}/${newName}` : newName;
     try {
-      await renameFile(renamingItem.path, renameDraft.trim());
-      onToast(`Renamed to "${renameDraft.trim()}"`);
+      await renameFile(oldPath, newName);
+      onToast(`Renamed to "${newName}"`);
       setRenamingItem(null);
       setRenameDraft('');
-      refreshTree();
+
+      const nextExpanded = new Set<string>();
+      for (const p of expandedFoldersRef.current) {
+        if (p === oldPath) nextExpanded.add(newPath);
+        else if (p.startsWith(`${oldPath}/`)) nextExpanded.add(`${newPath}${p.slice(oldPath.length)}`);
+        else nextExpanded.add(p);
+      }
+      expandedFoldersRef.current = nextExpanded;
+      setExpandedFolders(nextExpanded);
+
+      await Promise.all([refreshTree({ expandedOverride: nextExpanded }), refreshGit()]);
+      window.dispatchEvent(new CustomEvent('tto:files-changed', { detail: { path: newPath, event: 'modified' } }));
     } catch (err: any) {
       onToast(`Rename failed: ${err?.message || err}`, true);
     }
-  }, [renamingItem, renameDraft, onToast, refreshTree]);
+  }, [renamingItem, renameDraft, onToast, refreshTree, refreshGit]);
 
-  // Delete item
+  // Delete item (file or directory recursively)
   const handleDeleteItem = useCallback(
-    async (path: string, name: string) => {
-      if (!window.confirm(`Are you sure you want to delete "${name}"?`)) return;
-      try {
-        await deleteFile(path);
-        onToast(`Deleted "${name}"`);
-        if (activeFile === path) {
-          onCloseFile(path);
+    async (path: string, name: string, isDir = false) => {
+      const promptMsg = isDir
+        ? `Are you sure you want to delete folder "${name}" and all of its contents?`
+        : `Are you sure you want to delete "${name}"?`;
+      let confirmed = false;
+      if (isTauri()) {
+        try {
+          confirmed = await confirmDialog(promptMsg, { title: 'Confirm Delete', kind: 'warning' });
+        } catch {
+          confirmed = window.confirm(promptMsg);
         }
-        refreshTree();
+      } else {
+        confirmed = window.confirm(promptMsg);
+      }
+      if (!confirmed) return;
+
+      try {
+        if (isDir) {
+          await deleteDir(path);
+        } else {
+          await deleteFile(path);
+        }
+        onToast(`Deleted "${name}"`);
+
+        // Close any open files matching this path or inside a deleted folder
+        for (const f of openFiles) {
+          if (f.path === path || (isDir && f.path.startsWith(`${path}/`))) {
+            onCloseFile(f.path);
+          }
+        }
+        if (activeFile === path || (isDir && activeFile?.startsWith(`${path}/`))) {
+          onCloseFile(activeFile);
+        }
+
+        // Prune deleted directory paths from expandedFolders
+        const nextExpanded = new Set<string>();
+        for (const p of expandedFoldersRef.current) {
+          if (p !== path && !p.startsWith(`${path}/`)) {
+            nextExpanded.add(p);
+          }
+        }
+        expandedFoldersRef.current = nextExpanded;
+        setExpandedFolders(nextExpanded);
+
+        await Promise.all([refreshTree({ expandedOverride: nextExpanded }), refreshGit()]);
+        window.dispatchEvent(new CustomEvent('tto:files-changed', { detail: { path, event: 'deleted' } }));
       } catch (err: any) {
         onToast(`Delete failed: ${err?.message || err}`, true);
       }
     },
-    [activeFile, onCloseFile, onToast, refreshTree],
+    [activeFile, openFiles, onCloseFile, onToast, refreshTree, refreshGit],
   );
 
   // Recursive Tree Node Renderer
@@ -684,7 +815,7 @@ export function IDEView({
             <button
               type="button"
               title="Delete"
-              onClick={() => handleDeleteItem(node.path, node.name)}
+              onClick={() => handleDeleteItem(node.path, node.name, node.is_dir)}
               style={{
                 background: 'none',
                 border: 'none',

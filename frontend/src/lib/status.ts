@@ -5,6 +5,7 @@
 import type { UnifiedTerminal } from '@/types';
 import { TerminalManager } from '@/terminal/TerminalManager';
 import { formatLiveDuration, formatTimeOfDay } from '@/lib/format';
+import { isTauri } from '@/lib/tauri';
 
 export type TermStatus = 'empty' | 'closed' | 'running' | 'stopped' | 'over' | 'asking' | 'idle';
 
@@ -167,6 +168,46 @@ export function deriveTaskStatus(
   // 2. Fetch live terminal buffer (prompt / question detection only)
   const linesList = TerminalManager.lastLines(tty, 80);
   const nonBlankLines = linesList.map((l) => l.trim()).filter(Boolean);
+
+  // Preview / non-Tauri empty-buffer fallback: evaluate sidecar/preview signals
+  // before isAtUniversalPrompt([]) short-circuits to 'idle'.
+  if (!isTauri() && nonBlankLines.length === 0) {
+    if (st === 'asking') {
+      return 'asking';
+    }
+    const previewLines = [entry.live_output || '', entry.opencode_status?.last_text || '']
+      .join('\n')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (previewLines.length > 0) {
+      const previewTail = previewLines.slice(-15);
+      const previewLast = previewLines[previewLines.length - 1] || '';
+      if (isUniversalQuestion(previewTail, previewLast)) {
+        return 'asking';
+      }
+    }
+    const ocStatePreview: string = (entry as any)?.opencode_status?.state ?? 'off';
+    if (ocStatePreview === 'working') {
+      return 'running';
+    }
+    if (ocStatePreview === 'waiting') {
+      return 'idle';
+    }
+    if (st.length > 0) {
+      return 'running';
+    }
+    if (
+      previewLines.length > 0 &&
+      /(?:thought for\s+\d+|thinking\.\.\.|\*\s+(?:update|explore|read|edit|bash|write)\b|running tool\b|executing bash\b|generating\b|analyzing\b|searching\b|compiling\b|building\b|testing\b|fetching\b|downloading\b|installing\b|press esc to interrupt)/i.test(
+        previewLines.slice(-15).join('\n')
+      )
+    ) {
+      return 'running';
+    }
+    return 'idle';
+  }
+
   const lastLine = nonBlankLines[nonBlankLines.length - 1] || '';
   const recentTailLines = nonBlankLines.slice(-15);
   const recentTail = recentTailLines.join('\n');

@@ -5,7 +5,7 @@
 
 import { useEffect } from 'react';
 import { wsBase } from '@/lib/api';
-import { withSessionToken } from '@/lib/sessionAuth';
+import { isWorkbenchPreview, withSessionToken } from '@/lib/sessionAuth';
 import { listProjects } from '@/city/api';
 import { useCityStore } from '@/city/store';
 
@@ -14,6 +14,9 @@ export function useProjectsFeed() {
   const setLoaded = useCityStore((s) => s.setLoaded);
 
   useEffect(() => {
+    if (isWorkbenchPreview()) {
+      return;
+    }
     let disposed = false;
     let ws: WebSocket | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;

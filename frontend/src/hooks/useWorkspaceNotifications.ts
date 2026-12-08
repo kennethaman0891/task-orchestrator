@@ -29,6 +29,8 @@ export interface WorkspaceNotification {
   duration?: ReturnType<typeof getTerminalWorkDuration>;
 }
 
+export type WorkspaceNotificationsState = ReturnType<typeof useWorkspaceNotifications>;
+
 interface UseWorkspaceNotificationsProps {
   workspaces: Workspace[];
   terminals: Record<string, UnifiedTerminal>;

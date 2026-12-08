@@ -9,6 +9,18 @@ import { invoke, isTauri } from './tauri';
 
 const HEADER = 'X-Task-Orchestrator-Token';
 
+export function isLoopbackHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname.toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+}
+
+export function isWorkbenchPreview(): boolean {
+  if (typeof window === 'undefined' || isTauri()) return false;
+  if (!isLoopbackHost()) return false;
+  return new URLSearchParams(window.location.search).get('workbenchPreview') === '1';
+}
+
 let token: string | null = null;
 let ready: Promise<void> = Promise.resolve();
 
@@ -79,6 +91,11 @@ function installFetchWrapper(): void {
 
 /** Load the token and wrap fetch. Call before the first sidecar request. */
 export function installSessionAuth(): Promise<void> {
+  if (isWorkbenchPreview()) {
+    token = null;
+    ready = Promise.resolve();
+    return ready;
+  }
   const baked = devToken();
   if (baked) token = baked;
   installFetchWrapper();

@@ -174,7 +174,11 @@ rm -rf "$STAGE"
 
 step "9/9 gate: fresh JS boot line within 20s"
 BEFORE=$(wc -l < "$DIAG" 2>/dev/null || echo 0)
-open -a "$APP"
+env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY -u all_proxy \
+  -u NODE_EXTRA_CA_CERTS -u SSL_CERT_FILE -u CURL_CA_BUNDLE -u REQUESTS_CA_BUNDLE \
+  -u AWS_CA_BUNDLE -u GIT_SSL_CAINFO -u GRPC_DEFAULT_SSL_ROOTS_FILE_PATH \
+  -u PIP_CERT -u npm_config_cafile \
+  open -a "$APP"
 OK=0
 for _ in $(seq 1 20); do
   sleep 1

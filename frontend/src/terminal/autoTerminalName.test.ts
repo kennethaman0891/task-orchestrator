@@ -114,4 +114,30 @@ import {
   assert.equal(getAutoTerminalName(tty, ['❯ '], 'antigravity', 500), undefined);
 }
 
+// 5. External OpenCode session_title & multi-line prompt support
+{
+  const tty = 'term-test-oc';
+  clearAutoTerminalName(tty);
+
+  // Non-default OpenCode session_title takes precedence over literal prompt words
+  assert.equal(
+    getAutoTerminalName(tty, ['❯ hey check this weird prompt'], 'opencode', 100, 'Auth Session Fix'),
+    'Auth Session Fix'
+  );
+
+  // Default placeholder "New session - ..." is ignored
+  assert.equal(
+    getAutoTerminalName(tty, ['❯ refactor sidebar rename'], 'opencode', 200, 'New session - 2026-12-03'),
+    'Refactor Sidebar Rename'
+  );
+
+  // Multi-line wrapped prompt joins continuation lines
+  const multiLine = [
+    '❯ please fix the terminal',
+    'auto rename dialog',
+    'Thinking...',
+  ];
+  assert.equal(extractTaskFromBuffer(multiLine, 'claude'), 'Fix Terminal Auto Rename');
+}
+
 console.log('✓ autoTerminalName tests passed');
