@@ -56,6 +56,10 @@ frontend/data/
 Thumbs.db
 *.dmg
 
+# --- Playwright ---
+test-results/
+playwright-report/
+
 # --- Repo hygiene ---
 dmg_temp/
 /screenshots/
