@@ -1246,7 +1246,7 @@ export function GridView({
               type="button"
               className="session-pill-cmdk"
               onClick={onOpenCommandPalette}
-              title="Open Command Palette (⌘K)"
+              title="Open Command Palette (⌘K / Ctrl+Shift+K)"
             >
               <Command size={11} />
               <span>⌘K</span>

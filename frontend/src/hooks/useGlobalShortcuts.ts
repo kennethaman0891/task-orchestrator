@@ -66,7 +66,7 @@ function isFormInput(target: EventTarget | null): boolean {
  * useGlobalShortcuts — provides browser-grade keyboard shortcuts across the app.
  *
  * Supported shortcuts:
- *   - Cmd+K / Ctrl+K: Toggle Command Palette
+ *   - Cmd+K / Ctrl+Shift+K: Toggle Command Palette
  *   - Cmd+T / Ctrl+T: New Tab / New Terminal (auto-fills empty slot in Grid or appends tab in Workspace)
  *   - Cmd+W / Ctrl+W: Close active terminal tab or grid pane
  *   - Cmd+1..9 / Ctrl+1..9: Quick switch to terminal/agent 1 through 9 (priority-sorted in Grid)
@@ -216,15 +216,20 @@ export function useGlobalShortcuts({
       const key = e.key.toLowerCase();
       const ws = current.activeWorkspace;
 
-      // ── Cmd+K / Ctrl+K: Toggle Command Palette (even inside xterm or palette input) ──
-      if (key === 'k' && !e.shiftKey && !e.altKey) {
+      // ── Cmd+K / Ctrl+Shift+K: Toggle Command Palette (even inside xterm or palette input) ──
+      // Bare Ctrl+K is intentionally left unhandled so terminal ^K (kill-to-EOL) passes through.
+      const isCommandPaletteShortcut =
+        key === 'k' &&
+        !e.altKey &&
+        ((e.metaKey && !e.ctrlKey && !e.shiftKey) || (e.ctrlKey && !e.metaKey && e.shiftKey));
+      if (isCommandPaletteShortcut) {
         e.preventDefault();
         e.stopPropagation();
         current.onToggleCommandPalette?.();
         return;
       }
 
-      // Command Palette Open Guard: only Cmd+K and Escape act globally while open.
+      // Command Palette Open Guard: only Cmd+K / Ctrl+Shift+K and Escape act globally while open.
       if (current.commandPaletteOpen) {
         return;
       }
