@@ -210,10 +210,9 @@ export const GridCard: React.FC<GridCardProps> = ({
           {cliLabel}
         </span>
 
-        {/* Monospace Title with optional agent badge and model pill */}
+        {/* Monospace Title with optional agent badge */}
         <span className="ws-pane-title">
           {card.agent && <span className="ws-pane-agent">{card.agent}</span>}
-          {card.model && <span className="ws-pane-model">{card.model}</span>}
           <span className="ws-pane-id" title={card.title}>
             {card.title}
           </span>

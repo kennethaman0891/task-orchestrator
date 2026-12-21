@@ -7,7 +7,7 @@ import type { UnifiedTerminal } from '@/types';
 import type { Workspace, Pane, GridMode, TemplateKey } from '@/lib/workspace';
 import { TerminalAnchor } from '@/components/terminal/TerminalPool';
 import { CliLogo } from '@/lib/cliLogos';
-import { isClosed, cleanModel } from '@/lib/format';
+import { isClosed } from '@/lib/format';
 import {
   deriveTaskStatus,
   statusLabel,
@@ -41,7 +41,6 @@ import {
   updateNotchState,
   type LayoutPreset,
   type RightRailTab,
-  type NotchBounds,
   type NotchState,
 } from './notchState';
 import {
@@ -216,12 +215,16 @@ const GridCard = memo(function GridCard({
 }: GridCardProps) {
   const { theme: t } = useTheme();
   const cardRef = useRef<HTMLDivElement>(null);
-  const { pane, status, tier, cli, cliName, logoCli, displayName, model, entry } = agent;
+  const { pane, status, tier, cli, cliName, logoCli, displayName, entry } = agent;
   const [isEditing, setIsEditing] = useState(false);
   const [renameDraft, setRenameDraft] = useState(displayName);
 
   const label = statusLabel(status);
   const badgeColor = tierDisplayColor(tier, label.color);
+  const runtimeLabel = (cliName || cli || '').trim();
+  const showRuntimeLabel =
+    Boolean(runtimeLabel) &&
+    !displayName.toLowerCase().includes(runtimeLabel.toLowerCase());
   const isCardActive = isSelected || focusedTerminal === pane.tty;
   const showPreviewTranscript = !isTauri() && !TerminalManager.has(pane.tty);
   const previewContent =
@@ -312,11 +315,9 @@ const GridCard = memo(function GridCard({
             </span>
           )}
 
-          <CliLogo cli={logoCli} size={13} />
+          <CliLogo cli={logoCli} size={14} />
 
           <div className="ws-pane-title">
-            <span className="ws-pane-agent">{cliName || cli}</span>
-            {model && <span className="ws-pane-model">{model}</span>}
             {isEditing ? (
               <input
                 type="text"
@@ -337,8 +338,8 @@ const GridCard = memo(function GridCard({
                   border: '1px solid #38bdf8',
                   borderRadius: '3px',
                   color: '#fff',
-                  fontSize: '11px',
-                  padding: '0 4px',
+                  fontSize: '11.5px',
+                  padding: '0 5px',
                   outline: 'none',
                   fontFamily: 'inherit',
                   minWidth: 0,
@@ -346,16 +347,26 @@ const GridCard = memo(function GridCard({
                 }}
               />
             ) : (
-              <span
-                className="ws-pane-id ws-pane-title-text"
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  setIsEditing(true);
-                }}
-                title={`${displayName} (double-click to rename)`}
-              >
-                {displayName}
-              </span>
+              <>
+                <span
+                  className="ws-pane-id ws-pane-title-text"
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    setIsEditing(true);
+                  }}
+                  title={`${displayName} (double-click to rename)`}
+                >
+                  {displayName}
+                </span>
+                {showRuntimeLabel && (
+                  <>
+                    <span className="ws-pane-sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="ws-pane-agent">{runtimeLabel}</span>
+                  </>
+                )}
+              </>
             )}
             {tuiActive && (
               <span
@@ -365,7 +376,7 @@ const GridCard = memo(function GridCard({
                   alignItems: 'center',
                   color: t.colors.text.muted,
                   flexShrink: 0,
-                  opacity: 0.85,
+                  opacity: 0.75,
                 }}
               >
                 <SquareTerminal size={12} />
@@ -377,18 +388,14 @@ const GridCard = memo(function GridCard({
         <div className="ws-pane-head-actions">
           <span
             className={`ws-pane-tier-pill tier-${tier}`}
-            style={{
-              background: `${badgeColor}18`,
-              borderColor: `${badgeColor}45`,
-              color: badgeColor,
-            }}
+            style={{ color: badgeColor }}
           >
             <span
               className="ws-pane-tier-dot"
               style={{
                 background: badgeColor,
                 boxShadow:
-                  tier === 'RUNNING' || tier === 'ASKING' ? `0 0 5px ${badgeColor}` : 'none',
+                  tier === 'RUNNING' || tier === 'ASKING' ? `0 0 6px ${badgeColor}90` : 'none',
               }}
             />
             <span>{tier}</span>
@@ -652,7 +659,6 @@ export function GridView({
 
   const stageContainerRef = useRef<HTMLDivElement>(null);
   const settleTimerRef = useRef<number | null>(null);
-  const [stageBounds, setStageBounds] = useState<NotchBounds | undefined>(undefined);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth - 348 : 1092,
     height: typeof window !== 'undefined' ? window.innerHeight - 76 : 824,
@@ -663,21 +669,6 @@ export function GridView({
     if (!el) return;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    const next: NotchBounds = {
-      left: Math.round(rect.left),
-      top: Math.round(rect.top),
-      right: Math.round(rect.right),
-      bottom: Math.round(rect.bottom),
-    };
-    setStageBounds((prev) =>
-      prev &&
-      prev.left === next.left &&
-      prev.top === next.top &&
-      prev.right === next.right &&
-      prev.bottom === next.bottom
-        ? prev
-        : next,
-    );
     const w = Math.round(rect.width);
     const h = Math.round(rect.height);
     setStageSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
@@ -740,8 +731,6 @@ export function GridView({
         override?.tier ?? deriveWorkbenchTier(status, entry, lines);
 
       const agentName = entry?.agent?.trim() || '';
-      const rawModel = entry?.model || entry?.tokens?.model || entry?.opencode_model || '';
-      const shortModel = rawModel ? cleanModel(rawModel) : '';
       const logoCli = resolveLogoCli(entry?.cli || meta.cli, agentName);
 
       const defaultName =
@@ -780,7 +769,6 @@ export function GridView({
         cliName: meta.cliName,
         logoCli,
         displayName,
-        model: shortModel || undefined,
         elapsedStr: meta.duration?.durationStr || '',
         lastTaskDurationStr: meta.duration?.lastTaskDurationStr,
         tailLine,
@@ -1368,7 +1356,6 @@ export function GridView({
         rightRailOpen={effectiveRightRailOpen}
         onToggleRightRail={() => handleSetRightRailOpen(!effectiveRightRailOpen)}
         rightRailTab={effectiveRightRailTab}
-        bounds={stageBounds}
       />
     </div>
   );

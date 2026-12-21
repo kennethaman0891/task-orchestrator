@@ -207,6 +207,11 @@ export function RightRail({
             agents.map((agent, index) => {
               const isFocused = focusedAgent?.pane.id === agent.pane.id;
               const isOnStage = stagePaneIds.has(agent.pane.id);
+              const metaParts = [
+                agent.cliName || agent.cli,
+                isOnStage ? 'ON STAGE' : 'OFF STAGE',
+                agent.elapsedStr,
+              ].filter(Boolean);
               return (
                 <div
                   key={agent.pane.id}
@@ -222,19 +227,18 @@ export function RightRail({
                   }}
                 >
                   <div className="rail-card-top">
-                    <div className="rail-card-badges">
+                    <div className="rail-card-identity">
                       <span className="rail-priority-idx">#{index + 1}</span>
-                      <CliLogo cli={agent.logoCli} size={12} />
-                      <span className="rail-runtime-pill">{agent.cliName || agent.cli}</span>
-                      {agent.model && <span className="rail-model-pill">{agent.model}</span>}
+                      <CliLogo cli={agent.logoCli} size={13} />
+                      <span className="rail-card-title" title={agent.displayName}>
+                        {agent.displayName}
+                      </span>
                     </div>
                     <span className={tierBadgeClass(agent.tier)}>
                       <span className="rail-status-dot" />
                       <span>{agent.tier}</span>
                     </span>
                   </div>
-
-                  <div className="rail-card-title">{agent.displayName}</div>
 
                   {agent.tailLine && (
                     <div className="rail-card-tail" title={agent.tailLine}>
@@ -243,9 +247,8 @@ export function RightRail({
                   )}
 
                   <div className="rail-card-foot">
-                    <span className="rail-card-meta">
-                      {isOnStage ? 'ON STAGE' : 'OFF STAGE'}
-                      {agent.elapsedStr ? ` · ${agent.elapsedStr}` : ''}
+                    <span className="rail-card-meta" title={metaParts.join(' · ')}>
+                      {metaParts.join(' · ')}
                     </span>
                     <button
                       type="button"
@@ -288,21 +291,26 @@ export function RightRail({
               <div className="rail-scroll">
                 <div className="rail-inspector-header">
                   <div className="rail-card-top">
-                    <div className="rail-card-badges">
+                    <div className="rail-card-identity">
                       <CliLogo cli={focusedAgent.logoCli} size={14} />
-                      <span className="rail-runtime-pill">
-                        {focusedAgent.cliName || focusedAgent.cli}
+                      <span className="rail-card-title" title={focusedAgent.displayName}>
+                        {focusedAgent.displayName}
                       </span>
-                      {focusedAgent.model && (
-                        <span className="rail-model-pill">{focusedAgent.model}</span>
-                      )}
                     </div>
                     <span className={tierBadgeClass(focusedAgent.tier)}>
                       <span className="rail-status-dot" />
                       <span>{focusedAgent.tier}</span>
                     </span>
                   </div>
-                  <div className="rail-card-title">{focusedAgent.displayName}</div>
+                  <div className="rail-inspector-meta">
+                    {[
+                      focusedAgent.cliName || focusedAgent.cli,
+                      stagePaneIds.has(focusedAgent.pane.id) ? 'ON STAGE' : 'OFF STAGE',
+                      focusedAgent.elapsedStr,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </div>
                 </div>
 
                 {focusedAgent.tier === 'ASKING' && (

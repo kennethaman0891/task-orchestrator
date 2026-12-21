@@ -15500,33 +15500,44 @@ h1 {
 
 .stage-grid .ws-pane-head {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 6px 10px;
-  min-height: 38px;
+  gap: 10px;
+  padding: 0 10px;
+  min-height: 34px;
+  height: 34px;
   flex: none;
+  background: rgba(255, 255, 255, 0.02);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .ws-pane-head-primary {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
-  flex: 1 1 180px;
+  flex: 1 1 0%;
+  overflow: hidden;
 }
 
 .ws-pane-head-actions {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
 .stage-grid .ws-pane-icon-btn {
   flex-shrink: 0;
   white-space: nowrap;
+  color: rgba(220, 224, 218, 0.65);
+  border-radius: 5px;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.stage-grid .ws-pane-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f0f1ee;
 }
 
 .stage-grid .ws-pane-icon-btn.wide {
@@ -15535,65 +15546,82 @@ h1 {
   height: 22px;
   padding: 0 7px;
   gap: 3px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   line-height: 1;
 }
 
 .stage-grid .ws-pane-title {
-  white-space: normal;
-  overflow: visible;
-  text-overflow: unset;
-  flex-wrap: wrap;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-wrap: nowrap;
   flex: 1 1 0%;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.25;
+  letter-spacing: 0;
+}
+
+.stage-grid .ws-pane-sep {
+  color: rgba(146, 151, 145, 0.48);
   font-size: 11px;
-  line-height: 1.3;
+  flex: 0 0 auto;
+  user-select: none;
 }
 
 .stage-grid .ws-pane-agent {
+  background: transparent;
+  border: none;
+  padding: 0;
+  border-radius: 0;
+  color: var(--muted, #8e948d);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
   max-width: none;
   overflow: visible;
   text-overflow: unset;
   flex: 0 0 auto;
+  white-space: nowrap;
 }
 
-.stage-grid .ws-pane-model {
-  display: inline-flex;
-  max-width: none;
-  overflow: visible;
-  text-overflow: unset;
-  flex: 0 0 auto;
-}
-
+.stage-grid .ws-pane-title-text,
 .ws-pane-title-text {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
-  color: #e5e8e3;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  color: #ecefe9;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
   cursor: text;
 }
 
 .ws-pane-tier-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 9999px;
-  border: 1px solid transparent;
-  font-size: 9.5px;
+  gap: 5px;
+  padding: 0 6px 0 2px;
+  border-radius: 0;
+  border: none;
+  background: transparent;
+  font-size: 10px;
   font-family: var(--mono);
-  font-weight: 700;
-  letter-spacing: 0.03em;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .ws-pane-tier-dot {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
 }
@@ -15845,9 +15873,9 @@ h1 {
 
 .rail-agent-card {
   background: #101210;
-  border: 1px solid var(--border, #292c29);
+  border: 1px solid rgba(255, 255, 255, 0.07);
   border-radius: 8px;
-  padding: 9px 10px;
+  padding: 10px 11px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -15855,24 +15883,24 @@ h1 {
   transition: border-color 0.12s ease, background 0.12s ease;
 }
 .rail-agent-card:hover {
-  background: #1a1d1a;
-  border-color: #3f453f;
+  background: #161916;
+  border-color: rgba(255, 255, 255, 0.14);
 }
 .rail-agent-card.active {
-  border-color: var(--accent, #3b9cff);
-  background: #131a22;
+  border-color: rgba(59, 156, 255, 0.65);
+  background: #121820;
 }
 .rail-agent-card.state-ASKING {
-  border-left: 3px solid #f59e0b;
+  border-left: 2.5px solid #f59e0b;
 }
 .rail-agent-card.state-ERROR {
-  border-left: 3px solid #ef4444;
+  border-left: 2.5px solid #ef4444;
 }
 .rail-agent-card.state-RUNNING {
-  border-left: 3px solid #4ade80;
+  border-left: 2.5px solid #4ade80;
 }
 .rail-agent-card.state-IDLE {
-  opacity: 0.88;
+  opacity: 0.9;
 }
 .rail-agent-card.state-IDLE:hover,
 .rail-agent-card.state-IDLE.active {
@@ -15881,95 +15909,69 @@ h1 {
 
 .rail-card-top {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
+  min-width: 0;
 }
-.rail-card-badges {
+.rail-card-identity {
   display: flex;
   align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
+  gap: 6px;
   min-width: 0;
+  flex: 1 1 0%;
 }
 .rail-priority-idx {
   font-family: var(--mono);
   font-size: 10px;
-  font-weight: 700;
-  color: var(--muted, #929791);
-}
-.rail-runtime-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-family: var(--mono);
-  font-size: 10px;
-  font-weight: 600;
-  color: #93c5fd;
-  border: 1px solid rgba(59, 156, 255, 0.3);
-  background: rgba(59, 156, 255, 0.08);
-  white-space: nowrap;
-}
-.rail-model-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 5px;
-  border-radius: 4px;
-  font-family: var(--mono);
-  font-size: 9.5px;
-  color: #c4b5fd;
-  border: 1px solid rgba(168, 85, 247, 0.28);
-  background: rgba(168, 85, 247, 0.08);
-  white-space: nowrap;
+  font-weight: 500;
+  color: rgba(146, 151, 145, 0.72);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .rail-status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 1px 6px;
-  border-radius: 9999px;
+  gap: 5px;
+  padding: 0;
+  border: none;
+  background: transparent;
   font-size: 9.5px;
-  font-weight: 700;
+  font-weight: 600;
   font-family: var(--mono);
+  letter-spacing: 0.04em;
   white-space: nowrap;
   flex-shrink: 0;
 }
 .rail-status-dot {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
 }
 .rail-status-pill.st-ASKING {
-  background: rgba(245, 158, 11, 0.16);
   color: #fbbf24;
-  border: 1px solid rgba(245, 158, 11, 0.38);
 }
 .rail-status-pill.st-ASKING .rail-status-dot {
   background: #f59e0b;
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.55);
 }
 .rail-status-pill.st-ERROR {
-  background: rgba(239, 68, 68, 0.16);
   color: #fca5a5;
-  border: 1px solid rgba(239, 68, 68, 0.38);
 }
 .rail-status-pill.st-ERROR .rail-status-dot {
   background: #ef4444;
 }
 .rail-status-pill.st-RUNNING {
-  background: rgba(74, 222, 128, 0.14);
   color: #86efac;
-  border: 1px solid rgba(74, 222, 128, 0.32);
 }
 .rail-status-pill.st-RUNNING .rail-status-dot {
   background: #4ade80;
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.55);
 }
 .rail-status-pill.st-IDLE {
-  background: rgba(148, 163, 184, 0.12);
-  color: #94a3b8;
-  border: 1px solid rgba(148, 163, 184, 0.24);
+  color: #8b949e;
 }
 .rail-status-pill.st-IDLE .rail-status-dot {
   background: #64748b;
@@ -15979,30 +15981,42 @@ h1 {
   font-weight: 600;
   font-size: 12.5px;
   color: var(--text, #f0f1ee);
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.35;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  line-height: 1.3;
 }
 
 .rail-card-tail {
   font-family: var(--mono);
   font-size: 11px;
-  color: var(--muted, #929791);
+  color: rgba(154, 160, 153, 0.85);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1.35;
 }
 
 .rail-card-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 1px;
 }
-.rail-card-meta {
-  font-family: var(--mono);
-  font-size: 10px;
-  color: var(--muted, #929791);
+.rail-card-meta,
+.rail-inspector-meta {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted, #8e948d);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  letter-spacing: 0.01em;
 }
 
 .rail-inspect-btn {
@@ -16011,15 +16025,18 @@ h1 {
   gap: 3px;
   padding: 2px 7px;
   border-radius: 5px;
-  border: 1px solid var(--border, #292c29);
-  background: #151715;
-  color: #d6dbd4;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: transparent;
+  color: #c7cdc5;
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: 500;
+  flex-shrink: 0;
   cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 .rail-inspect-btn:hover {
-  border-color: var(--accent, #3b9cff);
+  border-color: rgba(59, 156, 255, 0.55);
+  background: rgba(59, 156, 255, 0.1);
   color: #fff;
 }
 
@@ -16027,11 +16044,11 @@ h1 {
 .rail-inspector-header {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
+  gap: 5px;
+  padding: 10px 11px;
   border-radius: 8px;
   background: #101210;
-  border: 1px solid var(--border, #292c29);
+  border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 .rail-blocker-gate {
