@@ -135,6 +135,15 @@ export function TerminalPool({ sessionIds }: PoolProps) {
               continue;
             }
 
+            // Shared link opener for both OSC 8 hyperlinks (linkHandler) and plain-text URLs (WebLinksAddon).
+            const openTerminalLink = (event: MouseEvent, uri: string) => {
+              event.preventDefault();
+              console.log('[TerminalPool] Opening link:', uri);
+              tauri.openUrl(uri).catch((err) => {
+                console.error('[TerminalPool] Failed to open link:', uri, err);
+              });
+            };
+
             // Use latest theme from ref
             const t = themeRef.current;
             const term = new Terminal({
@@ -156,19 +165,14 @@ export function TerminalPool({ sessionIds }: PoolProps) {
               // Shells stay on the DOM renderer. Canvas is promoted later for
               // full-screen CLIs so idle panes do not each own a GPU layer.
               customGlyphs: false,
+              linkHandler: {
+                activate: openTerminalLink,
+              },
             });
 
             const fitAddon = new FitAddon();
             term.loadAddon(fitAddon);
-            term.loadAddon(
-              new WebLinksAddon((event, uri) => {
-                event.preventDefault();
-                console.log('[TerminalPool] Opening link:', uri);
-                tauri.openUrl(uri).catch((err) => {
-                  console.error('[TerminalPool] Failed to open link:', uri, err);
-                });
-              })
-            );
+            term.loadAddon(new WebLinksAddon(openTerminalLink));
 
             // Create host div, parked off-screen until an anchor claims it
             const host = document.createElement('div');
