@@ -541,10 +541,11 @@ pub async fn open_url(url: String) -> Result<(), String> {
     if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
         return Err("Only http:// and https:// URLs are allowed".to_string());
     }
-    // Strict validation: disallow control characters, quotes, and command separators
+    // Reject control chars, whitespace, and quotes/angle-brackets/backticks.
+    // Allow valid URL characters like `&`, `%`, and `;` (Command::new does not invoke a shell).
     if trimmed
         .chars()
-        .any(|c| c.is_control() || "&|;`\"'<>^% \t\r\n".contains(c))
+        .any(|c| c.is_control() || c.is_whitespace() || "\"'<>`".contains(c))
     {
         return Err("URL contains illegal characters".to_string());
     }
