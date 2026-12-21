@@ -336,6 +336,7 @@ pub fn run() {
                 gateway_ipc::gateway_set_url,
                 gateway_ipc::gateway_identity,
                 ipc::pick_file,
+                ipc::pick_image_file,
                 ipc::pick_folder,
                 ipc::get_home_dir,
                 ipc::path_exists,

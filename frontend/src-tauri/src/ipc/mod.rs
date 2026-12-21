@@ -340,13 +340,112 @@ pub async fn pick_file(app: tauri::AppHandle) -> Result<Option<String>, String> 
     }))
 }
 
+#[derive(serde::Serialize)]
+pub struct PickedImageFile {
+    pub name: String,
+    pub mime: String,
+    pub data_base64: String,
+}
+
+fn resolve_initial_dir(initial_dir: Option<String>) -> Option<std::path::PathBuf> {
+    let raw = initial_dir?.trim().to_string();
+    if raw.is_empty() {
+        return None;
+    }
+    let expanded = if raw == "~" {
+        super::home_dir()
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        super::home_dir().join(rest)
+    } else {
+        std::path::PathBuf::from(raw)
+    };
+    if expanded.is_dir() {
+        Some(expanded)
+    } else if let Some(parent) = expanded.parent() {
+        if parent.is_dir() {
+            Some(parent.to_path_buf())
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
 #[tauri::command]
-pub async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+pub async fn pick_image_file(
+    app: tauri::AppHandle,
+    initial_dir: Option<String>,
+) -> Result<Option<PickedImageFile>, String> {
+    use base64::Engine;
+    use tauri_plugin_dialog::DialogExt;
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<tauri_plugin_dialog::FilePath>>();
+    let mut builder = app.dialog().file().add_filter(
+        "Images",
+        &["png", "jpg", "jpeg", "webp", "gif", "svg", "ico", "bmp", "avif", "heic"],
+    );
+    if let Some(dir) = resolve_initial_dir(initial_dir) {
+        builder = builder.set_directory(dir);
+    }
+    builder.pick_file(move |p| {
+        let _ = tx.send(p);
+    });
+    let picked = rx.await.map_err(|_| "image picker failed".to_string())?;
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path_buf = match file_path {
+        tauri_plugin_dialog::FilePath::Path(p) => p,
+        tauri_plugin_dialog::FilePath::Url(u) => u
+            .to_file_path()
+            .map_err(|_| format!("invalid file URL: {}", u))?,
+    };
+    let bytes = std::fs::read(&path_buf)
+        .map_err(|e| format!("failed to read {}: {}", path_buf.display(), e))?;
+    let name = path_buf
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "icon".to_string());
+    let ext = path_buf
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "bmp" => "image/bmp",
+        "avif" => "image/avif",
+        "heic" => "image/heic",
+        _ => "application/octet-stream",
+    }
+    .to_string();
+    let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(Some(PickedImageFile {
+        name,
+        mime,
+        data_base64,
+    }))
+}
+
+#[tauri::command]
+pub async fn pick_folder(
+    app: tauri::AppHandle,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     // The desktop dialog API is callback-based (must run on the main thread);
     // bridge it to the async command with a oneshot channel.
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<tauri_plugin_dialog::FilePath>>();
-    app.dialog().file().pick_folder(move |p| {
+    let mut builder = app.dialog().file();
+    if let Some(dir) = resolve_initial_dir(initial_dir) {
+        builder = builder.set_directory(dir);
+    }
+    builder.pick_folder(move |p| {
         let _ = tx.send(p);
     });
     let picked = rx.await.map_err(|_| "folder picker failed".to_string())?;

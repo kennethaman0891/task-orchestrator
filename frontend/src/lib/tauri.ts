@@ -98,8 +98,14 @@ export const tauri = {
 
   // ── System ──────────────────────────────────────────────────────
 
-  pickFolder: () => invoke<string>('pick_folder'),
-  pickFile: () => invoke<string>('pick_file'),
+  pickFolder: (initialDir?: string) =>
+    invoke<string | null>('pick_folder', initialDir ? { initialDir } : {}),
+  pickFile: () => invoke<string | null>('pick_file'),
+  pickImageFile: (initialDir?: string) =>
+    invoke<{ name: string; mime: string; data_base64: string } | null>(
+      'pick_image_file',
+      initialDir ? { initialDir } : {},
+    ),
   getLaunchCwd: () => invoke<string>('get_launch_cwd'),
   pathExists: (path: string) => invoke<boolean>('path_exists', { path }),
   egoLiteStatus: () => invoke<any>('ego_lite_status'),
