@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { useTheme } from '@/contexts/ThemeContext';
 import {
   GripVertical,
@@ -572,7 +573,7 @@ export function GridNotch({
     position: 'fixed',
     left: `${displayX}px`,
     top: `${displayY}px`,
-    zIndex: 1000,
+    zIndex: 9999,
     visibility: isVisible ? 'visible' : 'hidden',
     display: 'flex',
     alignItems: 'center',
@@ -694,7 +695,7 @@ export function GridNotch({
       : `Floating Workbench Orb · ${filledCount}/${maxCount} staged · Click to expand`
     : `Workbench Notch (${activePresetMeta.fullLabel}) · ${filledCount} active · Drag to edge or corner`;
 
-  return (
+  const notchElement = (
     <div
       ref={notchRef}
       data-notch-mode={visualMode}
@@ -1131,4 +1132,6 @@ export function GridNotch({
       )}
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(notchElement, document.body) : notchElement;
 }
