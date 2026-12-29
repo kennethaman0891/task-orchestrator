@@ -60,6 +60,11 @@ Thumbs.db
 test-results/
 playwright-report/
 
+# --- Video production project & session markers ---
+tto-product-video/
+/TTO_MASTER_PRODUCTION_SCRIPT.md
+:memory:.ses
+
 # --- Repo hygiene ---
 dmg_temp/
 /screenshots/
