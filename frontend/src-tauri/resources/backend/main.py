@@ -2500,6 +2500,14 @@ try:
 except Exception as _e:  # noqa: BLE001
     print(f"[neurocity] router init FAILED (memory layer disabled): {_e!r}")
 
+# Separate Desks (Git worktree manager & NeuroCity merge recorder) — additive.
+try:
+    from routers import worktrees as _worktrees_mod
+    app.include_router(_worktrees_mod.router)
+    print("[worktrees] router mounted (/api/worktrees)")
+except Exception as _e:  # noqa: BLE001
+    print(f"[worktrees] router init FAILED (desks API disabled): {_e!r}")
+
 # Collab (remote collaboration) — additive, never breaks core boot
 # Ensure backend directory is on sys.path so routers can import collab_store, audit
 import sys
