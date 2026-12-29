@@ -1,10 +1,18 @@
 // ═══════════════════════════════════════════════════════════════════════════
-// Qwen Prime Orchestrator Studio
-// Reverse-engineers Prime-Agent intelligence, profiles laptop hardware specs,
-// benchmarks local Ollama Qwen models, and orchestrates tasks across terminals.
+// Qwen Prime — Multi-CLI Workspace Chat Orchestrator Studio
+// Select a workspace, chat a goal, and orchestrate across every open terminal
+// regardless of which CLI is running (Claude Code, OpenCode, Codex, Gemini,
+// Cursor, Qwen, Antigravity, Prime, bash/zsh, etc.).
 // ═══════════════════════════════════════════════════════════════════════════
 
-import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react';
+import {
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+  type KeyboardEvent,
+} from 'react';
 import { useTheme } from '@/contexts/ThemeContext';
 import type { UnifiedTerminal } from '@/types';
 import type { Workspace } from '@/lib/workspace';
@@ -19,116 +27,50 @@ import {
   isLightTheme,
   scrollbarStyle,
   selectBase,
-  type Theme,
 } from '@/lib/theme';
 import {
-  fetchQwenProfile,
-  runQwenBenchmark,
-  orchestrateQwenTask,
-  dispatchQwenPlan,
-  saveQwenPref,
-  type QwenModelBenchmark,
-  type QwenSystemProfileResponse,
-  type PrimeOrchestrationPlan,
-  type LocalRuntime,
-} from '@/lib/qwenApi';
-import { terminalsForWorkspace } from './qwenWorkspaceTerminals';
-import { dispatchBlockReason, pipelineRows, qwenBadgeLabel, qwenBadgeState } from './qwenBadgeState';
+  classifyCli,
+  detectRiskyCommand,
+  loadAiSettings,
+  resolveCliName,
+  subscribeAiSettings,
+  summarizeCliCounts,
+  type AiOrchestratorSettings,
+} from '@/lib/aiSettings';
 import {
-  Cpu,
-  Zap,
-  Brain,
-  Send,
-  Loader2,
-  ChevronDown,
-  ChevronUp,
-  Terminal,
-  Play,
-  Gauge,
-  Copy,
+  dispatchQwenPlan,
+  fetchQwenProfile,
+  listQwenPlans,
+  orchestrateQwenTask,
+  type LocalRuntime,
+  type PlannedSubtask,
+  type PrimeOrchestrationPlan,
+  type QwenSystemProfileResponse,
+} from '@/lib/qwenApi';
+import { terminalsForWorkspace, type QwenWorkspaceTerminal } from './qwenWorkspaceTerminals';
+import { dispatchBlockReason, qwenBadgeLabel, qwenBadgeState } from './qwenBadgeState';
+import {
+  AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  History,
+  Loader2,
+  PanelLeft,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
   Search,
+  Send,
+  Settings,
+  Sparkles,
+  Square,
+  Terminal,
+  Trash2,
+  X,
 } from 'lucide-react';
-
-const QUICK_PROMPTS = [
-  { label: 'Audit tests', text: 'Audit git status and run tests' },
-  { label: 'Refactor API', text: 'Refactor the API and verify endpoints' },
-  { label: 'Check build', text: 'Check dependencies and run the build' },
-  { label: 'Split work', text: 'Split the work across these terminals' },
-];
-
-function PipelineStage({
-  theme,
-  index,
-  title,
-  meta,
-  last,
-  children,
-}: {
-  theme: Theme;
-  index: number;
-  title: string;
-  meta?: string;
-  last?: boolean;
-  children?: ReactNode;
-}) {
-  return (
-    <div style={{ display: 'grid', gridTemplateColumns: '28px minmax(0, 1fr)', columnGap: 10 }}>
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-        <span
-          style={{
-            width: 22,
-            height: 22,
-            borderRadius: theme.borderRadius.full,
-            background: theme.colors.accent.light,
-            color: theme.colors.accent.primary,
-            border: `1px solid ${theme.colors.accent.primary}`,
-            fontSize: 11,
-            fontWeight: 700,
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-          }}
-        >
-          {index}
-        </span>
-        {!last && (
-          <span style={{ width: 1, flex: 1, minHeight: 14, background: theme.colors.border.primary }} />
-        )}
-      </div>
-      <div style={{ minWidth: 0, paddingBottom: last ? 0 : 14 }}>
-        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, minHeight: 22 }}>
-          <span style={{ fontSize: 12, fontWeight: 600 }}>{title}</span>
-          {meta ? (
-            <span
-              style={{
-                fontSize: 11,
-                color: theme.colors.text.muted,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {meta}
-            </span>
-          ) : null}
-        </div>
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function modelOptionLabel(model: QwenModelBenchmark, safeMax: number): string {
-  const parts = [model.model_name];
-  if (model.size_formatted) parts.push(model.size_formatted);
-  if (model.eval_tok_per_sec > 0) parts.push(`${model.eval_tok_per_sec} tok/s`);
-  if (model.is_fastest) parts.push('fastest');
-  if (model.is_agentic) parts.push('thinking');
-  if (safeMax > 0 && model.size_bytes > safeMax) parts.push('over RAM');
-  return parts.join(' · ');
-}
 
 interface Props {
   projectPath?: string;
@@ -137,6 +79,174 @@ interface Props {
   activeId?: string;
   sidecarConnected?: boolean;
   onToast: (msg: string, error?: boolean) => void;
+  onOpenSettings?: () => void;
+}
+
+type RosterFilter = 'all' | 'idle' | 'busy' | 'agents' | 'shells';
+
+type EnrichedTerminal = QwenWorkspaceTerminal & {
+  resolvedCli: string;
+  category: 'agent' | 'shell' | 'blocked';
+  shortTty: string;
+};
+
+interface UserMessage {
+  id: string;
+  role: 'user';
+  text: string;
+  workspaceName: string;
+  paneCount: number;
+  cliSummary: string;
+  createdAt: number;
+}
+
+interface PlanMessage {
+  id: string;
+  role: 'plan';
+  planId: string;
+  userGoal: string;
+  selectedModel: string;
+  thinkingProcess: string;
+  subtasks: PlannedSubtask[];
+  status: PrimeOrchestrationPlan['status'];
+  allowedTtys: string[] | null;
+  createdAt: number;
+  isHistorical?: boolean;
+}
+
+interface ResultMessage {
+  id: string;
+  role: 'result';
+  planId: string;
+  dryRun: boolean;
+  sentCount: number;
+  failedCount: number;
+  errors: Array<{ id: string; title: string; target: string; error: string }>;
+  createdAt: number;
+}
+
+interface ErrorMessage {
+  id: string;
+  role: 'error';
+  text: string;
+  createdAt: number;
+}
+
+type ChatMessage = UserMessage | PlanMessage | ResultMessage | ErrorMessage;
+
+const STARTER_PROMPTS = [
+  { label: 'Audit tests', text: 'Audit git status and run tests across the open panes' },
+  { label: 'Refactor API', text: 'Refactor the API handlers and verify endpoints' },
+  { label: 'Check build', text: 'Check dependencies and run the project build' },
+  { label: 'Split work', text: 'Split the next tasks evenly across these open terminals' },
+];
+
+const SLASH_COMMANDS = [
+  { cmd: '/test', label: 'Run tests', prompt: 'Audit git status and run the test suite across the relevant panes' },
+  { cmd: '/review', label: 'Code review', prompt: 'Review recent changes for bugs, edge cases, and style issues' },
+  { cmd: '/refactor', label: 'Refactor', prompt: 'Refactor the target module cleanly and verify tests still pass' },
+  { cmd: '/build', label: 'Check build', prompt: 'Check dependencies, run typecheck, and execute the build' },
+  { cmd: '/split', label: 'Split work', prompt: 'Split the remaining work across all selected terminals in parallel' },
+];
+
+const ROSTER_FILTERS: Array<{ key: RosterFilter; label: string }> = [
+  { key: 'all', label: 'All' },
+  { key: 'idle', label: 'Idle' },
+  { key: 'busy', label: 'Busy' },
+  { key: 'agents', label: 'Agents' },
+  { key: 'shells', label: 'Shells' },
+];
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function shortTtyBadge(tty: string, sessionId: string): string {
+  const raw = (tty || sessionId || '').trim();
+  if (!raw) return 'tty';
+  const stripped = raw.replace(/^\/dev\/tty/, '').replace(/^\/dev\//, '');
+  if (stripped.startsWith('s') && stripped.length <= 6) return stripped;
+  const ttysMatch = stripped.match(/ttys?(\d+)/i);
+  if (ttysMatch) return `s${ttysMatch[1]}`;
+  return stripped.length > 10 ? stripped.slice(-8) : stripped;
+}
+
+function formatCliMix(clis: string[]): string {
+  const counts = summarizeCliCounts(clis);
+  if (counts.length === 0) return '';
+  return counts.map((item) => `${item.count} ${item.cli}`).join(' · ');
+}
+
+function formatRelativeTime(tsSec: number): string {
+  if (!tsSec || !Number.isFinite(tsSec)) return '';
+  const nowSec = tsSec > 1e12 ? Date.now() : Date.now() / 1000;
+  const diffSec = Math.max(0, Math.floor((tsSec > 1e12 ? nowSec - tsSec : nowSec - tsSec) / (tsSec > 1e12 ? 1000 : 1)));
+  if (diffSec < 60) return 'just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return `${Math.floor(diffSec / 86400)}d ago`;
+}
+
+function pickLiveRuntimeAndModel(
+  liveRuntimes: LocalRuntime[],
+  settings: AiOrchestratorSettings,
+  profile: QwenSystemProfileResponse | null,
+): { runtime: LocalRuntime; model: string } | null {
+  if (liveRuntimes.length === 0) return null;
+
+  // 1. Respect explicit user preference from Settings -> AI & Skydive
+  if (settings.defaultRuntime && settings.defaultModel) {
+    const match = liveRuntimes.find(
+      (rt) => rt.runtime === settings.defaultRuntime && rt.models.includes(settings.defaultModel),
+    );
+    if (match) return { runtime: match, model: settings.defaultModel };
+  }
+  if (settings.defaultRuntime) {
+    const rt = liveRuntimes.find((item) => item.runtime === settings.defaultRuntime && item.models.length > 0);
+    if (rt) return { runtime: rt, model: rt.models[0] };
+  }
+  if (settings.defaultModel) {
+    const rt = liveRuntimes.find((item) => item.models.includes(settings.defaultModel));
+    if (rt) return { runtime: rt, model: settings.defaultModel };
+  }
+
+  // 2. Sidecar saved preference
+  const pref = profile?.prefs;
+  if (pref?.runtime && pref?.model) {
+    const match = liveRuntimes.find(
+      (rt) => rt.runtime === pref.runtime && rt.models.includes(pref.model),
+    );
+    if (match) return { runtime: match, model: pref.model };
+  }
+
+  // 3. Strategy recommendation on Ollama
+  const ollama = liveRuntimes.find((rt) => rt.runtime === 'ollama' && rt.models.length > 0);
+  if (ollama && profile?.recommendations) {
+    const rec = settings.strategy === 'reasoning'
+      ? profile.recommendations.reasoning
+      : profile.recommendations.fastest;
+    if (rec && ollama.models.includes(rec)) {
+      return { runtime: ollama, model: rec };
+    }
+  }
+
+  // 4. First live runtime with at least one model
+  const firstWithModel = liveRuntimes.find((rt) => rt.models.length > 0);
+  if (firstWithModel) return { runtime: firstWithModel, model: firstWithModel.models[0] };
+  return null;
+}
+
+function subtaskStatusTone(status: PlannedSubtask['status']): 'pending' | 'sent' | 'failed' {
+  if (status === 'sent' || status === 'done') return 'sent';
+  if (status === 'failed') return 'failed';
+  return 'pending';
+}
+
+function isAgentAction(actionType: string, cli: string): boolean {
+  const act = (actionType || '').toLowerCase();
+  if (act.includes('prompt')) return true;
+  if (act.includes('shell') || act.includes('command')) return false;
+  return classifyCli(cli) !== 'shell';
 }
 
 export function QwenPrimeStudio({
@@ -145,52 +255,71 @@ export function QwenPrimeStudio({
   activeId,
   sidecarConnected = false,
   onToast,
+  onOpenSettings,
 }: Props) {
   const { theme: t } = useTheme();
+  const colorScheme = isLightTheme(t) ? 'light' : 'dark';
 
-  // ── Profile & Model State ──
+  // ── Shared AI & Skydive settings (synced with SettingsView) ──
+  const [aiSettings, setAiSettings] = useState<AiOrchestratorSettings>(() => loadAiSettings());
+  useEffect(() => subscribeAiSettings(setAiSettings), []);
+
+  // ── Local runtime probe state ──
   const [profile, setProfile] = useState<QwenSystemProfileResponse | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
-  const [selectedModel, setSelectedModel] = useState<string>('');
-  const [selectedRuntime, setSelectedRuntime] = useState<string>('');
-  const [strategy, setStrategy] = useState<'fastest' | 'reasoning'>('fastest');
-  const [isBenchmarking, setIsBenchmarking] = useState(false);
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+  const probeGen = useRef(0);
 
-  // ── Context State ──
+  // ── Layout & History Rail state ──
+  const [historyOpen, setHistoryOpen] = useState(true);
+  const [recentPlans, setRecentPlans] = useState<PrimeOrchestrationPlan[]>([]);
+  const [plansLoading, setPlansLoading] = useState(false);
+  const [plansError, setPlansError] = useState<string | null>(null);
+  const [activePlanId, setActivePlanId] = useState<string | null>(null);
+
+  // ── Workspace & Roster state ──
   const [selectedWsId, setSelectedWsId] = useState<string>(activeId || (workspaces[0]?.id ?? ''));
   const [selectedTtys, setSelectedTtys] = useState<Set<string>>(new Set());
+  const [rosterOpen, setRosterOpen] = useState(false);
+  const [rosterQuery, setRosterQuery] = useState('');
+  const [rosterFilter, setRosterFilter] = useState<RosterFilter>('all');
+  const rosterRef = useRef<HTMLDivElement | null>(null);
 
-  // ── Prompt & Planning State ──
+  // ── Chat Thread & Composer state ──
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [prompt, setPrompt] = useState('');
   const [isOrchestrating, setIsOrchestrating] = useState(false);
-  const [currentPlan, setCurrentPlan] = useState<PrimeOrchestrationPlan | null>(null);
-  const [isDispatching, setIsDispatching] = useState(false);
-  const [showThinking, setShowThinking] = useState(false);
-  const [autoDispatch, setAutoDispatch] = useState(false);
-  const [copiedCmdId, setCopiedCmdId] = useState<string | null>(null);
+  const [dispatchingMsgId, setDispatchingMsgId] = useState<string | null>(null);
+  const [expandedThinking, setExpandedThinking] = useState<Set<string>>(new Set());
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
-  const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [rosterQuery, setRosterQuery] = useState('');
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
 
-  // Active workspace object
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const abortRef = useRef(false);
+  const activeDispatchTtysRef = useRef<string[]>([]);
+
+  // Active workspace & enriched terminal roster
   const activeWs = useMemo(() => {
     return workspaces.find((w) => w.id === selectedWsId) || workspaces[0];
   }, [workspaces, selectedWsId]);
 
-  // Panes of the workspace chosen in the dropdown. One card per session id.
-  const workspaceTerminals = useMemo(
-    () => terminalsForWorkspace(activeWs, terminals),
-    [activeWs, terminals],
-  );
-
-  const visibleTerminals = useMemo(() => {
-    const query = rosterQuery.trim().toLowerCase();
-    if (!query) return workspaceTerminals;
-    return workspaceTerminals.filter((term) =>
-      `${term.label} ${term.cli} ${term.tty} ${term.sessionId}`.toLowerCase().includes(query),
-    );
-  }, [workspaceTerminals, rosterQuery]);
+  const workspaceTerminals = useMemo<EnrichedTerminal[]>(() => {
+    const raw = terminalsForWorkspace(activeWs, terminals);
+    return raw.map((term) => {
+      const resolvedCli = resolveCliName(term.cli, term.label);
+      return {
+        ...term,
+        resolvedCli,
+        category: classifyCli(resolvedCli),
+        shortTty: shortTtyBadge(term.tty, term.sessionId),
+      };
+    });
+  }, [activeWs, terminals]);
 
   const workspacePaneKey = useMemo(() => {
     if (!activeWs) return '';
@@ -198,8 +327,6 @@ export function QwenPrimeStudio({
     return `${activeWs.id}|${ids}`;
   }, [activeWs]);
 
-  // Check every pane when the selected workspace's pane set changes.
-  // An empty set stays empty, so Deselect All is not filled back in.
   const activeWsRef = useRef(activeWs);
   activeWsRef.current = activeWs;
   useEffect(() => {
@@ -208,33 +335,54 @@ export function QwenPrimeStudio({
       .filter((tty): tty is string => Boolean(tty));
     setSelectedTtys(new Set(ids));
     setRosterQuery('');
+    setRosterFilter('all');
   }, [workspacePaneKey]);
 
-  const profileRef = useRef(profile);
-  profileRef.current = profile;
-  const probeGen = useRef(0);
+  // Close roster popover on outside click / Escape
+  useEffect(() => {
+    if (!rosterOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (rosterRef.current && !rosterRef.current.contains(e.target as Node)) {
+        setRosterOpen(false);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setRosterOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [rosterOpen]);
 
+  // Auto-scroll chat thread on new messages / planning state
+  useEffect(() => {
+    threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages.length, isOrchestrating]);
+
+  // ── Runtime discovery ──
   const liveRuntimes = useMemo((): LocalRuntime[] => {
     const rows = (profile?.runtimes || []).filter((row) => !row.error);
     if (rows.length > 0 || !profile?.ollama.available) return rows;
     const installed = profile.local_models?.length ? profile.local_models : profile.qwen_models;
-    return [{
-      runtime: 'ollama',
-      base_url: profile.ollama.url,
-      models: installed.map((model) => model.model_name),
-      latency_ms: 0,
-      error: null,
-    }];
+    return [
+      {
+        runtime: 'ollama',
+        base_url: profile.ollama.url,
+        models: installed.map((m) => m.model_name),
+        latency_ms: 0,
+        error: null,
+      },
+    ];
   }, [profile]);
 
-  const rememberPick = useCallback((runtime: string, model: string) => {
-    if (!runtime || !model) return;
-    void saveQwenPref({ runtime, model }).catch((err) => {
-      console.warn('[QwenPrimeStudio] Failed to save model pick:', err);
-    });
-  }, []);
+  const activePick = useMemo(
+    () => pickLiveRuntimeAndModel(liveRuntimes, aiSettings, profile),
+    [liveRuntimes, aiSettings, profile],
+  );
 
-  // Probe on mount and when the status button is clicked. A model change does not refetch.
   const loadProfile = useCallback(async () => {
     const generation = ++probeGen.current;
     setProfileLoading(true);
@@ -243,28 +391,33 @@ export function QwenPrimeStudio({
       if (generation !== probeGen.current) return;
       setProfile(data);
       setProfileError(null);
-      const pref = data.prefs;
-      const live = (data.runtimes || []).filter((row) => !row.error);
-      const match = pref?.runtime && pref.model
-        ? live.find((row) => row.runtime === pref.runtime && row.models.includes(pref.model))
-        : undefined;
-      if (match && pref) {
-        setSelectedRuntime((prev) => prev || match.runtime);
-        setSelectedModel((prev) => prev || pref.model);
-      }
     } catch (err) {
       if (generation !== probeGen.current) return;
-      const message = err instanceof Error ? err.message : 'Profile request failed';
-      console.warn('[QwenPrimeStudio] Failed to load profile:', err);
-      setProfileError(message);
+      const msg = err instanceof Error ? err.message : 'Profile request failed';
+      setProfileError(msg);
     } finally {
       if (generation === probeGen.current) setProfileLoading(false);
     }
   }, []);
 
+  const loadRecentPlans = useCallback(async () => {
+    setPlansLoading(true);
+    try {
+      const data = await listQwenPlans();
+      setRecentPlans(Array.isArray(data.plans) ? data.plans : []);
+      setPlansError(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'History unavailable';
+      setPlansError(msg);
+    } finally {
+      setPlansLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadProfile();
-  }, [loadProfile]);
+    void loadRecentPlans();
+  }, [loadProfile, loadRecentPlans]);
 
   const sawConnected = useRef(false);
   useEffect(() => {
@@ -274,300 +427,519 @@ export function QwenPrimeStudio({
     }
     if (sidecarConnected && profileRef.current == null) {
       void loadProfile();
+      void loadRecentPlans();
     }
-  }, [sidecarConnected, loadProfile]);
+  }, [sidecarConnected, loadProfile, loadRecentPlans]);
 
-  // ── Strategy Switcher ──
-  const handleSelectStrategy = (nextStrategy: 'fastest' | 'reasoning') => {
-    setStrategy(nextStrategy);
-    if (!profile?.ollama.available) return;
-    const targetModel =
-      nextStrategy === 'fastest'
-        ? profile.recommendations.fastest
-        : profile.recommendations.reasoning;
-    if (targetModel) {
-      setSelectedRuntime('ollama');
-      setSelectedModel(targetModel);
-      rememberPick('ollama', targetModel);
-      onToast(`Switched strategy to ${nextStrategy.toUpperCase()}: ${targetModel}`);
+  // ── Header status pill (checks ALL live runtimes, not just Ollama) ──
+  const hasAnyLiveRuntimeWithModel = Boolean(activePick);
+  const baseBadgeState = qwenBadgeState({
+    loading: profileLoading,
+    profile,
+    error: profileError,
+  });
+  const effectiveBadgeState = hasAnyLiveRuntimeWithModel ? 'online' : baseBadgeState;
+  const effectiveBadgeLabel = hasAnyLiveRuntimeWithModel && activePick
+    ? `${activePick.runtime} · ${activePick.model.split(':')[0]}`
+    : qwenBadgeLabel(effectiveBadgeState);
+  const effectiveBadgeTitle = hasAnyLiveRuntimeWithModel && activePick
+    ? `${activePick.runtime} online (${activePick.runtime}: ${activePick.model}). Click to re-check runtimes.`
+    : profileError || profile?.ollama.error || 'Click to re-check local model runtimes';
+
+  // ── Roster counts & filtering ──
+  const selectedTerminals = useMemo(
+    () => workspaceTerminals.filter((term) => selectedTtys.has(term.sessionId)),
+    [workspaceTerminals, selectedTtys],
+  );
+  const selectedCount = selectedTerminals.length;
+
+  const rosterCounts = useMemo(
+    () => summarizeCliCounts(workspaceTerminals.map((term) => term.resolvedCli)),
+    [workspaceTerminals],
+  );
+  const rosterPillText = useMemo(() => {
+    const total = workspaceTerminals.length;
+    if (total === 0) return '0 panes';
+    const parts = [`${total} pane${total === 1 ? '' : 's'}`];
+    for (const item of rosterCounts.slice(0, 3)) {
+      parts.push(`${item.count} ${item.cli}`);
     }
-  };
-
-  // ── Run Speed Benchmark ──
-  const handleRunBenchmark = async () => {
-    setIsBenchmarking(true);
-    onToast('Benchmarking installed Qwen models (measuring tokens/sec)...');
-    try {
-      const result = await runQwenBenchmark();
-      if (result.ok && (result.local_models || result.benchmarks)) {
-        setProfile((prev) => {
-          if (!prev) return prev;
-          const speeds = new Map((result.benchmarks || []).map((bench) => [bench.model_name, bench]));
-          const base = result.local_models?.length
-            ? result.local_models
-            : (prev.local_models?.length ? prev.local_models : prev.qwen_models);
-          const local = base.map((model) => {
-            const bench = speeds.get(model.model_name);
-            return bench ? { ...model, ...bench, is_qwen: model.is_qwen } : model;
-          });
-          const fastestName = result.fastest || prev.recommendations.fastest;
-          const marked = local.map((model) => ({
-            ...model,
-            is_fastest: Boolean(fastestName) && model.model_name === fastestName,
-          }));
-          return {
-            ...prev,
-            local_models: marked,
-            qwen_models: marked.filter((model) => model.is_qwen),
-            recommendations: {
-              ...prev.recommendations,
-              fastest: fastestName,
-            },
-          };
-        });
-        if (strategy === 'fastest' && result.fastest) {
-          setSelectedRuntime('ollama');
-          setSelectedModel(result.fastest);
-          rememberPick('ollama', result.fastest);
-        }
-        onToast(`Benchmark completed! Fastest model: ${result.fastest || 'unchanged'}`);
-      }
-    } catch (err: any) {
-      onToast(`Benchmark failed: ${err.message}`, true);
-    } finally {
-      setIsBenchmarking(false);
+    if (rosterCounts.length > 3) {
+      parts.push(`+${rosterCounts.length - 3}`);
     }
-  };
+    return parts.join(' · ');
+  }, [workspaceTerminals.length, rosterCounts]);
 
-  // ── Toggle Target Terminal Checkbox ──
-  const toggleTerminalSelection = (tty: string) => {
+  const filteredRosterTerminals = useMemo(() => {
+    const query = rosterQuery.trim().toLowerCase();
+    return workspaceTerminals.filter((term) => {
+      if (rosterFilter === 'idle' && term.busy) return false;
+      if (rosterFilter === 'busy' && !term.busy) return false;
+      if (rosterFilter === 'agents' && term.category !== 'agent') return false;
+      if (rosterFilter === 'shells' && term.category !== 'shell') return false;
+      if (!query) return true;
+      return `${term.label} ${term.resolvedCli} ${term.cli} ${term.tty} ${term.shortTty} ${term.sessionId}`
+        .toLowerCase()
+        .includes(query);
+    });
+  }, [workspaceTerminals, rosterQuery, rosterFilter]);
+
+  const toggleTerminalSelection = (sessionId: string) => {
     setSelectedTtys((prev) => {
       const next = new Set(prev);
-      if (next.has(tty)) {
-        next.delete(tty);
-      } else {
-        next.add(tty);
-      }
+      if (next.has(sessionId)) next.delete(sessionId);
+      else next.add(sessionId);
       return next;
     });
   };
 
-  // ── Orchestrate Task ──
-  const handleOrchestrate = async () => {
-    const trimmed = prompt.trim();
-    if (!trimmed) {
-      onToast('Please enter a goal or task instruction', true);
-      return;
-    }
+  // ── Slash command suggestions ──
+  const slashMatches = useMemo(() => {
+    if (slashDismissed || !prompt.startsWith('/')) return [];
+    const firstToken = prompt.split(/\s/)[0].toLowerCase();
+    if (prompt.includes(' ')) return [];
+    return SLASH_COMMANDS.filter((item) => item.cmd.startsWith(firstToken));
+  }, [prompt, slashDismissed]);
 
-    const checked = workspaceTerminals.filter((term) => selectedTtys.has(term.sessionId));
-    if (checked.length === 0) {
-      onToast('Select at least one terminal in this workspace', true);
-      return;
-    }
-    const runtimeRow = liveRuntimes.find((row) => row.runtime === selectedRuntime);
-    if (!selectedRuntime || !selectedModel || !runtimeRow?.models.includes(selectedModel)) {
-      onToast('Select a running local model', true);
-      return;
-    }
+  const showSlashMenu = slashMatches.length > 0;
 
-    setIsOrchestrating(true);
-    try {
-      const result = await orchestrateQwenTask({
-        prompt: trimmed,
-        workspaceId: activeWs?.id,
-        workspaceName: activeWs?.name,
-        projectPath: activeWs?.projectPath,
-        targetTtys: checked.map((term) => term.sessionId),
-        targets: checked.map((term) => ({
-          sessionId: term.sessionId,
-          label: term.label,
-          cli: term.cli,
-        })),
-        model: selectedModel,
-        runtime: selectedRuntime,
-        runtimeUrl: runtimeRow.base_url,
-        strategy,
-      });
+  useEffect(() => {
+    if (slashIndex >= slashMatches.length) setSlashIndex(0);
+  }, [slashMatches.length, slashIndex]);
 
-      if (result.ok && result.plan) {
-        setCurrentPlan(result.plan);
-        if (result.plan.status === 'failed') setShowThinking(true);
-        const count = result.plan.subtasks.length;
-        onToast(
-          count > 0
-            ? `Plan ready (${count} step${count === 1 ? '' : 's'})`
-            : 'The model did not return a plan for these panes',
-          count === 0,
-        );
-
-        // Auto-dispatch if enabled
-        if (autoDispatch && count > 0) {
-          void handleDispatchPlan(result.plan);
-        }
-      }
-    } catch (err: any) {
-      onToast(`Orchestration error: ${err.message}`, true);
-    } finally {
-      setIsOrchestrating(false);
-    }
+  // ── Copy helper ──
+  const handleCopy = (id: string, text: string) => {
+    void navigator.clipboard.writeText(text);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1800);
   };
 
-  // ── Dispatch Plan to Terminals ──
-  const handleDispatchPlan = async (planToDispatch?: PrimeOrchestrationPlan) => {
-    const plan = planToDispatch || currentPlan;
-    if (!plan || plan.subtasks.length === 0) {
-      onToast('No plan available to dispatch', true);
-      return;
-    }
+  // ── Thread actions ──
+  const handleNewChat = () => {
+    setMessages([]);
+    setActivePlanId(null);
+    setPrompt('');
+    setExpandedThinking(new Set());
+    textareaRef.current?.focus();
+  };
 
-    setIsDispatching(true);
-    try {
-      const allow = plan.allowed_ttys == null ? null : new Set(plan.allowed_ttys);
-      const results: { id: string; status: 'sent' | 'failed'; error?: string }[] = [];
-      const nextSubtasks = plan.subtasks.map((sub) => ({ ...sub }));
-      for (const sub of nextSubtasks) {
-        const tty = sub.target_tty;
-        const term = workspaceTerminals.find((item) => item.sessionId === tty);
-        if (!tty || (allow && !allow.has(tty))) {
-          sub.status = 'failed';
-          sub.error = 'Outside this workspace';
-          results.push({ id: sub.id, status: 'failed', error: sub.error });
-          continue;
-        }
-        const block = dispatchBlockReason(
-          sub.cli || term?.cli || '',
-          Boolean(term?.busy),
-          TerminalManager.has(tty),
-        );
-        if (block) {
-          sub.status = 'failed';
-          sub.error = block;
-          results.push({ id: sub.id, status: 'failed', error: block });
-          continue;
-        }
+  const handleLoadHistoryPlan = (plan: PrimeOrchestrationPlan) => {
+    setActivePlanId(plan.plan_id);
+    const userMsg: UserMessage = {
+      id: makeId('user'),
+      role: 'user',
+      text: plan.user_goal,
+      workspaceName: plan.subtasks[0]?.target_workspace || activeWs?.name || 'Workspace',
+      paneCount: plan.subtasks.length,
+      cliSummary: formatCliMix(plan.subtasks.map((s) => resolveCliName(s.cli, s.target_label))),
+      createdAt: plan.created_at || Date.now() / 1000,
+    };
+    const planMsg: PlanMessage = {
+      id: makeId('plan'),
+      role: 'plan',
+      planId: plan.plan_id,
+      userGoal: plan.user_goal,
+      selectedModel: plan.selected_model || '',
+      thinkingProcess: plan.thinking_process || '',
+      subtasks: (plan.subtasks || []).map((s) => ({ ...s })),
+      status: plan.status,
+      allowedTtys: plan.allowed_ttys ?? null,
+      createdAt: plan.created_at || Date.now() / 1000,
+      isHistorical: true,
+    };
+    setMessages([userMsg, planMsg]);
+  };
+
+  const updateSubtask = (
+    msgId: string,
+    subtaskId: string,
+    patch: Partial<PlannedSubtask>,
+  ) => {
+    setMessages((prev) =>
+      prev.map((msg) => {
+        if (msg.id !== msgId || msg.role !== 'plan') return msg;
+        return {
+          ...msg,
+          subtasks: msg.subtasks.map((sub) =>
+            sub.id === subtaskId ? { ...sub, ...patch } : sub,
+          ),
+        };
+      }),
+    );
+  };
+
+  const removeSubtask = (msgId: string, subtaskId: string) => {
+    setMessages((prev) =>
+      prev.map((msg) => {
+        if (msg.id !== msgId || msg.role !== 'plan') return msg;
+        return {
+          ...msg,
+          subtasks: msg.subtasks.filter((sub) => sub.id !== subtaskId),
+        };
+      }),
+    );
+  };
+
+  const toggleThinking = (msgId: string) => {
+    setExpandedThinking((prev) => {
+      const next = new Set(prev);
+      if (next.has(msgId)) next.delete(msgId);
+      else next.add(msgId);
+      return next;
+    });
+  };
+
+  // ── Dispatch / Run Step / Stop ──
+  const handleStopDispatch = useCallback(async () => {
+    abortRef.current = true;
+    const targets = Array.from(new Set(activeDispatchTtysRef.current));
+    for (const tty of targets) {
+      if (TerminalManager.has(tty)) {
         try {
-          await TerminalManager.sendCommand(tty, sub.command);
-          sub.status = 'sent';
-          results.push({ id: sub.id, status: 'sent' });
-        } catch (e) {
-          const message = e instanceof Error ? e.message : 'Send failed';
-          sub.status = 'failed';
-          sub.error = message;
-          results.push({ id: sub.id, status: 'failed', error: message });
-          console.warn(`[QwenPrimeStudio] Client sendCommand failed for ${tty}:`, e);
+          await TerminalManager.sendCommand(tty, '\u0003');
+        } catch {
+          // Best-effort interrupt
         }
       }
+    }
+    onToast(targets.length > 0 ? `Sent Ctrl+C to ${targets.length} active pane${targets.length === 1 ? '' : 's'}` : 'Stopped dispatch');
+  }, [onToast]);
 
-      const sent = results.filter((row) => row.status === 'sent').length;
-      const planStatus = sent === 0 ? 'failed' : sent === nextSubtasks.length ? 'sent' : 'partial';
-      setCurrentPlan((prev) => (
-        prev && prev.plan_id === plan.plan_id
-          ? { ...prev, status: planStatus, subtasks: nextSubtasks }
-          : prev
-      ));
-      let res: { ok: boolean; errors: string[] } | null = null;
-      try {
-        res = await dispatchQwenPlan({ planId: plan.plan_id, results });
-      } catch (err: any) {
-        onToast(
-          sent > 0
-            ? `Typed ${sent} pane${sent === 1 ? '' : 's'}, but the outcome was not saved: ${err.message}`
-            : `Dispatch record failed: ${err.message}`,
-          true,
-        );
+  const dispatchPlanMessage = useCallback(
+    async (planMsg: PlanMessage, onlySubtaskIds?: string[]) => {
+      const targets = onlySubtaskIds
+        ? planMsg.subtasks.filter((s) => onlySubtaskIds.includes(s.id))
+        : planMsg.subtasks;
+
+      if (targets.length === 0) {
+        onToast('No steps to run', true);
         return;
       }
-      if (sent === nextSubtasks.length && sent > 0) {
-        onToast(`Sent ${sent} task${sent === 1 ? '' : 's'} to the selected panes`);
-      } else if (sent > 0) {
-        onToast(`Sent ${sent} of ${nextSubtasks.length}. ${nextSubtasks.length - sent} failed`, true);
-      } else {
-        onToast(`Nothing was sent${res.errors.length ? `: ${res.errors.join(', ')}` : ''}`, true);
+
+      const isDryRun = aiSettings.executionMode === 'dry-run';
+
+      // Destructive command guard
+      if (!isDryRun && aiSettings.confirmDestructive) {
+        const risky = targets
+          .map((sub) => ({ sub, reason: detectRiskyCommand(sub.command) }))
+          .filter((item): item is { sub: PlannedSubtask; reason: string } => Boolean(item.reason));
+        if (risky.length > 0) {
+          const detail = risky
+            .map((item) => `• ${item.sub.title || item.sub.target_label}: ${item.reason}`)
+            .join('\n');
+          const confirmed = window.confirm(
+            `Confirm potentially destructive command${risky.length === 1 ? '' : 's'}:\n\n${detail}\n\nProceed with sending to terminal?`,
+          );
+          if (!confirmed) return;
+        }
       }
-    } catch (err: any) {
-      onToast(`Dispatch error: ${err.message}`, true);
-    } finally {
-      setIsDispatching(false);
+
+      if (isDryRun) {
+        const resultMsg: ResultMessage = {
+          id: makeId('result'),
+          role: 'result',
+          planId: planMsg.planId,
+          dryRun: true,
+          sentCount: targets.length,
+          failedCount: 0,
+          errors: [],
+          createdAt: Date.now() / 1000,
+        };
+        setMessages((prev) => [...prev, resultMsg]);
+        onToast(`Dry run simulated ${targets.length} step${targets.length === 1 ? '' : 's'} — nothing typed`);
+        return;
+      }
+
+      abortRef.current = false;
+      activeDispatchTtysRef.current = [];
+      setDispatchingMsgId(planMsg.id);
+
+      const results: Array<{ id: string; status: 'sent' | 'failed'; error?: string }> = [];
+      const errorRows: ResultMessage['errors'] = [];
+      const targetIdSet = new Set(targets.map((s) => s.id));
+      const updatedMap = new Map<string, PlannedSubtask>();
+
+      try {
+        for (const originalSub of targets) {
+          if (abortRef.current) {
+            const sub: PlannedSubtask = { ...originalSub, status: 'failed', error: 'Stopped by user' };
+            updatedMap.set(sub.id, sub);
+            results.push({ id: sub.id, status: 'failed', error: sub.error });
+            errorRows.push({
+              id: sub.id,
+              title: sub.title,
+              target: sub.target_label || sub.target_tty,
+              error: 'Stopped by user',
+            });
+            continue;
+          }
+
+          const tty = originalSub.target_tty;
+          const term = workspaceTerminals.find((item) => item.sessionId === tty);
+          const block = dispatchBlockReason(
+            originalSub.cli || term?.resolvedCli || '',
+            Boolean(term?.busy),
+            TerminalManager.has(tty),
+          );
+
+          if (!tty || !term || block) {
+            const errText = !tty ? 'No target pane selected' : !term ? 'Pane is outside this workspace' : block;
+            const sub: PlannedSubtask = { ...originalSub, status: 'failed', error: errText };
+            updatedMap.set(sub.id, sub);
+            results.push({ id: sub.id, status: 'failed', error: errText });
+            errorRows.push({
+              id: sub.id,
+              title: sub.title,
+              target: sub.target_label || tty || 'unknown',
+              error: errText,
+            });
+            continue;
+          }
+
+          activeDispatchTtysRef.current.push(tty);
+          try {
+            await TerminalManager.sendCommand(tty, originalSub.command);
+            const sub: PlannedSubtask = { ...originalSub, status: 'sent', error: undefined };
+            updatedMap.set(sub.id, sub);
+            results.push({ id: sub.id, status: 'sent' });
+          } catch (err) {
+            const message = err instanceof Error ? err.message : 'Send failed';
+            const sub: PlannedSubtask = { ...originalSub, status: 'failed', error: message };
+            updatedMap.set(sub.id, sub);
+            results.push({ id: sub.id, status: 'failed', error: message });
+            errorRows.push({
+              id: sub.id,
+              title: sub.title,
+              target: sub.target_label || tty,
+              error: message,
+            });
+          }
+        }
+
+        const sentCount = results.filter((r) => r.status === 'sent').length;
+        const failedCount = results.length - sentCount;
+
+        setMessages((prev) =>
+          prev.map((msg) => {
+            if (msg.id !== planMsg.id || msg.role !== 'plan') return msg;
+            const nextSubtasks = msg.subtasks.map((sub) =>
+              targetIdSet.has(sub.id) ? (updatedMap.get(sub.id) || sub) : sub,
+            );
+            const totalSent = nextSubtasks.filter((s) => subtaskStatusTone(s.status) === 'sent').length;
+            const nextStatus: PrimeOrchestrationPlan['status'] =
+              totalSent === 0 ? 'failed' : totalSent === nextSubtasks.length ? 'sent' : 'partial';
+            return { ...msg, subtasks: nextSubtasks, status: nextStatus };
+          }),
+        );
+
+        const resultMsg: ResultMessage = {
+          id: makeId('result'),
+          role: 'result',
+          planId: planMsg.planId,
+          dryRun: false,
+          sentCount,
+          failedCount,
+          errors: errorRows,
+          createdAt: Date.now() / 1000,
+        };
+        setMessages((prev) => [...prev, resultMsg]);
+
+        try {
+          await dispatchQwenPlan({
+            planId: planMsg.planId,
+            subtaskIds: onlySubtaskIds,
+            results,
+          });
+          void loadRecentPlans();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to record dispatch';
+          if (sentCount > 0) {
+            onToast(`Sent ${sentCount}, but outcome was not saved: ${msg}`, true);
+          } else {
+            onToast(`Dispatch record failed: ${msg}`, true);
+          }
+          return;
+        }
+
+        if (failedCount === 0) {
+          onToast(`Sent ${sentCount} step${sentCount === 1 ? '' : 's'} to workspace panes`);
+        } else if (sentCount > 0) {
+          onToast(`Sent ${sentCount}, ${failedCount} failed`, true);
+        } else {
+          onToast('Nothing was sent to the panes', true);
+        }
+      } finally {
+        setDispatchingMsgId(null);
+        activeDispatchTtysRef.current = [];
+      }
+    },
+    [aiSettings.executionMode, aiSettings.confirmDestructive, workspaceTerminals, onToast, loadRecentPlans],
+  );
+
+  // ── Send Goal / Orchestrate ──
+  const handleSend = useCallback(
+    async (overridePrompt?: string) => {
+      const trimmed = (overridePrompt ?? prompt).trim();
+      if (!trimmed || isOrchestrating) return;
+
+      if (selectedTerminals.length === 0) {
+        onToast('Select at least one pane from the roster pill in the header', true);
+        setRosterOpen(true);
+        return;
+      }
+
+      if (!activePick) {
+        onToast('No local model runtime is online. Check AI & Skydive Settings.', true);
+        return;
+      }
+
+      const cliSummary = formatCliMix(selectedTerminals.map((term) => term.resolvedCli));
+      const userMsg: UserMessage = {
+        id: makeId('user'),
+        role: 'user',
+        text: trimmed,
+        workspaceName: activeWs?.name || 'Workspace',
+        paneCount: selectedTerminals.length,
+        cliSummary,
+        createdAt: Date.now() / 1000,
+      };
+      setMessages((prev) => [...prev, userMsg]);
+      if (overridePrompt === undefined) setPrompt('');
+      setSlashDismissed(false);
+      setIsOrchestrating(true);
+
+      try {
+        const result = await orchestrateQwenTask({
+          prompt: trimmed,
+          workspaceId: activeWs?.id,
+          workspaceName: activeWs?.name,
+          projectPath: activeWs?.projectPath,
+          targetTtys: selectedTerminals.map((term) => term.sessionId),
+          targets: selectedTerminals.map((term) => ({
+            sessionId: term.sessionId,
+            label: term.label,
+            cli: term.resolvedCli,
+          })),
+          model: activePick.model,
+          runtime: activePick.runtime.runtime,
+          runtimeUrl: activePick.runtime.base_url,
+          strategy: aiSettings.strategy,
+        });
+
+        if (result.ok && result.plan) {
+          const plan = result.plan;
+          const planMsg: PlanMessage = {
+            id: makeId('plan'),
+            role: 'plan',
+            planId: plan.plan_id,
+            userGoal: plan.user_goal,
+            selectedModel: plan.selected_model || activePick.model,
+            thinkingProcess: plan.thinking_process || '',
+            subtasks: (plan.subtasks || []).map((s) => ({ ...s })),
+            status: plan.status,
+            allowedTtys: plan.allowed_ttys ?? null,
+            createdAt: plan.created_at || Date.now() / 1000,
+          };
+          setActivePlanId(plan.plan_id);
+          setMessages((prev) => [...prev, planMsg]);
+          if (plan.status === 'failed' && plan.thinking_process) {
+            setExpandedThinking((prev) => new Set(prev).add(planMsg.id));
+          }
+          void loadRecentPlans();
+
+          const count = planMsg.subtasks.length;
+          if (count === 0) {
+            onToast('Model returned no runnable steps for these panes', true);
+          } else if (aiSettings.executionMode === 'auto') {
+            void dispatchPlanMessage(planMsg);
+          } else {
+            onToast(`Plan ready (${count} step${count === 1 ? '' : 's'})`);
+          }
+        } else {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: makeId('err'),
+              role: 'error',
+              text: 'The orchestrator did not return a valid plan.',
+              createdAt: Date.now() / 1000,
+            },
+          ]);
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Orchestration failed';
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: makeId('err'),
+            role: 'error',
+            text: message,
+            createdAt: Date.now() / 1000,
+          },
+        ]);
+        onToast(`Orchestration error: ${message}`, true);
+      } finally {
+        setIsOrchestrating(false);
+      }
+    },
+    [
+      prompt,
+      isOrchestrating,
+      selectedTerminals,
+      activePick,
+      activeWs,
+      aiSettings.strategy,
+      aiSettings.executionMode,
+      onToast,
+      loadRecentPlans,
+      dispatchPlanMessage,
+    ],
+  );
+
+  const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (showSlashMenu) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSlashIndex((i) => (i + 1) % slashMatches.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSlashIndex((i) => (i - 1 + slashMatches.length) % slashMatches.length);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSlashDismissed(true);
+        return;
+      }
+      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+        e.preventDefault();
+        const chosen = slashMatches[slashIndex];
+        if (chosen) {
+          setPrompt(chosen.prompt);
+          setSlashDismissed(true);
+        }
+        return;
+      }
+    }
+
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      void handleSend();
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void handleSend();
     }
   };
 
-  // ── Copy Command Helper ──
-  const handleCopyCommand = (id: string, text: string) => {
-    void navigator.clipboard.writeText(text);
-    setCopiedCmdId(id);
-    setTimeout(() => setCopiedCmdId(null), 2000);
-  };
-
-  const activeRuntime = liveRuntimes.find((row) => row.runtime === selectedRuntime) || null;
-
-  const modelOptions = useMemo(() => {
-    if (!profile) return [] as QwenModelBenchmark[];
-    if (selectedRuntime && selectedRuntime !== 'ollama') {
-      return (activeRuntime?.models || []).map((name) => ({
-        model_name: name,
-        size_bytes: 0,
-        size_formatted: '',
-        parameter_size: '',
-        quantization_level: '',
-        is_qwen: name.toLowerCase().includes('qwen'),
-        is_fastest: false,
-        is_agentic: false,
-        eval_tok_per_sec: 0,
-        prompt_eval_tok_per_sec: 0,
-        total_duration_ms: 0,
-        load_duration_ms: 0,
-        eval_tokens: 0,
-        prompt_tokens: 0,
-        has_thinking: false,
-        status: 'ready' as const,
-      }));
-    }
-    return profile.local_models?.length ? profile.local_models : profile.qwen_models;
-  }, [profile, selectedRuntime, activeRuntime]);
-
-  // Active model benchmark metadata
-  const currentModelBench = useMemo(() => {
-    return modelOptions.find((m) => m.model_name === selectedModel);
-  }, [modelOptions, selectedModel]);
-
-  const safeMax = profile?.hardware.safe_max_model_bytes || 0;
-  const modelOverRam = Boolean(
-    currentModelBench && safeMax > 0 && currentModelBench.size_bytes > safeMax,
-  );
-  const selectedCount = workspaceTerminals.filter((term) => selectedTtys.has(term.sessionId)).length;
-  const allChecked = workspaceTerminals.length > 0 && selectedCount === workspaceTerminals.length;
-  const modelReady = Boolean(
-    selectedRuntime && selectedModel && activeRuntime?.models.includes(selectedModel),
-  );
-  const canOrchestrate = Boolean(prompt.trim()) && modelReady && !isOrchestrating;
-  const badgeState = qwenBadgeState({ loading: profileLoading, profile, error: profileError });
-  const badgeLabel = qwenBadgeLabel(badgeState);
-  const badgeTitle = profileError
-    || (profile?.ollama.error ?? '')
-    || (profile && !profile.ollama.available ? `${profile.ollama.reason || 'down'} · ${profile.ollama.url}` : '')
-    || profile?.ollama.url
-    || 'Check again';
-  const colorScheme = isLightTheme(t) ? 'light' as const : 'dark' as const;
-  const workspaceName = activeWs?.name || 'this workspace';
-  const readyLine = selectedCount > 0
-    ? `Planning ${selectedCount} terminal${selectedCount === 1 ? '' : 's'} in ${workspaceName}.`
-    : `Select terminals in ${workspaceName}.`;
-  const chip = profile?.hardware.chip_brand || '';
-  const ram = profile?.hardware.total_ram_gb;
-  const planRows = currentPlan ? pipelineRows(currentPlan.subtasks) : [];
-  const sentCount = planRows.filter((row) => row.outcome === 'sent').length;
-  const failedCount = planRows.filter((row) => row.outcome === 'failed').length;
-  const resultLine = !currentPlan || currentPlan.subtasks.length === 0
-    ? 'No send. The model did not return a pane task.'
-    : sentCount + failedCount === 0
-      ? 'Not sent yet. Dispatch types the text into the open pane.'
-      : `${sentCount} sent · ${failedCount} failed. Sent means the pane received the text.`;
-
-  const toggleAll = () => {
-    const ids = workspaceTerminals.map((term) => term.sessionId);
-    setSelectedTtys(allChecked ? new Set() : new Set(ids));
-  };
+  const workspaceName = activeWs?.name || 'Workspace';
+  const isAnyDispatching = dispatchingMsgId !== null;
+  const routingLine = activePick
+    ? `Routing to ${selectedCount} pane${selectedCount === 1 ? '' : 's'} in ${workspaceName} · ${activePick.model}`
+    : `${selectedCount} pane${selectedCount === 1 ? '' : 's'} in ${workspaceName} · No local model online`;
 
   return (
     <div
@@ -584,129 +956,62 @@ export function QwenPrimeStudio({
         fontFamily: t.fontFamily.sans,
       }}
     >
+      {/* ── Clean Header Bar ── */}
       <header
         style={{
           flexShrink: 0,
           height: 48,
-          padding: '0 16px',
+          padding: '0 14px',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 16,
-          flexWrap: 'nowrap',
+          gap: 10,
           background: t.colors.bg.secondary,
           borderBottom: `1px solid ${t.colors.border.primary}`,
+          position: 'relative',
+          zIndex: 20,
         }}
       >
-        <span style={{ fontSize: 13, fontWeight: 600, letterSpacing: '-0.2px', flexShrink: 0 }}>
-          Qwen Prime
-        </span>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              minWidth: 0,
-              fontSize: 11,
-              color: t.colors.text.secondary,
-            }}
-          >
-            {profile ? (
-              <>
-                <Cpu size={13} style={{ color: t.colors.text.muted, flexShrink: 0 }} />
-                <span
-                  style={{
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    maxWidth: 200,
-                  }}
-                >
-                  {chip}
-                  {ram != null ? ` · ${ram} GB` : ''}
-                  {profile.hardware.has_metal ? ' · Metal' : ''}
-                </span>
-              </>
-            ) : (
-              <span style={{ color: t.colors.text.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 220 }}>
-                {profileError || 'Reading hardware…'}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => void loadProfile()}
-              disabled={profileLoading}
-              title={badgeTitle}
-              aria-label={`${badgeLabel}. ${badgeTitle}`}
-              style={{
-                ...buttonBase(t),
-                height: 28,
-                padding: '0 8px',
-                gap: 6,
-                flexShrink: 0,
-                cursor: profileLoading ? 'default' : 'pointer',
-                opacity: profileLoading ? 0.7 : 1,
-              }}
-            >
-              <span
-                style={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: t.borderRadius.full,
-                  flexShrink: 0,
-                  background: badgeState === 'online'
-                    ? t.colors.success.primary
-                    : badgeState === 'checking'
-                      ? t.colors.text.muted
-                      : badgeState === 'unreachable'
-                        ? t.colors.warning.primary
-                        : t.colors.danger.primary,
-                }}
-              />
-              {profileLoading && <Loader2 size={12} style={{ animation: 'spin 1s linear infinite' }} />}
-              {badgeLabel}
-            </button>
-          </div>
+        {/* Left: sidebar toggle + title + workspace selector */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
           <button
             type="button"
-            onClick={handleRunBenchmark}
-            disabled={isBenchmarking || !profile?.ollama.available}
+            onClick={() => setHistoryOpen((v) => !v)}
+            title={historyOpen ? 'Hide run history' : 'Show run history'}
+            aria-label={historyOpen ? 'Hide run history' : 'Show run history'}
             style={{
               ...buttonBase(t),
-              ...buttonSize(t, 'sm'),
-              ...buttonVariant(t, 'secondary'),
-              opacity: isBenchmarking || !profile?.ollama.available ? 0.45 : 1,
+              ...buttonVariant(t, 'ghost'),
+              width: 28,
+              height: 28,
+              padding: 0,
+              flexShrink: 0,
+              color: historyOpen ? t.colors.text.primary : t.colors.text.muted,
             }}
           >
-            {isBenchmarking ? (
-              <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} />
-            ) : (
-              <Gauge size={13} style={{ color: t.colors.warning.primary }} />
-            )}
-            {isBenchmarking ? 'Benchmarking…' : 'Benchmark'}
+            <PanelLeft size={15} />
           </button>
-        </div>
-      </header>
 
-      <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
-        <aside
-          style={{
-            width: 300,
-            flexShrink: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            minHeight: 0,
-            borderRight: `1px solid ${t.colors.border.primary}`,
-            background: t.colors.bg.secondary,
-            padding: '10px 8px 8px',
-          }}
-        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <Sparkles size={14} style={{ color: t.colors.accent.primary }} />
+            <span style={{ fontSize: 13, fontWeight: 600, letterSpacing: '-0.2px' }}>
+              Qwen Prime
+            </span>
+          </div>
+
           <select
             aria-label="Workspace"
-            value={selectedWsId}
+            value={activeWs?.id || ''}
             onChange={(e) => setSelectedWsId(e.target.value)}
-            style={{ ...selectBase(t), colorScheme, backgroundColor: t.colors.bg.primary }}
+            style={{
+              ...selectBase(t),
+              colorScheme,
+              height: 28,
+              fontSize: 12,
+              minWidth: 140,
+              maxWidth: 210,
+              backgroundColor: t.colors.bg.primary,
+            }}
           >
             {workspaces.map((ws) => (
               <option key={ws.id} value={ws.id}>
@@ -714,151 +1019,542 @@ export function QwenPrimeStudio({
               </option>
             ))}
           </select>
+        </div>
 
-          <div style={{ position: 'relative', marginTop: 8 }}>
-            <Search
-              size={12}
-              style={{
-                position: 'absolute',
-                left: 8,
-                top: 8,
-                color: t.colors.text.muted,
-                pointerEvents: 'none',
-              }}
-            />
-            <input
-              value={rosterQuery}
-              onChange={(e) => setRosterQuery(e.target.value)}
-              placeholder="Filter panes"
-              aria-label="Filter panes"
-              style={{
-                ...inputBase(t),
-                height: 28,
-                fontSize: 11,
-                paddingLeft: 26,
-                background: t.colors.bg.primary,
-              }}
-            />
-          </div>
-
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              minHeight: 28,
-              padding: '0 2px',
-            }}
-          >
-            <span style={{ fontSize: 11, color: t.colors.text.muted }}>
-              {selectedCount} selected
-            </span>
+        {/* Center-Right: Interactive Terminal Roster Pill */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          <div ref={rosterRef} style={{ position: 'relative' }}>
             <button
               type="button"
-              onClick={toggleAll}
-              disabled={workspaceTerminals.length === 0}
+              onClick={() => setRosterOpen((v) => !v)}
+              aria-expanded={rosterOpen}
+              aria-label="Toggle workspace terminal roster"
               style={{
                 ...buttonBase(t),
-                ...buttonVariant(t, 'ghost'),
-                height: 24,
-                padding: '0 8px',
+                height: 28,
+                padding: '0 10px',
+                gap: 6,
                 fontSize: 11,
-                opacity: workspaceTerminals.length === 0 ? 0.45 : 1,
+                fontWeight: 500,
+                background: rosterOpen ? t.colors.accent.light : t.colors.bg.primary,
+                border: `1px solid ${rosterOpen ? t.colors.accent.primary : t.colors.border.primary}`,
+                color: rosterOpen ? t.colors.accent.primary : t.colors.text.secondary,
+                maxWidth: 320,
               }}
             >
-              {allChecked ? 'Deselect all' : 'Select all'}
+              <Terminal size={12} style={{ flexShrink: 0 }} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {rosterPillText}
+              </span>
+              <span
+                style={{
+                  ...badgeBase(t),
+                  fontSize: 10,
+                  padding: '1px 5px',
+                  background: selectedCount > 0 ? t.colors.accent.light : t.colors.bg.tertiary,
+                  color: selectedCount > 0 ? t.colors.accent.primary : t.colors.text.muted,
+                }}
+              >
+                {selectedCount}
+              </span>
+              <ChevronDown size={12} style={{ flexShrink: 0, opacity: 0.7 }} />
             </button>
-          </div>
 
-          <div
-            style={{
-              flex: 1,
-              minHeight: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 2,
-              ...scrollbarStyle(t),
-            }}
-          >
-            {workspaceTerminals.length === 0 ? (
-              <div style={{ padding: '8px 12px', fontSize: 11, fontStyle: 'italic', color: t.colors.text.muted }}>
-                No terminals in {workspaceName}.
-              </div>
-            ) : visibleTerminals.length === 0 ? (
-              <div style={{ padding: '8px 12px', fontSize: 11, fontStyle: 'italic', color: t.colors.text.muted }}>
-                No terminals match.
-              </div>
-            ) : (
-              visibleTerminals.map((term) => {
-                const selected = selectedTtys.has(term.sessionId);
-                const hovered = hoveredId === term.sessionId;
-                return (
+            {rosterOpen && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 34,
+                  right: 0,
+                  width: 340,
+                  maxHeight: 420,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  background: t.colors.bg.elevated,
+                  border: `1px solid ${t.colors.border.primary}`,
+                  borderRadius: t.borderRadius.lg,
+                  boxShadow: t.shadow.lg,
+                  zIndex: 50,
+                  overflow: 'hidden',
+                }}
+              >
+                <div style={{ padding: 10, borderBottom: `1px solid ${t.colors.border.subtle}` }}>
+                  <div style={{ position: 'relative' }}>
+                    <Search
+                      size={12}
+                      style={{
+                        position: 'absolute',
+                        left: 8,
+                        top: 8,
+                        color: t.colors.text.muted,
+                        pointerEvents: 'none',
+                      }}
+                    />
+                    <input
+                      value={rosterQuery}
+                      onChange={(e) => setRosterQuery(e.target.value)}
+                      placeholder="Search by name, CLI, or TTY..."
+                      aria-label="Filter panes"
+                      style={{
+                        ...inputBase(t),
+                        height: 28,
+                        fontSize: 11,
+                        paddingLeft: 26,
+                        background: t.colors.bg.primary,
+                      }}
+                    />
+                  </div>
+
+                  {/* Filter chips */}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 8 }}>
+                    {ROSTER_FILTERS.map((chip) => {
+                      const active = rosterFilter === chip.key;
+                      return (
+                        <button
+                          key={chip.key}
+                          type="button"
+                          onClick={() => setRosterFilter(chip.key)}
+                          style={{
+                            ...buttonBase(t),
+                            height: 22,
+                            padding: '0 8px',
+                            fontSize: 11,
+                            fontWeight: active ? 600 : 500,
+                            borderRadius: t.borderRadius.full,
+                            background: active ? t.colors.accent.light : t.colors.bg.primary,
+                            border: `1px solid ${active ? t.colors.accent.primary : t.colors.border.subtle}`,
+                            color: active ? t.colors.accent.primary : t.colors.text.secondary,
+                          }}
+                        >
+                          {chip.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
                   <div
-                    key={term.sessionId}
-                    onClick={() => toggleTerminalSelection(term.sessionId)}
-                    onMouseEnter={() => setHoveredId(term.sessionId)}
-                    onMouseLeave={() => setHoveredId(null)}
-                    title={`${term.cli} · ${term.tty} · ${term.busy ? 'Busy' : 'Idle'}`}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
-                      gap: 7,
-                      height: 30,
-                      padding: '0 8px 0 8px',
-                      borderRadius: t.borderRadius.sm,
-                      cursor: 'pointer',
-                      background: hovered && !selected ? t.colors.bg.hover : 'transparent',
-                      borderLeft: `2.5px solid ${selected ? t.colors.accent.primary : 'transparent'}`,
+                      justifyContent: 'space-between',
+                      marginTop: 8,
+                      fontSize: 11,
+                      color: t.colors.text.muted,
                     }}
                   >
-                    <input
-                      type="checkbox"
-                      checked={selected}
-                      onChange={() => toggleTerminalSelection(term.sessionId)}
-                      onClick={(e) => e.stopPropagation()}
-                      aria-label={`Select ${term.label}`}
+                    <span>
+                      {selectedCount} of {workspaceTerminals.length} selected
+                    </span>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTtys(new Set(workspaceTerminals.map((term) => term.sessionId)))}
+                        disabled={workspaceTerminals.length === 0}
+                        style={{
+                          ...buttonBase(t),
+                          ...buttonVariant(t, 'ghost'),
+                          height: 22,
+                          padding: '0 6px',
+                          fontSize: 11,
+                        }}
+                      >
+                        Select all
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTtys(new Set())}
+                        disabled={selectedCount === 0}
+                        style={{
+                          ...buttonBase(t),
+                          ...buttonVariant(t, 'ghost'),
+                          height: 22,
+                          padding: '0 6px',
+                          fontSize: 11,
+                        }}
+                      >
+                        Deselect all
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    flex: 1,
+                    minHeight: 0,
+                    maxHeight: 280,
+                    padding: 6,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 2,
+                    ...scrollbarStyle(t),
+                  }}
+                >
+                  {filteredRosterTerminals.length === 0 ? (
+                    <div
                       style={{
-                        accentColor: t.colors.accent.primary,
-                        width: 13,
-                        height: 13,
-                        margin: 0,
-                        cursor: 'pointer',
-                        flexShrink: 0,
-                      }}
-                    />
-                    <span
-                      title={term.busy ? 'Busy' : 'Idle'}
-                      style={{
-                        width: 6,
-                        height: 6,
-                        borderRadius: t.borderRadius.full,
-                        flexShrink: 0,
-                        background: term.busy ? t.colors.warning.primary : t.colors.text.muted,
-                      }}
-                    />
-                    <CliLogo cli={term.cli || 'shell'} size={13} />
-                    <span
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        fontSize: '11.5px',
-                        fontWeight: selected ? 600 : 500,
-                        color: selected ? t.colors.text.primary : t.colors.text.secondary,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
+                        padding: '14px 10px',
+                        textAlign: 'center',
+                        fontSize: 11,
+                        color: t.colors.text.muted,
                       }}
                     >
-                      {term.label}
-                    </span>
-                  </div>
-                );
-              })
+                      {workspaceTerminals.length === 0
+                        ? `No open terminals in ${workspaceName}.`
+                        : 'No panes match this filter.'}
+                    </div>
+                  ) : (
+                    filteredRosterTerminals.map((term) => {
+                      const checked = selectedTtys.has(term.sessionId);
+                      return (
+                        <button
+                          key={term.sessionId}
+                          type="button"
+                          onClick={() => toggleTerminalSelection(term.sessionId)}
+                          style={{
+                            ...buttonBase(t),
+                            width: '100%',
+                            justifyContent: 'flex-start',
+                            padding: '6px 8px',
+                            height: 'auto',
+                            gap: 8,
+                            borderRadius: t.borderRadius.md,
+                            background: checked ? t.colors.accent.light : 'transparent',
+                            border: `1px solid ${checked ? t.colors.border.focus : 'transparent'}`,
+                            color: t.colors.text.primary,
+                            textAlign: 'left',
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: 14,
+                              height: 14,
+                              borderRadius: 4,
+                              border: `1px solid ${checked ? t.colors.accent.primary : t.colors.border.primary}`,
+                              background: checked ? t.colors.accent.primary : t.colors.bg.primary,
+                              color: t.colors.text.inverse,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {checked && <Check size={10} strokeWidth={3} />}
+                          </span>
+
+                          <CliLogo cli={term.resolvedCli} size={14} />
+
+                          <span
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              fontSize: 12,
+                              fontWeight: 500,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {term.label}
+                          </span>
+
+                          <span
+                            style={{
+                              ...badgeBase(t),
+                              fontFamily: t.fontFamily.mono,
+                              fontSize: 10,
+                              padding: '1px 5px',
+                              background: t.colors.bg.tertiary,
+                              color: t.colors.text.muted,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {term.shortTty}
+                          </span>
+
+                          <span
+                            title={term.busy ? 'Busy' : 'Idle'}
+                            style={{
+                              width: 7,
+                              height: 7,
+                              borderRadius: t.borderRadius.full,
+                              flexShrink: 0,
+                              background: term.busy ? t.colors.warning.primary : t.colors.success.primary,
+                            }}
+                          />
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
             )}
           </div>
-        </aside>
 
+          {/* Right: compact mode badge + runtime status pill + settings gear */}
+          {aiSettings.executionMode !== 'ask' && (
+            <span
+              style={{
+                ...badgeBase(t),
+                fontSize: 10,
+                fontWeight: 600,
+                padding: '3px 7px',
+                background: aiSettings.executionMode === 'dry-run' ? t.colors.warning.light : t.colors.accent.light,
+                color: aiSettings.executionMode === 'dry-run' ? t.colors.warning.primary : t.colors.accent.primary,
+                border: `1px solid ${aiSettings.executionMode === 'dry-run' ? t.colors.warning.primary : t.colors.accent.primary}`,
+                flexShrink: 0,
+              }}
+            >
+              {aiSettings.executionMode === 'dry-run' ? 'Dry Run' : 'Auto'}
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void loadProfile()}
+            disabled={profileLoading}
+            title={effectiveBadgeTitle}
+            aria-label={`${effectiveBadgeLabel}. ${effectiveBadgeTitle}`}
+            style={{
+              ...buttonBase(t),
+              height: 28,
+              padding: '0 9px',
+              gap: 6,
+              fontSize: 11,
+              fontWeight: 500,
+              background: t.colors.bg.primary,
+              border: `1px solid ${t.colors.border.primary}`,
+              color: t.colors.text.secondary,
+              maxWidth: 200,
+              flexShrink: 0,
+            }}
+          >
+            <span
+              style={{
+                width: 7,
+                height: 7,
+                borderRadius: t.borderRadius.full,
+                flexShrink: 0,
+                background:
+                  effectiveBadgeState === 'online'
+                    ? t.colors.success.primary
+                    : effectiveBadgeState === 'checking'
+                      ? t.colors.text.muted
+                      : effectiveBadgeState === 'unreachable'
+                        ? t.colors.warning.primary
+                        : t.colors.danger.primary,
+              }}
+            />
+            {profileLoading && <Loader2 size={11} style={{ animation: 'spin 1s linear infinite', flexShrink: 0 }} />}
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {effectiveBadgeLabel}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenSettings?.()}
+            title="AI & Skydive Settings"
+            aria-label="AI & Skydive Settings"
+            style={{
+              ...buttonBase(t),
+              ...buttonVariant(t, 'ghost'),
+              width: 28,
+              height: 28,
+              padding: 0,
+              flexShrink: 0,
+              color: t.colors.text.secondary,
+            }}
+          >
+            <Settings size={15} />
+          </button>
+        </div>
+      </header>
+
+      {/* ── Body: Collapsible History Rail + Main Chat Area ── */}
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
+        {historyOpen && (
+          <aside
+            style={{
+              width: 248,
+              flexShrink: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              minHeight: 0,
+              borderRight: `1px solid ${t.colors.border.primary}`,
+              background: t.colors.bg.secondary,
+              padding: 10,
+              gap: 8,
+            }}
+          >
+            <button
+              type="button"
+              onClick={handleNewChat}
+              style={{
+                ...buttonBase(t),
+                ...buttonSize(t, 'sm'),
+                ...buttonVariant(t, 'primary'),
+                width: '100%',
+                justifyContent: 'center',
+                gap: 6,
+              }}
+            >
+              <Plus size={13} />
+              New Chat
+            </button>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '2px 4px',
+                fontSize: 11,
+                fontWeight: 600,
+                color: t.colors.text.muted,
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <History size={12} />
+                Run History
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadRecentPlans()}
+                disabled={plansLoading}
+                title="Refresh run history"
+                aria-label="Refresh run history"
+                style={{
+                  ...buttonBase(t),
+                  ...buttonVariant(t, 'ghost'),
+                  width: 22,
+                  height: 22,
+                  padding: 0,
+                  color: t.colors.text.muted,
+                }}
+              >
+                <RefreshCw
+                  size={11}
+                  style={plansLoading ? { animation: 'spin 1s linear infinite' } : undefined}
+                />
+              </button>
+            </div>
+
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+                ...scrollbarStyle(t),
+              }}
+            >
+              {plansError && recentPlans.length === 0 ? (
+                <div
+                  style={{
+                    padding: '10px 8px',
+                    fontSize: 11,
+                    color: t.colors.text.muted,
+                    lineHeight: 1.4,
+                  }}
+                >
+                  History unavailable offline.
+                </div>
+              ) : recentPlans.length === 0 ? (
+                <div
+                  style={{
+                    padding: '10px 8px',
+                    fontSize: 11,
+                    color: t.colors.text.muted,
+                    fontStyle: 'italic',
+                  }}
+                >
+                  No runs yet.
+                </div>
+              ) : (
+                recentPlans.map((plan) => {
+                  const isActive = activePlanId === plan.plan_id;
+                  const dotColor =
+                    plan.status === 'sent' || plan.status === 'completed'
+                      ? t.colors.success.primary
+                      : plan.status === 'partial'
+                        ? t.colors.warning.primary
+                        : plan.status === 'failed'
+                          ? t.colors.danger.primary
+                          : t.colors.accent.primary;
+                  const wsMeta = plan.subtasks?.[0]?.target_workspace || '';
+                  return (
+                    <button
+                      key={plan.plan_id}
+                      type="button"
+                      onClick={() => handleLoadHistoryPlan(plan)}
+                      style={{
+                        ...buttonBase(t),
+                        width: '100%',
+                        height: 'auto',
+                        padding: '8px 8px',
+                        flexDirection: 'column',
+                        alignItems: 'flex-start',
+                        gap: 4,
+                        textAlign: 'left',
+                        borderRadius: t.borderRadius.md,
+                        background: isActive ? t.colors.bg.active : 'transparent',
+                        border: `1px solid ${isActive ? t.colors.border.primary : 'transparent'}`,
+                        color: t.colors.text.primary,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%' }}>
+                        <span
+                          title={plan.status}
+                          style={{
+                            width: 7,
+                            height: 7,
+                            borderRadius: t.borderRadius.full,
+                            background: dotColor,
+                            flexShrink: 0,
+                          }}
+                        />
+                        <span
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            fontSize: 12,
+                            fontWeight: 500,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {plan.user_goal || 'Untitled run'}
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 6,
+                          width: '100%',
+                          paddingLeft: 13,
+                          fontSize: 10,
+                          color: t.colors.text.muted,
+                        }}
+                      >
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {[wsMeta, plan.selected_model?.split(':')[0]].filter(Boolean).join(' · ') || 'plan'}
+                        </span>
+                        <span style={{ flexShrink: 0 }}>{formatRelativeTime(plan.created_at)}</span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </aside>
+        )}
+
+        {/* Main Chat Column */}
         <main
           style={{
             flex: 1,
@@ -866,448 +1562,968 @@ export function QwenPrimeStudio({
             minHeight: 0,
             display: 'flex',
             flexDirection: 'column',
-            padding: '14px 16px 12px',
             overflow: 'hidden',
+            background: t.colors.bg.primary,
           }}
         >
+          {/* Scrollable Thread */}
           <div
             style={{
-              flex: currentPlan ? '0 0 auto' : 1,
+              flex: 1,
               minHeight: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              background: t.colors.bg.secondary,
-              border: `1px solid ${composerFocused ? t.colors.border.focus : t.colors.border.subtle}`,
-              borderRadius: t.borderRadius.lg,
-              boxShadow: composerFocused ? `0 0 0 3px ${t.colors.accent.light}` : 'none',
-              overflow: 'hidden',
+              padding: '24px 20px 16px',
+              ...scrollbarStyle(t),
             }}
           >
             <div
               style={{
-                flexShrink: 0,
-                height: 40,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '0 10px',
-                borderBottom: `1px solid ${t.colors.border.subtle}`,
-              }}
-            >
-              <select
-                aria-label="Local model system"
-                value={selectedRuntime}
-                onChange={(e) => {
-                  const runtime = e.target.value;
-                  setSelectedRuntime(runtime);
-                  setSelectedModel('');
-                }}
-                style={{ ...selectBase(t), colorScheme, fontWeight: 500, width: 130, flexShrink: 0 }}
-              >
-                <option value="">System</option>
-                {liveRuntimes.map((row) => (
-                  <option key={row.runtime} value={row.runtime}>
-                    {row.runtime}{row.models.length === 0 ? ' · no model loaded' : ` · ${row.models.length}`}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="Model"
-                value={modelOptions.some((m) => m.model_name === selectedModel) ? selectedModel : ''}
-                onChange={(e) => {
-                  const name = e.target.value;
-                  setSelectedModel(name);
-                  if (selectedRuntime && name) rememberPick(selectedRuntime, name);
-                }}
-                style={{ ...selectBase(t), colorScheme, fontWeight: 500, flex: 1, minWidth: 0, width: 'auto' }}
-              >
-                {modelOptions.length > 0 ? (
-                  modelOptions.map((m) => (
-                    <option key={m.model_name} value={m.model_name}>
-                      {modelOptionLabel(m, safeMax)}
-                    </option>
-                  ))
-                ) : (
-                  <option value="">{selectedRuntime ? 'No model loaded' : 'Select a model'}</option>
-                )}
-              </select>
-              {currentModelBench && currentModelBench.eval_tok_per_sec > 0 && (
-                <span style={{ fontSize: 11, color: t.colors.text.muted, flexShrink: 0 }}>
-                  {currentModelBench.eval_tok_per_sec} tok/s
-                </span>
-              )}
-              {modelOverRam && (
-                <span style={{ fontSize: 11, color: t.colors.danger.primary, fontWeight: 600, flexShrink: 0 }}>
-                  Over RAM
-                </span>
-              )}
-              <div
-                style={{
-                  display: 'flex',
-                  flexShrink: 0,
-                  background: t.colors.bg.primary,
-                  padding: 3,
-                  gap: 2,
-                  borderRadius: t.borderRadius.lg,
-                  border: `1px solid ${t.colors.border.subtle}`,
-                }}
-              >
-                {([
-                  ['fastest', 'Fastest', Zap],
-                  ['reasoning', 'Reasoning', Brain],
-                ] as const).map(([key, label, Icon]) => {
-                  const on = strategy === key;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => handleSelectStrategy(key)}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        height: 26,
-                        padding: '0 10px',
-                        borderRadius: t.borderRadius.md,
-                        fontSize: 11,
-                        fontWeight: on ? 600 : 500,
-                        fontFamily: t.fontFamily.sans,
-                        color: on ? t.colors.text.primary : t.colors.text.secondary,
-                        background: on ? t.colors.bg.elevated : 'transparent',
-                        border: on ? `1px solid ${t.colors.border.primary}` : '1px solid transparent',
-                        boxShadow: on ? '0 1px 3px rgba(0,0,0,0.35)' : 'none',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <Icon size={11} style={{ color: on ? t.colors.accent.primary : t.colors.text.muted }} />
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <textarea
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onFocus={() => setComposerFocused(true)}
-              onBlur={() => setComposerFocused(false)}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isOrchestrating) {
-                  e.preventDefault();
-                  void handleOrchestrate();
-                }
-              }}
-              placeholder="Describe what these terminals should do."
-              style={{
-                flex: currentPlan ? '0 0 auto' : 1,
-                minHeight: 148,
-                border: 'none',
-                outline: 'none',
-                resize: 'none',
                 width: '100%',
-                boxSizing: 'border-box',
-                padding: '12px 14px',
-                background: 'transparent',
-                color: t.colors.text.primary,
-                fontFamily: t.fontFamily.sans,
-                fontSize: 13,
-                lineHeight: 1.5,
-              }}
-            />
-
-            <div
-              style={{
-                flexShrink: 0,
-                minHeight: 40,
+                maxWidth: 880,
+                margin: '0 auto',
                 display: 'flex',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: 8,
-                padding: '8px 10px',
-                borderTop: `1px solid ${t.colors.border.subtle}`,
-                background: t.colors.bg.primary,
+                flexDirection: 'column',
+                gap: 16,
               }}
             >
-              {QUICK_PROMPTS.map((item) => {
-                const on = prompt === item.text;
-                return (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={() => setPrompt(item.text)}
+              {messages.length === 0 ? (
+                /* ── Empty State ── */
+                <div
+                  style={{
+                    minHeight: 360,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    textAlign: 'center',
+                    gap: 14,
+                    padding: '24px 12px',
+                  }}
+                >
+                  <div
                     style={{
-                      height: 24,
-                      padding: '0 8px',
-                      borderRadius: t.borderRadius.full,
-                      fontSize: 11,
-                      fontWeight: on ? 600 : 500,
-                      fontFamily: t.fontFamily.sans,
-                      whiteSpace: 'nowrap',
-                      background: on ? t.colors.accent.light : t.colors.bg.tertiary,
-                      border: `1px solid ${on ? t.colors.accent.primary : t.colors.border.subtle}`,
-                      color: on ? t.colors.accent.primary : t.colors.text.secondary,
-                      cursor: 'pointer',
+                      width: 44,
+                      height: 44,
+                      borderRadius: t.borderRadius.xl,
+                      background: t.colors.accent.light,
+                      color: t.colors.accent.primary,
+                      border: `1px solid ${t.colors.border.primary}`,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
                     }}
                   >
-                    {item.label}
-                  </button>
-                );
-              })}
-              <span style={{ flex: 1 }} />
-              <button
-                type="button"
-                onClick={() => setAutoDispatch((value) => !value)}
-                style={{
-                  ...buttonBase(t),
-                  height: 24,
-                  padding: '0 8px',
-                  fontSize: 11,
-                  flexShrink: 0,
-                  background: autoDispatch ? t.colors.accent.light : 'transparent',
-                  color: autoDispatch ? t.colors.accent.primary : t.colors.text.secondary,
-                  border: `1px solid ${autoDispatch ? t.colors.accent.primary : t.colors.border.subtle}`,
-                }}
-              >
-                Auto-dispatch
-              </button>
-              <span style={{ fontFamily: t.fontFamily.mono, fontSize: 10, color: t.colors.text.muted, flexShrink: 0 }}>
-                ⌘↵
-              </span>
-              <button
-                type="button"
-                onClick={() => void handleOrchestrate()}
-                disabled={!canOrchestrate}
-                style={{
-                  ...buttonBase(t),
-                  ...buttonSize(t, 'sm'),
-                  ...buttonVariant(t, 'primary'),
-                  flexShrink: 0,
-                  opacity: canOrchestrate ? 1 : 0.45,
-                  cursor: canOrchestrate ? 'pointer' : 'not-allowed',
-                }}
-              >
-                {isOrchestrating ? (
-                  <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} />
-                ) : (
-                  <Send size={13} />
-                )}
-                {isOrchestrating ? 'Planning…' : 'Orchestrate'}
-              </button>
+                    <Sparkles size={20} />
+                  </div>
+
+                  <div style={{ maxWidth: 520 }}>
+                    <h2 style={{ margin: 0, fontSize: 20, fontWeight: 600, letterSpacing: '-0.3px' }}>
+                      Orchestrate any workspace terminal
+                    </h2>
+                    <p
+                      style={{
+                        margin: '8px 0 0',
+                        fontSize: 13,
+                        lineHeight: 1.55,
+                        color: t.colors.text.secondary,
+                      }}
+                    >
+                      Describe your goal once. Qwen Prime automatically routes prompts and shell commands across every open CLI in <strong>{workspaceName}</strong> — Claude Code, OpenCode, Codex, Gemini, Cursor, Qwen, Antigravity, and shells.
+                    </p>
+                  </div>
+
+                  {!profileLoading && !hasAnyLiveRuntimeWithModel && (
+                    <div
+                      style={{
+                        maxWidth: 520,
+                        width: '100%',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        padding: '10px 14px',
+                        borderRadius: t.borderRadius.lg,
+                        background: t.colors.warning.light,
+                        border: `1px solid ${t.colors.warning.primary}`,
+                        color: t.colors.text.primary,
+                        fontSize: 12,
+                        textAlign: 'left',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                        <AlertTriangle size={15} style={{ color: t.colors.warning.primary, flexShrink: 0 }} />
+                        <span>
+                          No local model runtime is online right now. Start Ollama / LM Studio or configure an endpoint.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onOpenSettings?.()}
+                        style={{
+                          ...buttonBase(t),
+                          ...buttonSize(t, 'sm'),
+                          ...buttonVariant(t, 'secondary'),
+                          flexShrink: 0,
+                        }}
+                      >
+                        AI & Skydive Settings
+                      </button>
+                    </div>
+                  )}
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'center',
+                      gap: 8,
+                      marginTop: 4,
+                    }}
+                  >
+                    {STARTER_PROMPTS.map((chip) => (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        onClick={() => {
+                          setPrompt(chip.text);
+                          textareaRef.current?.focus();
+                        }}
+                        style={{
+                          ...buttonBase(t),
+                          height: 32,
+                          padding: '0 12px',
+                          fontSize: 12,
+                          fontWeight: 500,
+                          borderRadius: t.borderRadius.full,
+                          background: t.colors.bg.secondary,
+                          border: `1px solid ${t.colors.border.primary}`,
+                          color: t.colors.text.primary,
+                        }}
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                messages.map((msg) => {
+                  if (msg.role === 'user') {
+                    return (
+                      <div
+                        key={msg.id}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'flex-end',
+                          gap: 5,
+                        }}
+                      >
+                        <div
+                          style={{
+                            maxWidth: '82%',
+                            padding: '10px 14px',
+                            borderRadius: `${t.borderRadius.lg} ${t.borderRadius.lg} 4px ${t.borderRadius.lg}`,
+                            background: t.colors.accent.primary,
+                            color: t.colors.text.inverse,
+                            fontSize: 13,
+                            lineHeight: 1.5,
+                            whiteSpace: 'pre-wrap',
+                          }}
+                        >
+                          {msg.text}
+                        </div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            fontSize: 10,
+                            color: t.colors.text.muted,
+                          }}
+                        >
+                          <span>{msg.workspaceName}</span>
+                          <span>·</span>
+                          <span>{msg.paneCount} pane{msg.paneCount === 1 ? '' : 's'}</span>
+                          {msg.cliSummary && (
+                            <>
+                              <span>·</span>
+                              <span>{msg.cliSummary}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (msg.role === 'error') {
+                    return (
+                      <div
+                        key={msg.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: 8,
+                          padding: '10px 14px',
+                          borderRadius: t.borderRadius.lg,
+                          background: t.colors.danger.light,
+                          border: `1px solid ${t.colors.danger.primary}`,
+                          color: t.colors.text.primary,
+                          fontSize: 12,
+                        }}
+                      >
+                        <AlertTriangle size={14} style={{ color: t.colors.danger.primary, flexShrink: 0, marginTop: 1 }} />
+                        <span>{msg.text}</span>
+                      </div>
+                    );
+                  }
+
+                  if (msg.role === 'result') {
+                    const failedIds = msg.errors.map((e) => e.id);
+                    const sourcePlanMsg = messages.find(
+                      (m): m is PlanMessage => m.role === 'plan' && m.planId === msg.planId,
+                    );
+                    return (
+                      <div
+                        key={msg.id}
+                        style={{
+                          alignSelf: 'flex-start',
+                          maxWidth: '90%',
+                          padding: '10px 14px',
+                          borderRadius: t.borderRadius.lg,
+                          background: msg.dryRun
+                            ? t.colors.warning.light
+                            : msg.failedCount > 0
+                              ? t.colors.danger.light
+                              : t.colors.success.light,
+                          border: `1px solid ${
+                            msg.dryRun
+                              ? t.colors.warning.primary
+                              : msg.failedCount > 0
+                                ? t.colors.danger.primary
+                                : t.colors.success.primary
+                          }`,
+                          fontSize: 12,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 8,
+                        }}
+                      >
+                        <div style={{ fontWeight: 600 }}>
+                          {msg.dryRun
+                            ? `Dry run simulated ${msg.sentCount} step${msg.sentCount === 1 ? '' : 's'} · nothing typed into terminals`
+                            : `${msg.sentCount} sent · ${msg.failedCount} failed`}
+                        </div>
+
+                        {msg.errors.length > 0 && (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            {msg.errors.map((err) => (
+                              <div key={err.id} style={{ fontSize: 11, color: t.colors.text.secondary }}>
+                                <strong>{err.title || err.target}:</strong> {err.error}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                          <button
+                            type="button"
+                            onClick={() => void handleSend('Verify the build and report any errors')}
+                            style={{
+                              ...buttonBase(t),
+                              height: 24,
+                              padding: '0 9px',
+                              fontSize: 11,
+                              borderRadius: t.borderRadius.full,
+                              background: t.colors.bg.primary,
+                              border: `1px solid ${t.colors.border.primary}`,
+                              color: t.colors.text.primary,
+                            }}
+                          >
+                            Verify build
+                          </button>
+                          {failedIds.length > 0 && sourcePlanMsg && (
+                            <button
+                              type="button"
+                              onClick={() => void dispatchPlanMessage(sourcePlanMsg, failedIds)}
+                              disabled={isAnyDispatching}
+                              style={{
+                                ...buttonBase(t),
+                                height: 24,
+                                padding: '0 9px',
+                                fontSize: 11,
+                                borderRadius: t.borderRadius.full,
+                                background: t.colors.bg.primary,
+                                border: `1px solid ${t.colors.border.primary}`,
+                                color: t.colors.text.primary,
+                              }}
+                            >
+                              <RotateCcw size={11} />
+                              Retry failed
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  // ── Plan / Action Card ──
+                  const thinkingOpen = expandedThinking.has(msg.id);
+                  const sentCount = msg.subtasks.filter((s) => subtaskStatusTone(s.status) === 'sent').length;
+                  const failedCount = msg.subtasks.filter((s) => subtaskStatusTone(s.status) === 'failed').length;
+                  const thisDispatching = dispatchingMsgId === msg.id;
+
+                  return (
+                    <div
+                      key={msg.id}
+                      style={{
+                        background: t.colors.bg.secondary,
+                        border: `1px solid ${t.colors.border.primary}`,
+                        borderRadius: t.borderRadius.lg,
+                        overflow: 'hidden',
+                        display: 'flex',
+                        flexDirection: 'column',
+                      }}
+                    >
+                      {/* Plan header */}
+                      <div
+                        style={{
+                          padding: '10px 14px',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                          borderBottom: `1px solid ${t.colors.border.subtle}`,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          <Sparkles size={13} style={{ color: t.colors.accent.primary, flexShrink: 0 }} />
+                          <span style={{ fontSize: 12, fontWeight: 600 }}>Orchestration Plan</span>
+                          {msg.selectedModel && (
+                            <span
+                              style={{
+                                ...badgeBase(t),
+                                fontSize: 10,
+                                padding: '1px 6px',
+                                background: t.colors.bg.tertiary,
+                                color: t.colors.text.secondary,
+                              }}
+                            >
+                              {msg.selectedModel}
+                            </span>
+                          )}
+                          {msg.isHistorical && (
+                            <span
+                              style={{
+                                ...badgeBase(t),
+                                fontSize: 10,
+                                padding: '1px 6px',
+                                background: t.colors.bg.primary,
+                                color: t.colors.text.muted,
+                              }}
+                            >
+                              History
+                            </span>
+                          )}
+                        </div>
+
+                        {msg.thinkingProcess && (
+                          <button
+                            type="button"
+                            onClick={() => toggleThinking(msg.id)}
+                            style={{
+                              ...buttonBase(t),
+                              ...buttonVariant(t, 'ghost'),
+                              height: 24,
+                              padding: '0 8px',
+                              fontSize: 11,
+                              gap: 4,
+                              color: t.colors.text.secondary,
+                            }}
+                          >
+                            {thinkingOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                            Reasoning
+                          </button>
+                        )}
+                      </div>
+
+                      {thinkingOpen && msg.thinkingProcess && (
+                        <div
+                          style={{
+                            padding: '10px 14px',
+                            fontSize: 11,
+                            lineHeight: 1.5,
+                            color: t.colors.text.secondary,
+                            background: t.colors.bg.primary,
+                            borderBottom: `1px solid ${t.colors.border.subtle}`,
+                            whiteSpace: 'pre-wrap',
+                            fontFamily: t.fontFamily.mono,
+                          }}
+                        >
+                          {msg.thinkingProcess}
+                        </div>
+                      )}
+
+                      {/* Subtask rows */}
+                      <div style={{ display: 'flex', flexDirection: 'column' }}>
+                        {msg.subtasks.length === 0 ? (
+                          <div style={{ padding: 14, fontSize: 12, color: t.colors.text.muted }}>
+                            No subtasks returned for this prompt.
+                          </div>
+                        ) : (
+                          msg.subtasks.map((sub, idx) => {
+                            const matchedTerm = workspaceTerminals.find(
+                              (term) => term.sessionId === sub.target_tty,
+                            );
+                            const stepCli = resolveCliName(
+                              sub.cli || matchedTerm?.resolvedCli,
+                              sub.target_label || matchedTerm?.label,
+                            );
+                            const tone = subtaskStatusTone(sub.status);
+                            const riskyReason = detectRiskyCommand(sub.command);
+                            const agentPrompt = isAgentAction(sub.action_type, stepCli);
+
+                            return (
+                              <div
+                                key={sub.id}
+                                style={{
+                                  padding: '12px 14px',
+                                  borderBottom:
+                                    idx === msg.subtasks.length - 1
+                                      ? 'none'
+                                      : `1px solid ${t.colors.border.subtle}`,
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  gap: 8,
+                                }}
+                              >
+                                {/* Row top: step index, editable title, badges, status */}
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 8,
+                                    flexWrap: 'wrap',
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      width: 20,
+                                      height: 20,
+                                      borderRadius: t.borderRadius.full,
+                                      background: t.colors.accent.light,
+                                      color: t.colors.accent.primary,
+                                      fontSize: 10,
+                                      fontWeight: 700,
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {idx + 1}
+                                  </span>
+
+                                  <input
+                                    value={sub.title}
+                                    onChange={(e) =>
+                                      updateSubtask(msg.id, sub.id, { title: e.target.value })
+                                    }
+                                    aria-label={`Step ${idx + 1} title`}
+                                    style={{
+                                      ...inputBase(t),
+                                      flex: '1 1 180px',
+                                      height: 26,
+                                      fontSize: 12,
+                                      fontWeight: 600,
+                                      background: t.colors.bg.primary,
+                                      padding: '0 8px',
+                                    }}
+                                  />
+
+                                  <span
+                                    style={{
+                                      ...badgeBase(t),
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: 4,
+                                      fontSize: 10,
+                                      padding: '2px 6px',
+                                      background: t.colors.bg.tertiary,
+                                      color: t.colors.text.primary,
+                                    }}
+                                  >
+                                    <CliLogo cli={stepCli} size={11} />
+                                    {stepCli}
+                                  </span>
+
+                                  <span
+                                    style={{
+                                      ...badgeBase(t),
+                                      fontSize: 10,
+                                      padding: '2px 6px',
+                                      background: t.colors.bg.primary,
+                                      color: t.colors.text.muted,
+                                      border: `1px solid ${t.colors.border.subtle}`,
+                                    }}
+                                  >
+                                    {agentPrompt ? 'prompt' : 'shell'}
+                                  </span>
+
+                                  <span
+                                    style={{
+                                      ...badgeBase(t),
+                                      fontSize: 10,
+                                      fontWeight: 600,
+                                      padding: '2px 6px',
+                                      background:
+                                        tone === 'sent'
+                                          ? t.colors.success.light
+                                          : tone === 'failed'
+                                            ? t.colors.danger.light
+                                            : t.colors.bg.tertiary,
+                                      color:
+                                        tone === 'sent'
+                                          ? t.colors.success.primary
+                                          : tone === 'failed'
+                                            ? t.colors.danger.primary
+                                            : t.colors.text.secondary,
+                                    }}
+                                  >
+                                    {tone}
+                                  </span>
+                                </div>
+
+                                {/* Target pane dropdown + risky warning */}
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                  <select
+                                    aria-label={`Target pane for step ${idx + 1}`}
+                                    value={sub.target_tty}
+                                    onChange={(e) => {
+                                      const nextTty = e.target.value;
+                                      const target = workspaceTerminals.find(
+                                        (item) => item.sessionId === nextTty,
+                                      );
+                                      updateSubtask(msg.id, sub.id, {
+                                        target_tty: nextTty,
+                                        target_label: target?.label || nextTty,
+                                        cli: target?.resolvedCli || sub.cli,
+                                      });
+                                    }}
+                                    style={{
+                                      ...selectBase(t),
+                                      colorScheme,
+                                      height: 26,
+                                      fontSize: 11,
+                                      maxWidth: 320,
+                                      backgroundColor: t.colors.bg.primary,
+                                    }}
+                                  >
+                                    {!workspaceTerminals.some((item) => item.sessionId === sub.target_tty) &&
+                                      sub.target_tty && (
+                                        <option value={sub.target_tty}>
+                                          {sub.target_label || sub.target_tty} (not open)
+                                        </option>
+                                      )}
+                                    {workspaceTerminals.map((term) => (
+                                      <option key={term.sessionId} value={term.sessionId}>
+                                        {term.label} · {term.resolvedCli} ({term.shortTty})
+                                      </option>
+                                    ))}
+                                  </select>
+
+                                  {riskyReason && (
+                                    <span
+                                      style={{
+                                        ...badgeBase(t),
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        fontSize: 10,
+                                        fontWeight: 600,
+                                        padding: '2px 7px',
+                                        background: t.colors.warning.light,
+                                        color: t.colors.warning.primary,
+                                        border: `1px solid ${t.colors.warning.primary}`,
+                                      }}
+                                    >
+                                      <AlertTriangle size={11} />
+                                      {riskyReason}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {/* Editable command / prompt */}
+                                <textarea
+                                  value={sub.command}
+                                  onChange={(e) =>
+                                    updateSubtask(msg.id, sub.id, { command: e.target.value })
+                                  }
+                                  rows={Math.min(6, Math.max(2, sub.command.split('\n').length))}
+                                  aria-label={`Command for step ${idx + 1}`}
+                                  style={{
+                                    ...inputBase(t),
+                                    width: '100%',
+                                    height: 'auto',
+                                    minHeight: 46,
+                                    padding: '7px 9px',
+                                    fontFamily: t.fontFamily.mono,
+                                    fontSize: 11.5,
+                                    lineHeight: 1.45,
+                                    resize: 'vertical',
+                                    background: t.colors.bg.primary,
+                                  }}
+                                />
+
+                                {sub.error && (
+                                  <div style={{ fontSize: 11, color: t.colors.danger.primary }}>
+                                    {sub.error}
+                                  </div>
+                                )}
+
+                                {/* Step actions */}
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopy(sub.id, sub.command)}
+                                    style={{
+                                      ...buttonBase(t),
+                                      ...buttonVariant(t, 'ghost'),
+                                      height: 24,
+                                      padding: '0 8px',
+                                      fontSize: 11,
+                                      gap: 4,
+                                    }}
+                                  >
+                                    {copiedId === sub.id ? <Check size={11} /> : <Copy size={11} />}
+                                    {copiedId === sub.id ? 'Copied' : 'Copy'}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => removeSubtask(msg.id, sub.id)}
+                                    disabled={isAnyDispatching}
+                                    style={{
+                                      ...buttonBase(t),
+                                      ...buttonVariant(t, 'ghost'),
+                                      height: 24,
+                                      padding: '0 8px',
+                                      fontSize: 11,
+                                      gap: 4,
+                                      color: t.colors.text.muted,
+                                    }}
+                                  >
+                                    <Trash2 size={11} />
+                                    Remove
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => void dispatchPlanMessage(msg, [sub.id])}
+                                    disabled={isAnyDispatching}
+                                    style={{
+                                      ...buttonBase(t),
+                                      ...buttonVariant(t, 'secondary'),
+                                      height: 24,
+                                      padding: '0 9px',
+                                      fontSize: 11,
+                                      gap: 4,
+                                    }}
+                                  >
+                                    {tone === 'failed' ? <RotateCcw size={11} /> : <Play size={11} />}
+                                    {tone === 'failed' ? 'Retry' : 'Run step'}
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      {/* Card footer */}
+                      <div
+                        style={{
+                          padding: '10px 14px',
+                          borderTop: `1px solid ${t.colors.border.subtle}`,
+                          background: t.colors.bg.tertiary,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <span style={{ fontSize: 11, color: t.colors.text.secondary }}>
+                          {msg.subtasks.length} step{msg.subtasks.length === 1 ? '' : 's'}
+                          {sentCount + failedCount > 0 ? ` · ${sentCount} sent · ${failedCount} failed` : ''}
+                        </span>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          {thisDispatching && (
+                            <button
+                              type="button"
+                              onClick={() => void handleStopDispatch()}
+                              style={{
+                                ...buttonBase(t),
+                                ...buttonSize(t, 'sm'),
+                                background: t.colors.danger.light,
+                                color: t.colors.danger.primary,
+                                border: `1px solid ${t.colors.danger.primary}`,
+                                gap: 5,
+                              }}
+                            >
+                              <Square size={11} fill="currentColor" />
+                              Stop (Ctrl+C)
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => void dispatchPlanMessage(msg)}
+                            disabled={isAnyDispatching || msg.subtasks.length === 0}
+                            style={{
+                              ...buttonBase(t),
+                              ...buttonSize(t, 'sm'),
+                              ...buttonVariant(t, 'primary'),
+                              gap: 5,
+                              opacity: isAnyDispatching || msg.subtasks.length === 0 ? 0.5 : 1,
+                            }}
+                          >
+                            {thisDispatching ? (
+                              <Loader2 size={12} style={{ animation: 'spin 1s linear infinite' }} />
+                            ) : (
+                              <Play size={12} />
+                            )}
+                            {aiSettings.executionMode === 'dry-run' ? 'Simulate Dry Run' : 'Run All'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+
+              {isOrchestrating && (
+                <div
+                  style={{
+                    alignSelf: 'flex-start',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '10px 14px',
+                    borderRadius: t.borderRadius.lg,
+                    background: t.colors.bg.secondary,
+                    border: `1px solid ${t.colors.border.primary}`,
+                    fontSize: 12,
+                    color: t.colors.text.secondary,
+                  }}
+                >
+                  <Loader2 size={13} style={{ animation: 'spin 1s linear infinite', color: t.colors.accent.primary }} />
+                  Planning across {selectedCount} pane{selectedCount === 1 ? '' : 's'} with {activePick?.model || 'local model'}…
+                </div>
+              )}
+
+              <div ref={threadEndRef} />
             </div>
           </div>
 
-          {!currentPlan && (
-            <div style={{ flexShrink: 0, padding: '8px 2px 0', fontSize: 12, color: t.colors.text.muted }}>
-              {!selectedRuntime
-                ? 'Choose a local model system that is running, then describe the task.'
-                : selectedRuntime === 'ollama' && profile?.models_status === 'failed'
-                  ? 'Ollama is up, but the model list failed. Click the status button to try again.'
-                  : activeRuntime && activeRuntime.models.length === 0
-                    ? `${activeRuntime.runtime} is running. Load a chat model, then click the status button.`
-                    : readyLine}
-            </div>
-          )}
-
-          {currentPlan && (
-            <div style={{ flex: 1, minHeight: 0, marginTop: 12, display: 'flex', flexDirection: 'column', ...scrollbarStyle(t) }}>
-              <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 8 }}>
-                <PipelineStage
-                  theme={t}
-                  index={1}
-                  title="Model"
-                  meta={`${selectedRuntime || 'no system'} · ${currentPlan.selected_model || 'no model'}`}
-                />
-                <PipelineStage
-                  theme={t}
-                  index={2}
-                  title="Understand"
-                  meta={showThinking ? 'open' : 'hidden'}
+          {/* ── Bottom Chat Composer ── */}
+          <div
+            style={{
+              flexShrink: 0,
+              padding: '8px 20px 16px',
+              background: t.colors.bg.primary,
+            }}
+          >
+            <div style={{ width: '100%', maxWidth: 880, margin: '0 auto', position: 'relative' }}>
+              {showSlashMenu && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    bottom: 'calc(100% + 6px)',
+                    background: t.colors.bg.elevated,
+                    border: `1px solid ${t.colors.border.primary}`,
+                    borderRadius: t.borderRadius.lg,
+                    boxShadow: t.shadow.lg,
+                    padding: 6,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 2,
+                    zIndex: 30,
+                  }}
                 >
-                  <button
-                    type="button"
-                    onClick={() => setShowThinking((value) => !value)}
-                    style={{
-                      ...buttonBase(t),
-                      width: '100%',
-                      justifyContent: 'space-between',
-                      marginTop: 6,
-                      padding: '6px 10px',
-                      background: t.colors.bg.secondary,
-                      color: t.colors.text.primary,
-                      border: `1px solid ${t.colors.border.subtle}`,
-                    }}
-                  >
-                    <span style={{ fontSize: 12 }}>
-                      {currentPlan.status === 'failed' ? 'Why this plan failed' : 'How the model read the task'}
-                    </span>
-                    {showThinking ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                  </button>
-                  {showThinking && (
-                    <div
+                  {slashMatches.map((item, idx) => (
+                    <button
+                      key={item.cmd}
+                      type="button"
+                      onClick={() => {
+                        setPrompt(item.prompt);
+                        setSlashDismissed(true);
+                        textareaRef.current?.focus();
+                      }}
                       style={{
-                        marginTop: 6,
-                        padding: '10px 12px',
-                        fontSize: 12,
-                        lineHeight: 1.55,
-                        color: t.colors.text.secondary,
-                        border: `1px solid ${t.colors.border.subtle}`,
+                        ...buttonBase(t),
+                        width: '100%',
+                        justifyContent: 'flex-start',
+                        padding: '6px 10px',
+                        height: 'auto',
+                        gap: 10,
                         borderRadius: t.borderRadius.md,
-                        whiteSpace: 'pre-wrap',
-                        fontFamily: t.fontFamily.mono,
-                        background: t.colors.bg.primary,
+                        background: idx === slashIndex ? t.colors.accent.light : 'transparent',
+                        color: t.colors.text.primary,
+                        textAlign: 'left',
                       }}
                     >
-                      {currentPlan.thinking_process || 'No explanation was returned.'}
-                    </div>
-                  )}
-                </PipelineStage>
-                <PipelineStage
-                  theme={t}
-                  index={3}
-                  title="Plan"
-                  meta={currentPlan.subtasks.length === 0 ? 'nothing to send' : `${currentPlan.subtasks.length} step${currentPlan.subtasks.length === 1 ? '' : 's'}`}
+                      <span
+                        style={{
+                          fontFamily: t.fontFamily.mono,
+                          fontSize: 12,
+                          fontWeight: 600,
+                          color: t.colors.accent.primary,
+                          minWidth: 74,
+                        }}
+                      >
+                        {item.cmd}
+                      </span>
+                      <span style={{ fontSize: 12, fontWeight: 500 }}>{item.label}</span>
+                      <span
+                        style={{
+                          flex: 1,
+                          fontSize: 11,
+                          color: t.colors.text.muted,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {item.prompt}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div
+                style={{
+                  borderRadius: t.borderRadius.xl,
+                  background: t.colors.bg.secondary,
+                  border: `1px solid ${composerFocused ? t.colors.border.focus : t.colors.border.primary}`,
+                  boxShadow: composerFocused ? t.shadow.sm : 'none',
+                  padding: '10px 12px 8px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  transition: t.transition.fast,
+                }}
+              >
+                <textarea
+                  ref={textareaRef}
+                  value={prompt}
+                  onChange={(e) => {
+                    setPrompt(e.target.value);
+                    if (slashDismissed) setSlashDismissed(false);
+                  }}
+                  onKeyDown={handleComposerKeyDown}
+                  onFocus={() => setComposerFocused(true)}
+                  onBlur={() => setComposerFocused(false)}
+                  placeholder={`Ask Qwen Prime to orchestrate ${workspaceName}… (type / for commands, ⌘↵ or Enter to send)`}
+                  rows={2}
+                  style={{
+                    width: '100%',
+                    border: 'none',
+                    outline: 'none',
+                    resize: 'none',
+                    background: 'transparent',
+                    color: t.colors.text.primary,
+                    fontFamily: t.fontFamily.sans,
+                    fontSize: 13,
+                    lineHeight: 1.5,
+                    maxHeight: 160,
+                  }}
+                />
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                  }}
                 >
-                  {currentPlan.subtasks.length === 0 ? (
-                    <div style={{ marginTop: 6, fontSize: 11, fontStyle: 'italic', color: t.colors.text.muted }}>Nothing to send in this workspace.</div>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      {currentPlan.subtasks.map((sub, idx) => {
-                        const statusVariant =
-                          sub.status === 'sent' || sub.status === 'done'
-                            ? 'success'
-                            : sub.status === 'running'
-                              ? 'info'
-                              : sub.status === 'failed'
-                                ? 'danger'
-                                : 'default';
-                        return (
-                          <div
-                            key={sub.id || idx}
-                            style={{
-                              padding: '10px 12px',
-                              borderRadius: t.borderRadius.md,
-                              background: t.colors.bg.primary,
-                              border: `1px solid ${t.colors.border.subtle}`,
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: 8,
-                            }}
-                          >
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                                <span
-                                  style={{
-                                    width: 18,
-                                    height: 18,
-                                    borderRadius: t.borderRadius.full,
-                                    background: t.colors.accent.light,
-                                    color: t.colors.accent.primary,
-                                    fontSize: 10,
-                                    fontWeight: 700,
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  {idx + 1}
-                                </span>
-                                <span
-                                  style={{
-                                    fontSize: 13,
-                                    fontWeight: 600,
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    whiteSpace: 'nowrap',
-                                  }}
-                                >
-                                  {sub.title}
-                                </span>
-                              </div>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                                <span style={{ ...badgeBase(t, 'default'), fontFamily: t.fontFamily.mono }}>
-                                  <Terminal size={11} />
-                                  {sub.cli ? `${sub.cli} · ` : ''}{sub.target_label || sub.target_tty}
-                                </span>
-                                <span style={badgeBase(t, 'default')}>{sub.action_type === 'agent_prompt' ? 'prompt' : 'shell'}</span>
-                                <span style={badgeBase(t, statusVariant)}>{sub.status === 'sent' ? 'sent' : sub.status}</span>
-                              </div>
-                            </div>
-                            <div
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: 8,
-                                padding: '6px 8px 6px 10px',
-                                borderRadius: t.borderRadius.sm,
-                                background: t.colors.bg.input,
-                                border: `1px solid ${t.colors.border.subtle}`,
-                                fontFamily: t.fontFamily.mono,
-                                fontSize: 12,
-                              }}
-                            >
-                              <code style={{ flex: 1, minWidth: 0, overflowX: 'auto', whiteSpace: 'nowrap' }}>{sub.command}</code>
-                              <button
-                                type="button"
-                                onClick={() => handleCopyCommand(sub.id, sub.command)}
-                                title="Copy command"
-                                style={{ ...buttonBase(t), ...buttonVariant(t, 'ghost'), height: 24, padding: 4, flexShrink: 0 }}
-                              >
-                                {copiedCmdId === sub.id ? (
-                                  <Check size={14} style={{ color: t.colors.success.primary }} />
-                                ) : (
-                                  <Copy size={14} />
-                                )}
-                              </button>
-                            </div>
-                            {sub.error && (
-                              <div style={{ fontSize: 11, color: t.colors.danger.primary, lineHeight: 1.45 }}>{sub.error}</div>
-                            )}
-                            {sub.reasoning && (
-                              <div style={{ fontSize: 11, color: t.colors.text.muted, lineHeight: 1.45 }}>{sub.reasoning}</div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </PipelineStage>
-                <PipelineStage theme={t} index={4} title="Dispatch" meta={isDispatching ? 'sending' : 'one writer'}>
-                  <button
-                    type="button"
-                    onClick={() => void handleDispatchPlan()}
-                    disabled={isDispatching || currentPlan.subtasks.length === 0}
+                  <span
                     style={{
-                      ...buttonBase(t),
-                      ...buttonSize(t, 'sm'),
-                      ...buttonVariant(t, 'success'),
-                      marginTop: 6,
-                      opacity: isDispatching || currentPlan.subtasks.length === 0 ? 0.45 : 1,
-                      cursor: isDispatching || currentPlan.subtasks.length === 0 ? 'not-allowed' : 'pointer',
+                      fontSize: 11,
+                      color: activePick ? t.colors.text.muted : t.colors.warning.primary,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
                     }}
                   >
-                    {isDispatching ? (
-                      <Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} />
-                    ) : (
-                      <Play size={13} />
+                    {routingLine}
+                  </span>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                    {prompt.trim() && !isAnyDispatching && (
+                      <button
+                        type="button"
+                        onClick={() => setPrompt('')}
+                        title="Clear prompt"
+                        aria-label="Clear prompt"
+                        style={{
+                          ...buttonBase(t),
+                          ...buttonVariant(t, 'ghost'),
+                          width: 28,
+                          height: 28,
+                          padding: 0,
+                          color: t.colors.text.muted,
+                        }}
+                      >
+                        <X size={13} />
+                      </button>
                     )}
-                    {isDispatching ? 'Sending…' : 'Dispatch'}
-                  </button>
-                </PipelineStage>
-                <PipelineStage theme={t} index={5} title="Result" meta={currentPlan.status} last>
-                  <div style={{ marginTop: 6, fontSize: 12, color: t.colors.text.secondary, lineHeight: 1.45 }}>
-                    {resultLine}
+
+                    {isAnyDispatching ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleStopDispatch()}
+                        style={{
+                          ...buttonBase(t),
+                          ...buttonSize(t, 'sm'),
+                          background: t.colors.danger.light,
+                          color: t.colors.danger.primary,
+                          border: `1px solid ${t.colors.danger.primary}`,
+                          gap: 5,
+                        }}
+                      >
+                        <Square size={11} fill="currentColor" />
+                        Stop
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleSend()}
+                        disabled={!prompt.trim() || isOrchestrating || !activePick}
+                        style={{
+                          ...buttonBase(t),
+                          ...buttonSize(t, 'sm'),
+                          ...buttonVariant(t, 'primary'),
+                          gap: 5,
+                          opacity: !prompt.trim() || isOrchestrating || !activePick ? 0.5 : 1,
+                        }}
+                      >
+                        {isOrchestrating ? (
+                          <Loader2 size={12} style={{ animation: 'spin 1s linear infinite' }} />
+                        ) : (
+                          <Send size={12} />
+                        )}
+                        Send
+                      </button>
+                    )}
                   </div>
-                  {planRows.filter((row) => row.outcome === 'failed' && row.error).map((row) => (
-                    <div key={row.index} style={{ marginTop: 4, fontSize: 11, color: t.colors.danger.primary, lineHeight: 1.4 }}>
-                      {row.index}. {row.cli ? `${row.cli} · ` : ''}{row.label}: {row.error}
-                    </div>
-                  ))}
-                </PipelineStage>
+                </div>
               </div>
             </div>
-          )}
+          </div>
         </main>
       </div>
     </div>

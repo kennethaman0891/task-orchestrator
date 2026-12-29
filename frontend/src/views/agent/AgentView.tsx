@@ -14,6 +14,7 @@ interface Props {
   activeId?: string;
   sidecarConnected?: boolean;
   onToast: (msg: string, error?: boolean) => void;
+  onOpenSettings?: () => void;
 }
 
 export function AgentView({
@@ -23,6 +24,7 @@ export function AgentView({
   activeId,
   sidecarConnected,
   onToast,
+  onOpenSettings,
 }: Props) {
   return (
     <QwenPrimeStudio
@@ -32,6 +34,7 @@ export function AgentView({
       activeId={activeId}
       sidecarConnected={sidecarConnected}
       onToast={onToast}
+      onOpenSettings={onOpenSettings}
     />
   );
 }

@@ -374,6 +374,7 @@ export default function App() {
   const [notchState, setNotchState] = useState<NotchState>(() => loadNotchState());
   useEffect(() => subscribeNotchState(setNotchState), []);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<'account' | 'plans' | 'appearance' | 'network' | 'system' | 'ai' | undefined>(undefined);
 
   const handleSetView = useCallback((nextView: View) => {
     setView((curr) => {
@@ -2324,6 +2325,10 @@ export default function App() {
               activeId={activeWsId}
               sidecarConnected={sidecarConnected}
               onToast={showToast}
+              onOpenSettings={() => {
+                setSettingsInitialTab('ai');
+                handleSetView('settings');
+              }}
             />
           )}
           {view === 'devices' && (
@@ -2347,6 +2352,7 @@ export default function App() {
               workspaces={visibleWorkspaces}
               terminals={unifiedTerminals}
               previousView={previousViewRef.current}
+              initialTab={settingsInitialTab}
             />
           )}
         </main>
