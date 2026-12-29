@@ -11,8 +11,10 @@ mod relay;
 mod sidecar;
 mod terminal;
 mod workspace;
+mod worktree;
 
 pub use gateway::ipc as gateway_ipc;
+pub use worktree::ipc as worktree_ipc;
 
 /// Safe stderr writer that silently swallows broken-pipe errors instead of
 /// panicking. The `.app` bundle runs without an attached terminal, so stderr
@@ -353,6 +355,12 @@ pub fn run() {
                 ipc::reveal_in_finder,
                 ipc::open_app,
                 ipc::is_app_running,
+                worktree_ipc::worktree_is_git_repo,
+                worktree_ipc::worktree_create,
+                worktree_ipc::worktree_list,
+                worktree_ipc::worktree_diff,
+                worktree_ipc::worktree_merge,
+                worktree_ipc::worktree_remove,
             ];
             move |invoke| isolate_invoke(|| inner(invoke))
         })

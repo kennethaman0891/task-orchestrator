@@ -4,6 +4,25 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 import type { NativeSessionEntry } from '@/types';
+import type { WorktreeDesk } from '@/views/desks/DesksView';
+
+export interface WorktreeDiffResult {
+  worktree_path: string;
+  branch: string;
+  base_branch: string;
+  file_path: string | null;
+  diff: string;
+  files: { path: string; status: string; added: number; removed: number }[];
+}
+
+export interface WorktreeMergeResult {
+  ok: boolean;
+  branch: string;
+  base_branch: string;
+  message: string;
+  conflict_files: string[];
+  commit_sha: string | null;
+}
 
 export function isTauri(): boolean {
   if (typeof window === 'undefined') return false;
@@ -127,6 +146,36 @@ export const tauri = {
   djangoFix: (path: string) => invoke<any>('django_fix', { path }),
   djangoRunChecks: (path: string) => invoke<any>('django_run_checks', { path }),
   djangoPackage: (path: string) => invoke<any>('django_package', { path }),
+
+  // ── Separate Desks (Rust Git Worktree Engine) ───────────────────
+
+  worktreeIsGitRepo: (repoPath: string) =>
+    invoke<{
+      is_git_repo: boolean;
+      repo_root: string | null;
+      current_branch: string | null;
+      has_commits: boolean;
+      is_dirty: boolean;
+    }>('worktree_is_git_repo', { repoPath }),
+  worktreeCreate: (repoPath: string, agentName: string, taskLabel: string) =>
+    invoke<WorktreeDesk>('worktree_create', { repoPath, agentName, taskLabel }),
+  worktreeList: (repoPath: string) =>
+    invoke<WorktreeDesk[]>('worktree_list', { repoPath }),
+  worktreeDiff: (worktreePath: string, baseBranch: string, filePath?: string) =>
+    invoke<WorktreeDiffResult>('worktree_diff', {
+      worktreePath,
+      baseBranch,
+      filePath: filePath || null,
+    }),
+  worktreeMerge: (repoPath: string, worktreePath: string, branch: string, commitMessage?: string) =>
+    invoke<WorktreeMergeResult>('worktree_merge', {
+      repoPath,
+      worktreePath,
+      branch,
+      commitMessage: commitMessage || null,
+    }),
+  worktreeRemove: (repoPath: string, worktreePath: string, branch: string) =>
+    invoke<void>('worktree_remove', { repoPath, worktreePath, branch }),
 
   // ── Dev tools ───────────────────────────────────────────────────
 
