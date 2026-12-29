@@ -59,7 +59,9 @@ import {
   Database,
   Layers,
   Wifi,
+  Bot,
 } from 'lucide-react';
+import { AiSkydiveSettingsTab } from './AiSkydiveSettingsTab';
 
 interface SettingsViewProps {
   onView: (v: View) => void;
@@ -68,9 +70,10 @@ interface SettingsViewProps {
   workspaces?: Workspace[];
   terminals?: Record<string, UnifiedTerminal>;
   previousView?: View;
+  initialTab?: SettingsTab;
 }
 
-type SettingsTab = 'account' | 'plans' | 'appearance' | 'network' | 'system';
+type SettingsTab = 'account' | 'plans' | 'appearance' | 'network' | 'system' | 'ai';
 
 interface SystemDiagnosticsData {
   status: string;
@@ -216,6 +219,7 @@ export function SettingsView({
   workspaces = [],
   terminals = {},
   previousView = 'workspace',
+  initialTab,
 }: SettingsViewProps) {
   const {
     theme: t,
@@ -235,7 +239,13 @@ export function SettingsView({
   const [importCustomError, setImportCustomError] = useState<string | null>(null);
 
   // Active navigation tab
-  const [activeTab, setActiveTab] = useState<SettingsTab>('account');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab || 'account');
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
 
   // Billing toggle (monthly / annual)
   const [annualBilling, setAnnualBilling] = useState(true);
@@ -712,6 +722,28 @@ Generated: ${new Date().toISOString()}
           >
             <Shield size={13} />
             <span>System</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('ai')}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '6px 12px',
+              borderRadius: '6px',
+              border: 'none',
+              background: activeTab === 'ai' ? t.colors.bg.elevated : 'transparent',
+              color: activeTab === 'ai' ? t.colors.text.primary : t.colors.text.muted,
+              boxShadow: activeTab === 'ai' ? '0 1px 3px rgba(0,0,0,0.18)' : 'none',
+              fontWeight: activeTab === 'ai' ? 600 : 500,
+              fontSize: '12px',
+              cursor: 'pointer',
+              transition: 'all 0.12s ease',
+            }}
+          >
+            <Bot size={13} />
+            <span>AI &amp; Skydive</span>
           </button>
         </div>
       </div>
@@ -3090,6 +3122,13 @@ Generated: ${new Date().toISOString()}
               </div>
             </div>
           </div>
+        )}
+
+        {/* ══════════════════════════════════════════════════════════════════════
+            TAB 6: AI & SKYDIVE
+        ══════════════════════════════════════════════════════════════════════ */}
+        {activeTab === 'ai' && (
+          <AiSkydiveSettingsTab onToast={onToast} sidecarConnected={connected} />
         )}
       </div>
     </div>
