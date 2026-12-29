@@ -22,6 +22,7 @@ import { WindowTitleBar } from '@/components/shell/WindowTitleBar';
 import { WorkspaceView } from '@/views/workspace/WorkspaceView';
 import { GridView } from '@/views/grid/GridView';
 import { DashboardView } from '@/views/dashboard/DashboardView';
+import { DesksView, type WorktreeDesk } from '@/views/desks/DesksView';
 import { IDEView } from '@/views/ide/IDEView';
 import { WizardView } from '@/views/wizard/WizardView';
 import { KanbanView } from '@/views/kanban/KanbanView';
@@ -604,7 +605,7 @@ export default function App() {
         bootCreated.current.add(pane.id);
         try {
           const cmdToRun = paneLaunchCommand(ws, pane, !!isIde);
-          const created = await tauri.create(ws.projectPath || undefined, ws.id, INITIAL_TERMINAL_COLS, INITIAL_TERMINAL_ROWS, cmdToRun);
+          const created = await tauri.create(pane.worktreePath || ws.projectPath || undefined, ws.id, INITIAL_TERMINAL_COLS, INITIAL_TERMINAL_ROWS, cmdToRun);
           const result = created as { id?: string; tty?: string };
           const sid = result?.id || result?.tty;
           console.log(`[App] PTY created (isIde=${isIde}): id=${result?.id} tty=${result?.tty} → sid=${sid}`);
@@ -2134,6 +2135,81 @@ export default function App() {
               onOpenFile={handleOpenFile}
               onToast={showToast}
               onRenameTerminal={handleRenameTerminalDirect}
+            />
+          )}
+          {view === 'desks' && (
+            <DesksView
+              workspaces={visibleWorkspaces}
+              activeWorkspace={activeWorkspace}
+              onToast={showToast}
+              onOpenDeskTerminal={(desk: WorktreeDesk) => {
+                void (async () => {
+                  const ws =
+                    workspaces.find((w) => w.projectPath === desk.repo_path) || activeWorkspace;
+                  if (!ws) return;
+                  const paneId = `desk-${desk.id}-${Date.now().toString(36)}`;
+                  bootCreated.current.add(paneId);
+                  const newPane: Pane = {
+                    id: paneId,
+                    tty: null,
+                    label: `${desk.agent} · ${desk.task_label}`,
+                    cliId: desk.agent,
+                    worktreePath: desk.worktree_path,
+                    worktreeBranch: desk.branch,
+                    isolated: true,
+                  };
+                  setWorkspaces((prev) => {
+                    const next = prev.map((w) =>
+                      w.id === ws.id ? { ...w, panes: [...w.panes, newPane] } : w,
+                    );
+                    persistWorkspaces(next);
+                    return next;
+                  });
+                  if (isTauri()) {
+                    try {
+                      const created = await tauri.create(
+                        desk.worktree_path,
+                        ws.id,
+                        INITIAL_TERMINAL_COLS,
+                        INITIAL_TERMINAL_ROWS,
+                        undefined,
+                      );
+                      const sid =
+                        (created as { id?: string; tty?: string })?.id ||
+                        (created as { tty?: string })?.tty;
+                      if (sid) {
+                        setWorkspaces((prev) => {
+                          const next = prev.map((w) =>
+                            w.id === ws.id
+                              ? {
+                                  ...w,
+                                  panes: w.panes.map((p) =>
+                                    p.id === paneId ? { ...p, tty: sid } : p,
+                                  ),
+                                }
+                              : w,
+                          );
+                          persistWorkspaces(next);
+                          return next;
+                        });
+                        setActiveWsId(ws.id);
+                        setFocusedTerminal(sid);
+                        setSelectedPane(paneId);
+                        const refreshed = await tauri.list();
+                        if (Array.isArray(refreshed)) {
+                          setNativeSessions(refreshed as unknown as NativeSessionEntry[]);
+                        }
+                      }
+                    } catch (err) {
+                      showToast(
+                        `Could not open terminal in desk: ${err instanceof Error ? err.message : String(err)}`,
+                        true,
+                      );
+                    }
+                  }
+                  setView('grid');
+                })();
+              }}
             />
           )}
           {view === 'ide' && (

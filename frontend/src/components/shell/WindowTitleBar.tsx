@@ -15,6 +15,7 @@ const VIEW_LABELS: Record<View, string> = {
   city: 'Developer City',
   colab: 'Colab',
   dashboard: 'Dashboard',
+  desks: 'Desks',
   kanban: 'Kanban',
   cards: 'Cards',
   planner: 'Planner',

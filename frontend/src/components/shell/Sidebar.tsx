@@ -34,6 +34,7 @@ import {
   FilePlus,
   FolderPlus,
   Check,
+  GitBranch,
 } from 'lucide-react';
 import {
   listFiles,
@@ -109,6 +110,7 @@ const VIEW_TABS: { key: View; label: string; icon: React.ReactNode }[] = [
   { key: 'city', label: 'City', icon: <Building2 size={13} /> },
   { key: 'colab', label: 'Colab', icon: <Users size={13} /> },
   { key: 'dashboard', label: 'Dashboard', icon: <Activity size={13} /> },
+  { key: 'desks', label: 'Desks', icon: <GitBranch size={13} /> },
 ];
 
 type SidebarTab = 'workspaces' | 'terminals' | 'files';

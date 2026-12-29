@@ -15,6 +15,12 @@ export interface Pane {
   modelId?: string;
   /** Shell line injected into this pane's PTY. Wins over Workspace.command on boot. */
   launchCommand?: string;
+  /** Optional isolated Git worktree desk path. Used instead of Workspace.projectPath on boot. */
+  worktreePath?: string;
+  /** Friendly Git branch name for this isolated desk (e.g. tto/claude-auth-a1b2c3). */
+  worktreeBranch?: string;
+  /** True when this pane runs inside its own separate Git worktree desk. */
+  isolated?: boolean;
 }
 
 export interface Workspace {
@@ -37,7 +43,7 @@ export interface Workspace {
   skipWelcomeBanner?: boolean;
 }
 
-export type View = 'workspace' | 'city' | 'colab' | 'grid' | 'dashboard' | 'ide' | 'kanban' | 'cards' | 'planner' | 'agent' | 'devices' | 'django-reviewer' | 'wizard' | 'settings';
+export type View = 'workspace' | 'city' | 'colab' | 'grid' | 'dashboard' | 'desks' | 'ide' | 'kanban' | 'cards' | 'planner' | 'agent' | 'devices' | 'django-reviewer' | 'wizard' | 'settings';
 
 export type GridMode = 'auto' | 'grid' | 'compact' | 'large';
 
