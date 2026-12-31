@@ -9,6 +9,7 @@ mod gateway;
 mod ipc;
 mod relay;
 mod sidecar;
+pub mod skydive;
 mod terminal;
 mod workspace;
 mod worktree;
@@ -361,6 +362,13 @@ pub fn run() {
                 worktree_ipc::worktree_diff,
                 worktree_ipc::worktree_merge,
                 worktree_ipc::worktree_remove,
+                skydive::skydive_check_permissions,
+                skydive::skydive_request_permission,
+                skydive::skydive_set_kill_switch,
+                skydive::skydive_is_killed,
+                skydive::skydive_play_chime,
+                skydive::skydive_capture_screen,
+                skydive::skydive_gui_action,
             ];
             move |invoke| isolate_invoke(|| inner(invoke))
         })

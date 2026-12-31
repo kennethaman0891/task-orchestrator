@@ -596,7 +596,7 @@ export function QwenPrimeStudio({
     for (const tty of targets) {
       if (TerminalManager.has(tty)) {
         try {
-          await TerminalManager.sendCommand(tty, '\u0003');
+          await TerminalManager.write(tty, '\u0003');
         } catch {
           // Best-effort interrupt
         }
@@ -675,11 +675,18 @@ export function QwenPrimeStudio({
           }
 
           const tty = originalSub.target_tty;
-          const term = workspaceTerminals.find((item) => item.sessionId === tty);
+          const term = workspaceTerminals.find(
+            (item) => item.sessionId === tty || item.tty === tty,
+          );
+          const targetId = term?.sessionId || tty;
+          const resolvedCli = originalSub.cli || term?.resolvedCli || '';
+          const isOpen = Boolean(
+            term && (TerminalManager.has(term.sessionId) || TerminalManager.has(term.tty)),
+          );
           const block = dispatchBlockReason(
-            originalSub.cli || term?.resolvedCli || '',
+            resolvedCli,
             Boolean(term?.busy),
-            TerminalManager.has(tty),
+            isOpen,
           );
 
           if (!tty || !term || block) {
@@ -696,10 +703,22 @@ export function QwenPrimeStudio({
             continue;
           }
 
-          activeDispatchTtysRef.current.push(tty);
+          activeDispatchTtysRef.current.push(targetId);
           try {
-            await TerminalManager.sendCommand(tty, originalSub.command);
-            const sub: PlannedSubtask = { ...originalSub, status: 'sent', error: undefined };
+            const isAgentCli = classifyCli(resolvedCli) === 'agent';
+            if (isAgentCli) {
+              // Agent TUIs (OpenCode, Claude Code, Codex, Gemini, etc.) need a short gap
+              // before Enter so their input buffer reliably submits the prompt.
+              await TerminalManager.sendPrompt(targetId, originalSub.command);
+            } else {
+              await TerminalManager.sendCommand(targetId, originalSub.command);
+            }
+            const sub: PlannedSubtask = {
+              ...originalSub,
+              target_tty: targetId,
+              status: 'sent',
+              error: undefined,
+            };
             updatedMap.set(sub.id, sub);
             results.push({ id: sub.id, status: 'sent' });
           } catch (err) {

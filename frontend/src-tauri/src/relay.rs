@@ -23,13 +23,22 @@ use crate::terminal::manager::TerminalManager;
 struct InjectCommand {
     #[serde(rename = "type")]
     kind: String,
+    #[serde(default)]
     tty: String,
     #[serde(default)]
-    command: String,
+    command: Option<String>,
     #[serde(default)]
     data: String,
     #[serde(default)]
     task_id: String,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    workspace_id: Option<String>,
+    #[serde(default)]
+    cols: Option<u16>,
+    #[serde(default)]
+    rows: Option<u16>,
 }
 
 fn urlencoding_query(value: &str) -> String {
@@ -93,8 +102,9 @@ async fn run_once(
         };
         match cmd.kind.as_str() {
             "inject_command" => {
-                log::info!("[relay] injecting into {}: {}", cmd.tty, cmd.command);
-                match manager.send_command_by_tty(&cmd.tty, &cmd.command) {
+                let command = cmd.command.as_deref().unwrap_or("");
+                log::info!("[relay] injecting into {}: {}", cmd.tty, command);
+                match manager.send_command_by_tty(&cmd.tty, command) {
                     Ok(()) => {
                         let _ = app.emit("relay-injected", (cmd.tty, cmd.task_id));
                     }
@@ -131,6 +141,51 @@ async fn run_once(
                     }
                     Err(e) => {
                         log::warn!("[relay] close {} failed: {e}", cmd.tty);
+                    }
+                }
+            }
+            "kill_all" => {
+                log::warn!("[relay] kill_all received: sending Ctrl+C to all PTYs and engaging kill switch");
+                crate::skydive::set_kill_switch_internal(true);
+                let sessions: Vec<_> = {
+                    let guard = manager.sessions.lock();
+                    guard.values().cloned().collect()
+                };
+                for session in sessions {
+                    if let Err(e) = session.write(b"\x03") {
+                        log::warn!("[relay] kill_all Ctrl+C failed: {e}");
+                    }
+                }
+                let _ = app.emit("skydive-kill-switch", true);
+            }
+            "terminal_create" => {
+                let cols = cmd.cols.unwrap_or(120);
+                let rows = cmd.rows.unwrap_or(40);
+                let ws_id = cmd.workspace_id.unwrap_or_default();
+                let initial_cmd = cmd.command.filter(|s| !s.trim().is_empty());
+                log::info!(
+                    "[relay] terminal_create cwd={:?} ws_id={} cols={} rows={} cmd={:?}",
+                    cmd.cwd,
+                    ws_id,
+                    cols,
+                    rows,
+                    initial_cmd
+                );
+                let mgr = manager.clone();
+                let cwd = cmd.cwd;
+                match tokio::task::spawn_blocking(move || {
+                    mgr.create(cwd, ws_id, cols, rows, initial_cmd)
+                })
+                .await
+                {
+                    Ok(Ok(meta)) => {
+                        let _ = app.emit("relay-terminal-created", &meta);
+                    }
+                    Ok(Err(e)) => {
+                        log::warn!("[relay] terminal_create failed: {e}");
+                    }
+                    Err(e) => {
+                        log::warn!("[relay] terminal_create join error: {e}");
                     }
                 }
             }

@@ -106,6 +106,7 @@ export function IDEView({
   const [searchFilter, setSearchFilter] = useState('');
   const [searchResults, setSearchResults] = useState<FileSearchResult[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [loadingTree, setLoadingTree] = useState(false);
   const [creatingItem, setCreatingItem] = useState<{ parentPath: string; isDir: boolean } | null>(
     null,
@@ -156,18 +157,31 @@ export function IDEView({
     }
   }, [availableSessionIds.length, onAddIdeTerminal]);
 
+  const openFilesRef = useRef(openFiles);
+  useEffect(() => {
+    openFilesRef.current = openFiles;
+  }, [openFiles]);
+
+  const treeDataRef = useRef<TreeNode[]>(treeData);
+  useEffect(() => {
+    treeDataRef.current = treeData;
+  }, [treeData]);
+
   // Debounced recursive project search
   useEffect(() => {
     const q = searchFilter.trim();
     if (!q) {
       setSearchResults([]);
+      setSearchError(null);
       setIsSearching(false);
       return;
     }
 
+    const lower = q.toLowerCase();
+
     if (!rootPath) {
-      const matches = openFiles
-        .filter((f) => f.name.toLowerCase().includes(q.toLowerCase()))
+      const matches = openFilesRef.current
+        .filter((f) => f.name.toLowerCase().includes(lower))
         .map((f) => ({
           name: f.name,
           path: f.path,
@@ -175,9 +189,40 @@ export function IDEView({
           is_dir: false,
         }));
       setSearchResults(matches);
+      setSearchError(null);
       setIsSearching(false);
       return;
     }
+
+    // Immediate local matches from already-loaded tree nodes for 0ms feedback
+    const cleanRoot = rootPath.replace(/\/+$/, '');
+    const localMatches: FileSearchResult[] = [];
+    const seenPaths = new Set<string>();
+    const collectLocal = (nodes: TreeNode[]) => {
+      for (const n of nodes) {
+        const rel = n.path.startsWith(`${cleanRoot}/`)
+          ? n.path.slice(cleanRoot.length + 1)
+          : n.name;
+        if (
+          !seenPaths.has(n.path) &&
+          (n.name.toLowerCase().includes(lower) || rel.toLowerCase().includes(lower))
+        ) {
+          seenPaths.add(n.path);
+          localMatches.push({
+            name: n.name,
+            path: n.path,
+            rel_path: rel,
+            is_dir: n.is_dir,
+          });
+        }
+        if (n.children && n.children.length > 0) {
+          collectLocal(n.children);
+        }
+      }
+    };
+    collectLocal(treeDataRef.current);
+    setSearchResults(localMatches);
+    setSearchError(null);
 
     let active = true;
     setIsSearching(true);
@@ -186,10 +231,13 @@ export function IDEView({
         const res = await searchProjectFiles(rootPath, q, 100);
         if (active) {
           setSearchResults(res.results || []);
+          setSearchError(null);
         }
-      } catch (err) {
+      } catch (err: any) {
         console.error('Project search error:', err);
-        if (active) setSearchResults([]);
+        if (active) {
+          setSearchError(String(err?.message || 'Search failed'));
+        }
       } finally {
         if (active) setIsSearching(false);
       }
@@ -199,7 +247,7 @@ export function IDEView({
       active = false;
       clearTimeout(timer);
     };
-  }, [searchFilter, rootPath, openFiles]);
+  }, [searchFilter, rootPath]);
 
   const expandedFoldersRef = useRef<Set<string>>(expandedFolders);
   useEffect(() => {
@@ -591,6 +639,27 @@ export function IDEView({
     }
   }, [refreshTree, refreshGit, searchFilter, rootPath, onToast]);
 
+  // Reveal and expand a folder selected from search results
+  const handleRevealSearchFolder = useCallback(
+    async (folderPath: string) => {
+      const nextExpanded = new Set(expandedFoldersRef.current);
+      const cleanRoot = rootPath.replace(/\/+$/, '');
+      const cleanTarget = folderPath.replace(/\/+$/, '');
+      let cur = cleanTarget;
+      while (cur && cur.length >= cleanRoot.length && cur !== cleanRoot) {
+        nextExpanded.add(cur);
+        const idx = cur.lastIndexOf('/');
+        if (idx <= 0) break;
+        cur = cur.slice(0, idx);
+      }
+      expandedFoldersRef.current = nextExpanded;
+      setExpandedFolders(nextExpanded);
+      setSearchFilter('');
+      await refreshTree({ expandedOverride: nextExpanded });
+    },
+    [rootPath, refreshTree],
+  );
+
   // Collapse all open folders in explorer
   const handleCollapseAll = useCallback(() => {
     const empty = new Set<string>();
@@ -687,11 +756,6 @@ export function IDEView({
   const renderNode = (node: TreeNode, depth = 0) => {
     const isExpanded = expandedFolders.has(node.path);
     const isCurrentFile = activeFile === node.path;
-    const matchesFilter = searchFilter
-      ? node.name.toLowerCase().includes(searchFilter.toLowerCase())
-      : true;
-
-    if (searchFilter && !matchesFilter && !node.is_dir) return null;
 
     return (
       <div key={node.path} style={{ display: 'flex', flexDirection: 'column' }}>
@@ -1066,7 +1130,16 @@ export function IDEView({
                 value={searchFilter}
                 onChange={(e) => setSearchFilter(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Escape') setSearchFilter('');
+                  if (e.key === 'Escape') {
+                    setSearchFilter('');
+                  } else if (e.key === 'Enter' && searchResults.length > 0) {
+                    const top = searchResults[0];
+                    if (top.is_dir) {
+                      handleRevealSearchFolder(top.path);
+                    } else {
+                      onOpenFile(top.path, top.name);
+                    }
+                  }
                 }}
                 style={{
                   ...inputBase(t),
@@ -1240,12 +1313,27 @@ export function IDEView({
                   <span>
                     {isSearching
                       ? 'Searching...'
-                      : `${searchResults.length} ${searchResults.length === 1 ? 'file' : 'files'} found`}
+                      : searchError
+                        ? 'Search error'
+                        : `${searchResults.length} ${searchResults.length === 1 ? 'result' : 'results'}`}
                   </span>
                   {isSearching && <RefreshCw size={10} className="spin" />}
                 </div>
 
-                {searchResults.length === 0 && !isSearching && (
+                {searchError && !isSearching && (
+                  <div
+                    style={{
+                      padding: '8px 12px',
+                      fontSize: t.fontSize.xs,
+                      color: t.colors.danger.primary,
+                      borderBottom: `1px solid ${t.colors.border.subtle}`,
+                    }}
+                  >
+                    {searchError}
+                  </div>
+                )}
+
+                {searchResults.length === 0 && !isSearching && !searchError && (
                   <div
                     style={{
                       padding: '16px 12px',
@@ -1259,7 +1347,7 @@ export function IDEView({
                 )}
 
                 {searchResults.map((item) => {
-                  const isCurrent = activeFile === item.path;
+                  const isCurrent = !item.is_dir && activeFile === item.path;
                   const dirPart = item.rel_path.includes('/')
                     ? item.rel_path.substring(0, item.rel_path.lastIndexOf('/'))
                     : '';
@@ -1281,11 +1369,21 @@ export function IDEView({
                         userSelect: 'none',
                         transition: `background-color ${t.transition.fast}`,
                       }}
-                      onClick={() => onOpenFile(item.path, item.name)}
+                      onClick={() => {
+                        if (item.is_dir) {
+                          handleRevealSearchFolder(item.path);
+                        } else {
+                          onOpenFile(item.path, item.name);
+                        }
+                      }}
                       title={item.path}
                     >
                       <span style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
-                        <FileIcon name={item.name} size={15} />
+                        {item.is_dir ? (
+                          <FolderIcon name={item.name} open={false} size={15} />
+                        ) : (
+                          <FileIcon name={item.name} size={15} />
+                        )}
                       </span>
                       <div style={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
                         <div

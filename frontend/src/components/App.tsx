@@ -58,8 +58,31 @@ import {
   getTerminalWorkDuration,
 } from '@/lib/status';
 import { detectCLI } from '@/jarvis/adapters';
-import { putFile, pushSessions, updateSessionName } from '@/lib/api';
-import { isLoopbackHost, isWorkbenchPreview } from '@/lib/sessionAuth';
+import {
+  apiBase,
+  createDir,
+  createFile,
+  deleteDir,
+  deleteFile,
+  fetchWithTimeout,
+  handle as apiHandle,
+  putFile,
+  pushSessions,
+  renameFile,
+  searchProjectFiles,
+  updateSessionName,
+} from '@/lib/api';
+import { apiBaseAsync } from '@/api/base';
+import {
+  getSessionToken,
+  isLoopbackHost,
+  isWorkbenchPreview,
+  sessionAuthReady,
+} from '@/lib/sessionAuth';
+import {
+  isNotificationSoundEnabled,
+  setNotificationSoundEnabled,
+} from '@/lib/notificationSound';
 import type { NativeSessionEntry, UnifiedTerminal } from '@/types';
 import type { DropChip } from '@/components/DroppedFileChip';
 import { shellQuotePath } from '@/terminal/dropPaths';
@@ -78,10 +101,29 @@ const ColabView = lazy(() =>
 void ColabView; // suppress unused warning
 import type { Project } from '@/city/types';
 import { CollaboratorLoginGate } from '@/components/auth/CollaboratorLoginGate';
-import { getCollabSession, type CollabUser, type OwnerProfile } from '@/lib/collab';
+import {
+  getCollabSession,
+  getCollabSettings,
+  updateCollabSettings,
+  type CollabUser,
+  type OwnerProfile,
+} from '@/lib/collab';
+import { useCityStore } from '@/city/store';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { SettingsView } from '@/views/settings/SettingsView';
 import { CallOverlay } from '@/opendots/components/CallOverlay';
+import { SkydiveHud } from './skydive/SkydiveHud';
+import { ActionTimelineDrawer } from './skydive/ActionTimelineDrawer';
+import { WakeWordStudioModal } from './skydive/WakeWordStudioModal';
+import { useActionBus } from '../lib/actionBus';
+import {
+  classifyCli,
+  loadAiSettings,
+  resolveCliName,
+  saveAiSettings,
+  subscribeAiSettings,
+  type SkydiveOperatingMode,
+} from '../lib/aiSettings';
 
 const INITIAL_TERMINAL_COLS = 120;
 const INITIAL_TERMINAL_ROWS = 40;
@@ -323,7 +365,7 @@ function paneLaunchCommand(ws: Workspace, pane: Pane, isIde: boolean): string | 
 }
 
 export default function App() {
-  const { theme: t } = useTheme();
+  const { theme: t, setTheme } = useTheme();
   const previewMode = isWorkbenchPreview();
 
   // ── Sidecar data (tasks, tokens, opencode status) ──
@@ -1094,16 +1136,18 @@ export default function App() {
     setView('wizard');
   }, []);
 
-  const handleCreateWorkspace = useCallback((config: { projectPath?: string; template: TemplateKey; command?: string }) => {
+  const handleCreateWorkspace = useCallback((config: { name?: string; projectPath?: string; template: TemplateKey; command?: string }) => {
     const cleanPath = config.projectPath?.trim().replace(/^["']|["']$/g, '') || undefined;
     const cleanCmd = config.command?.trim() || undefined;
-    const ws = newWorkspace(undefined, config.template, cleanPath, cleanCmd);
+    const cleanName = config.name?.trim() || undefined;
+    const ws = newWorkspace(cleanName, config.template, cleanPath, cleanCmd);
     if (cleanCmd) ws.command = cleanCmd;
     if (cleanPath) ws.projectPath = cleanPath;
     setWorkspaces((prev) => [...prev, ws]);
     setActiveWsId(ws.id);
     setFocusedTerminal(null);
     setView('workspace');
+    return ws;
   }, []);
 
   // ── Developer City hand-offs ─────────────────────────────────────────────
@@ -1940,6 +1984,1195 @@ export default function App() {
     };
   }, [focusedTerminal, activeWorkspace, workspaces, handleDropToTerminal]);
 
+  // ── Skydive / TTO Internal Action Bus handlers (ref-stable, registered once) ──
+  const skydiveRef = useRef({
+    workspaces,
+    activeWsId,
+    activeWorkspace,
+    view,
+    unifiedTerminals,
+    focusedTerminal,
+    expandedPane,
+    selectedPane,
+    sidebarOpen,
+    openFiles,
+    activeFile,
+    commandPaletteOpen,
+    renameModalTty,
+    editorPopupOpen,
+    notificationsState,
+    handleCreateWorkspace,
+    handleCloseWorkspace,
+    handleRenameWorkspace,
+    handleSetWorkspaceTemplate,
+    handleSetView,
+    handleAddPane,
+    handleCloseTerminal,
+    handleRemoveIdeTerminal,
+    handleReorderPanes,
+    handleRenameTerminalDirect,
+    handleToggleZoom,
+    handleOpenFile,
+    handleCloseFile,
+    handleSaveFile,
+    handleDropToTerminal,
+    handleToggleRightRail,
+    handleSetRightRailOpen,
+    handleSetRightRailTab,
+    handleCycleNotchMode,
+    handleSetLayoutPreset,
+    handleJumpToBlocker,
+    handleClearActiveTerminal,
+    setTheme,
+    setSettingsInitialTab,
+    setCommandPaletteOpen,
+    setSidebarOpen,
+    setRenameModalTty,
+    setEditorPopupOpen,
+    setActiveWsId,
+    setExpandedPane,
+    setSelectedPane,
+    setFocusedTerminal,
+    showToast,
+  });
+
+  useEffect(() => {
+    skydiveRef.current = {
+      workspaces,
+      activeWsId,
+      activeWorkspace,
+      view,
+      unifiedTerminals,
+      focusedTerminal,
+      expandedPane,
+      selectedPane,
+      sidebarOpen,
+      openFiles,
+      activeFile,
+      commandPaletteOpen,
+      renameModalTty,
+      editorPopupOpen,
+      notificationsState,
+      handleCreateWorkspace,
+      handleCloseWorkspace,
+      handleRenameWorkspace,
+      handleSetWorkspaceTemplate,
+      handleSetView,
+      handleAddPane,
+      handleCloseTerminal,
+      handleRemoveIdeTerminal,
+      handleReorderPanes,
+      handleRenameTerminalDirect,
+      handleToggleZoom,
+      handleOpenFile,
+      handleCloseFile,
+      handleSaveFile,
+      handleDropToTerminal,
+      handleToggleRightRail,
+      handleSetRightRailOpen,
+      handleSetRightRailTab,
+      handleCycleNotchMode,
+      handleSetLayoutPreset,
+      handleJumpToBlocker,
+      handleClearActiveTerminal,
+      setTheme,
+      setSettingsInitialTab,
+      setCommandPaletteOpen,
+      setSidebarOpen,
+      setRenameModalTty,
+      setEditorPopupOpen,
+      setActiveWsId,
+      setExpandedPane,
+      setSelectedPane,
+      setFocusedTerminal,
+      showToast,
+    };
+  });
+
+  // Authoritative Skydive settings sync to sidecar
+  useEffect(() => {
+    const syncToSidecar = async (skydive: ReturnType<typeof loadAiSettings>['skydive']) => {
+      try {
+        await sessionAuthReady();
+        const origin = isTauri() ? await apiBaseAsync() : '';
+        const headers = new Headers({ 'Content-Type': 'application/json' });
+        const token = getSessionToken();
+        if (token) headers.set('X-Task-Orchestrator-Token', token);
+        await fetch(`${origin}/api/skydive/config`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            operating_mode: skydive.operatingMode,
+            dry_run: skydive.dryRun,
+            allow_cloud_fallback: skydive.allowCloudFallback,
+            app_allowlist: skydive.appAllowlist,
+            wake_phrase: skydive.wakeWordPhrase,
+            enabled: skydive.enabled,
+          }),
+        });
+      } catch {
+        // Best-effort sync; sidecar may be offline.
+      }
+    };
+
+    void syncToSidecar(loadAiSettings().skydive);
+    return subscribeAiSettings((next) => {
+      void syncToSidecar(next.skydive);
+    });
+  }, []);
+
+  useEffect(() => {
+    const getPaneCli = (pane: Pane, term?: UnifiedTerminal, lines: string[] = []): string =>
+      resolveCliName(
+        term?.cli || pane.cliId || term?.agent,
+        pane.label || term?.session_name || term?.pane_title,
+        lines,
+      );
+
+    const getPaneLabel = (pane: Pane, term?: UnifiedTerminal, cli?: string, idx?: number): string => {
+      const explicit = pane.label?.trim() || term?.session_name?.trim() || term?.pane_title?.trim();
+      if (explicit) return explicit;
+      const baseCli = cli || 'shell';
+      return typeof idx === 'number' ? `${baseCli} · ${idx + 1}` : baseCli;
+    };
+
+    const getAllWsPanes = (ws: Workspace): Array<{ pane: Pane; source: 'main' | 'ide' }> => [
+      ...ws.panes.map((pane) => ({ pane, source: 'main' as const })),
+      ...(ws.idePanes ?? []).map((pane) => ({ pane, source: 'ide' as const })),
+    ];
+
+    const resolveTargetWorkspace = (opts: { workspaceId?: string; workspaceName?: string }) => {
+      const s = skydiveRef.current;
+      if (opts.workspaceId) {
+        const byId = s.workspaces.find((w) => w.id === opts.workspaceId);
+        if (byId) return byId;
+      }
+      if (opts.workspaceName) {
+        const needle = opts.workspaceName.trim().toLowerCase();
+        const exact = s.workspaces.find((w) => w.name.toLowerCase() === needle);
+        if (exact) return exact;
+        const partial = s.workspaces.find((w) => w.name.toLowerCase().includes(needle));
+        if (partial) return partial;
+      }
+      return s.activeWorkspace;
+    };
+
+    const resolveTargetPane = (opts: { paneId?: string; label?: string; index?: number }) => {
+      const s = skydiveRef.current;
+      const wsList = s.activeWorkspace
+        ? [s.activeWorkspace, ...s.workspaces.filter((w) => w.id !== s.activeWorkspace!.id)]
+        : s.workspaces;
+
+      const describe = (ws: Workspace, pane: Pane, tty: string, source: 'main' | 'ide') => {
+        const term = s.unifiedTerminals[tty];
+        const cli = getPaneCli(pane, term);
+        const list = source === 'ide' ? (ws.idePanes ?? []) : ws.panes;
+        const liveIdx = list.filter((p) => Boolean(p.tty)).findIndex((p) => p.id === pane.id);
+        const label = getPaneLabel(pane, term, cli, liveIdx >= 0 ? liveIdx : undefined);
+        const category = classifyCli(cli);
+        const busy = Boolean(
+          term?.opencode_status?.state === 'working' || TerminalManager.recentlyActive(tty, 4000),
+        );
+        return { ws, pane, tty, term, cli, label, category, busy, source };
+      };
+
+      if (opts.paneId) {
+        for (const ws of wsList) {
+          for (const { pane, source } of getAllWsPanes(ws)) {
+            if ((pane.id === opts.paneId || pane.tty === opts.paneId) && pane.tty) {
+              return describe(ws, pane, pane.tty, source);
+            }
+          }
+        }
+      }
+      if (opts.label) {
+        const needle = opts.label.trim().toLowerCase();
+        // Stay strictly inside the active workspace when matching by label/CLI name.
+        const labelScope = s.activeWorkspace ? [s.activeWorkspace] : wsList;
+        for (const ws of labelScope) {
+          for (const { pane, source } of getAllWsPanes(ws)) {
+            if (!pane.tty) continue;
+            const term = s.unifiedTerminals[pane.tty];
+            const resolvedCli = getPaneCli(pane, term);
+            const hay = `${pane.label || ''} ${term?.session_name || ''} ${term?.pane_title || ''} ${term?.cli || ''} ${pane.cliId || ''} ${resolvedCli}`.toLowerCase();
+            if (hay.includes(needle)) return describe(ws, pane, pane.tty, source);
+          }
+        }
+      }
+      if (typeof opts.index === 'number' && s.activeWorkspace) {
+        const livePanes = getAllWsPanes(s.activeWorkspace).filter((item) => Boolean(item.pane.tty));
+        const item = livePanes[opts.index];
+        if (item && item.pane.tty) {
+          return describe(s.activeWorkspace, item.pane, item.pane.tty, item.source);
+        }
+      }
+      if (s.focusedTerminal) {
+        for (const ws of wsList) {
+          for (const { pane, source } of getAllWsPanes(ws)) {
+            if (pane.tty === s.focusedTerminal) return describe(ws, pane, pane.tty, source);
+          }
+        }
+      }
+      if (s.activeWorkspace) {
+        const all = getAllWsPanes(s.activeWorkspace);
+        const firstAgent = all.find(({ pane }) => {
+          if (!pane.tty) return false;
+          const term = s.unifiedTerminals[pane.tty];
+          return classifyCli(getPaneCli(pane, term)) === 'agent';
+        });
+        if (firstAgent && firstAgent.pane.tty) {
+          return describe(s.activeWorkspace, firstAgent.pane, firstAgent.pane.tty, firstAgent.source);
+        }
+
+        const first = all.find(({ pane }) => Boolean(pane.tty));
+        if (first && first.pane.tty) {
+          return describe(s.activeWorkspace, first.pane, first.pane.tty, first.source);
+        }
+      }
+      return null;
+    };
+
+    const focusTargetPane = (resolved: NonNullable<ReturnType<typeof resolveTargetPane>>) => {
+      const s = skydiveRef.current;
+      // Never switch views (e.g. away from the user's open workspace into 'grid')
+      // when Skydive focuses or operates on a terminal pane.
+      if (resolved.ws.id !== s.activeWsId) {
+        preserveSelectionOnWsSwitchRef.current = true;
+        s.setActiveWsId(resolved.ws.id);
+        s.setExpandedPane(null);
+      } else if (s.expandedPane !== null && s.expandedPane !== resolved.pane.id) {
+        s.setExpandedPane(resolved.pane.id);
+      }
+      s.setSelectedPane(resolved.pane.id);
+      s.setFocusedTerminal(resolved.tty);
+      try {
+        TerminalManager.focus(resolved.tty);
+      } catch {
+        // Ignore focus failures for detached terminals.
+      }
+    };
+
+    const findDesk = async (
+      repoPath: string,
+      opts: { deskId?: string; branch?: string },
+    ): Promise<WorktreeDesk | undefined> => {
+      const list = await tauri.worktreeList(repoPath);
+      if (opts.deskId) {
+        const byId = list.find((d) => d.id === opts.deskId);
+        if (byId) return byId;
+      }
+      if (opts.branch) {
+        const needle = opts.branch.trim().toLowerCase();
+        return (
+          list.find((d) => d.branch.toLowerCase() === needle) ||
+          list.find((d) => d.branch.toLowerCase().includes(needle) || d.task_label.toLowerCase().includes(needle))
+        );
+      }
+      return list[0];
+    };
+
+    const VALID_TEMPLATES = new Set<TemplateKey>([1, 2, 3, 4, 6, 8, 9, 10, 12, 14, 16]);
+    const VALID_SETTINGS_TABS = new Set<'account' | 'plans' | 'appearance' | 'network' | 'system' | 'ai'>([
+      'account',
+      'plans',
+      'appearance',
+      'network',
+      'system',
+      'ai',
+    ]);
+
+    const workspaceObserver = () => {
+      const s = skydiveRef.current;
+      const ws = s.activeWorkspace;
+      const combined = ws ? getAllWsPanes(ws) : [];
+      return {
+        activeWorkspaceId: ws?.id,
+        activeWorkspaceName: ws?.name,
+        projectPath: ws?.projectPath,
+        activeView: s.view,
+        focusedTerminal: s.focusedTerminal,
+        panes: combined
+          .filter((item): item is { pane: Pane & { tty: string }; source: 'main' | 'ide' } => Boolean(item.pane.tty))
+          .map(({ pane, source }, idx) => {
+            const term = s.unifiedTerminals[pane.tty];
+            const isFocused = s.focusedTerminal === pane.tty;
+            const lastLines = TerminalManager.lastLines(pane.tty, isFocused ? 80 : 20);
+            const cli = getPaneCli(pane, term, lastLines);
+            const label = getPaneLabel(pane, term, cli, idx);
+            const category = classifyCli(cli);
+            const busy = Boolean(
+              term?.opencode_status?.state === 'working' || TerminalManager.recentlyActive(pane.tty, 4000),
+            );
+            return {
+              paneId: pane.id,
+              tty: pane.tty,
+              label,
+              cli,
+              category,
+              busy,
+              cwd: term?.cwd || pane.worktreePath || ws?.projectPath,
+              lastLines,
+              source,
+            };
+          }),
+      };
+    };
+
+    useActionBus.getState().setWorkspaceObserver(workspaceObserver);
+
+    useActionBus.getState().registerHandlers({
+      'workspace.list': () =>
+        skydiveRef.current.workspaces.map((w) => ({
+          id: w.id,
+          name: w.name,
+          projectPath: w.projectPath,
+          paneCount: w.panes.filter((p) => Boolean(p.tty)).length,
+          idePaneCount: (w.idePanes ?? []).filter((p) => Boolean(p.tty)).length,
+        })),
+
+      'workspace.switch': (params) => {
+        const s = skydiveRef.current;
+        const target =
+          (params.workspaceId && s.workspaces.find((w) => w.id === params.workspaceId)) ||
+          (params.workspaceName &&
+            s.workspaces.find(
+              (w) => w.name.toLowerCase() === params.workspaceName!.trim().toLowerCase(),
+            )) ||
+          (params.workspaceName &&
+            s.workspaces.find((w) =>
+              w.name.toLowerCase().includes(params.workspaceName!.trim().toLowerCase()),
+            ));
+        if (!target) {
+          throw new Error(
+            `Workspace not found: ${params.workspaceName ?? params.workspaceId ?? ''}`,
+          );
+        }
+        s.setActiveWsId(target.id);
+        s.showToast(`Switched to workspace "${target.name}"`);
+        return { workspaceId: target.id, name: target.name };
+      },
+
+      'workspace.create': (params) => {
+        const s = skydiveRef.current;
+        const ws = s.handleCreateWorkspace({ name: params.name, projectPath: params.path, template: 4 });
+        s.showToast(`Created workspace "${ws.name}"`);
+        return { workspaceId: ws.id, name: ws.name, path: ws.projectPath };
+      },
+
+      'workspace.rename': (params) => {
+        const s = skydiveRef.current;
+        const target = resolveTargetWorkspace(params);
+        if (!target) throw new Error('No matching workspace found to rename');
+        s.handleRenameWorkspace(target.id, params.newName);
+        s.showToast(`Renamed workspace to "${params.newName}"`);
+        return { workspaceId: target.id, oldName: target.name, newName: params.newName };
+      },
+
+      'workspace.setTemplate': (params) => {
+        const s = skydiveRef.current;
+        const ws = s.activeWorkspace;
+        if (!ws) throw new Error('No active workspace');
+        const candidate = params.template as TemplateKey;
+        if (!VALID_TEMPLATES.has(candidate)) {
+          throw new Error(`Invalid template "${params.template}". Valid: ${Array.from(VALID_TEMPLATES).join(', ')}`);
+        }
+        s.handleSetWorkspaceTemplate(ws.id, candidate);
+        s.showToast(`Workspace layout template set to ${candidate}`);
+        return { workspaceId: ws.id, template: candidate };
+      },
+
+      'workspace.close': (params) => {
+        const s = skydiveRef.current;
+        const target = resolveTargetWorkspace(params);
+        if (!target) throw new Error('No matching workspace found to close');
+        s.handleCloseWorkspace(target.id);
+        s.showToast(`Closed workspace "${target.name}"`);
+        return { workspaceId: target.id, name: target.name };
+      },
+
+      'view.navigate': (params) => {
+        const s = skydiveRef.current;
+        const VALID_VIEWS = new Set<View>([
+          'workspace',
+          'city',
+          'colab',
+          'grid',
+          'dashboard',
+          'desks',
+          'ide',
+          'kanban',
+          'cards',
+          'planner',
+          'agent',
+          'devices',
+          'django-reviewer',
+          'wizard',
+          'settings',
+        ]);
+        const raw = params.view.trim().toLowerCase();
+        const normalized =
+          raw === 'prime' || raw === 'prime studio'
+            ? 'agent'
+            : raw === 'skydive' || raw === 'voice'
+              ? 'settings'
+              : raw === 'terminals'
+                ? 'grid'
+                : raw === 'worktrees'
+                  ? 'desks'
+                  : raw;
+        if (!VALID_VIEWS.has(normalized as View)) {
+          throw new Error(`Unknown view: ${params.view}`);
+        }
+        const nextView = normalized as View;
+        s.handleSetView(nextView);
+        return { view: nextView };
+      },
+
+      'ui.toggleSidebar': (params) => {
+        const s = skydiveRef.current;
+        const next = typeof params.open === 'boolean' ? params.open : !s.sidebarOpen;
+        s.setSidebarOpen(next);
+        return { open: next };
+      },
+
+      'ui.toggleRightRail': (params) => {
+        const s = skydiveRef.current;
+        if (typeof params.open === 'boolean') {
+          s.handleSetRightRailOpen(params.open);
+          return { open: params.open };
+        }
+        s.handleToggleRightRail();
+        return { toggled: true };
+      },
+
+      'ui.setRightRailTab': (params) => {
+        const s = skydiveRef.current;
+        s.handleSetRightRailTab(params.tab);
+        s.handleSetRightRailOpen(true);
+        return { tab: params.tab };
+      },
+
+      'ui.setNotchMode': (params) => {
+        const s = skydiveRef.current;
+        if (params.mode === 'cycle') {
+          s.handleCycleNotchMode();
+          return { mode: 'cycle' };
+        }
+        if (params.mode === 'expanded') {
+          updateNotchState((prev) => ({
+            ...prev,
+            mode: prev.lastExpanded || 'island',
+          }));
+          return { mode: 'expanded' };
+        }
+        updateNotchState((prev) => ({
+          ...prev,
+          mode: 'orb',
+          lastExpanded: prev.mode === 'rail' ? 'rail' : 'island',
+        }));
+        return { mode: params.mode };
+      },
+
+      'ui.setLayoutPreset': (params) => {
+        const s = skydiveRef.current;
+        const mapped: LayoutPreset =
+          params.preset === '3up'
+            ? '1plus2'
+            : params.preset === '4up'
+              ? '2x2'
+              : params.preset;
+        s.handleSetLayoutPreset(mapped);
+        return { preset: params.preset, mapped };
+      },
+
+      'ui.openCommandPalette': () => {
+        skydiveRef.current.setCommandPaletteOpen(true);
+        return { open: true };
+      },
+
+      'ui.closeModal': () => {
+        const s = skydiveRef.current;
+        const bus = useActionBus.getState();
+        const closed: string[] = [];
+        if (s.commandPaletteOpen) {
+          s.setCommandPaletteOpen(false);
+          closed.push('commandPalette');
+        }
+        if (s.renameModalTty) {
+          s.setRenameModalTty(null);
+          closed.push('renameModal');
+        }
+        if (s.editorPopupOpen) {
+          s.setEditorPopupOpen(false);
+          closed.push('editorPopup');
+        }
+        if (bus.studioOpen) {
+          bus.setStudioOpen(false);
+          closed.push('wakeWordStudio');
+        }
+        if (bus.drawerOpen) {
+          bus.setDrawerOpen(false);
+          closed.push('actionTimeline');
+        }
+        return { closed };
+      },
+
+      'pane.add': async () => {
+        await skydiveRef.current.handleAddPane();
+        return { ok: true };
+      },
+
+      'pane.focus': (params) => {
+        const resolved = resolveTargetPane(params);
+        if (!resolved) {
+          throw new Error('No matching terminal pane found to focus');
+        }
+        focusTargetPane(resolved);
+        return {
+          workspaceId: resolved.ws.id,
+          paneId: resolved.pane.id,
+          tty: resolved.tty,
+          label: resolved.label,
+          cli: resolved.cli,
+          source: resolved.source,
+        };
+      },
+
+      'pane.observe': (params) => {
+        const s = skydiveRef.current;
+        const resolved = resolveTargetPane({ paneId: params.paneId, label: params.label });
+        const targetTty = resolved?.tty || s.focusedTerminal;
+        if (!targetTty) {
+          throw new Error('No active terminal pane available to observe');
+        }
+        const term = s.unifiedTerminals[targetTty];
+        const cli = resolved?.cli || resolveCliName(term?.cli || term?.agent, term?.session_name || term?.pane_title);
+        const label = resolved?.label || term?.session_name || term?.pane_title || cli;
+        const busy =
+          resolved?.busy ??
+          Boolean(term?.opencode_status?.state === 'working' || TerminalManager.recentlyActive(targetTty, 4000));
+        const lines = TerminalManager.lastLines(targetTty, params.lines ?? 30);
+        return {
+          tty: targetTty,
+          label,
+          cli,
+          busy,
+          source: resolved?.source ?? 'main',
+          lines,
+          text: lines.join('\n'),
+        };
+      },
+
+      'pane.editInput': async (params) => {
+        const s = skydiveRef.current;
+        const resolved = resolveTargetPane({ paneId: params.paneId, label: params.label });
+        const targetTty = resolved?.tty || s.focusedTerminal;
+        if (!targetTty) {
+          throw new Error('No active terminal pane available to edit input');
+        }
+        if (resolved) {
+          focusTargetPane(resolved);
+        } else {
+          try {
+            TerminalManager.focus(targetTty);
+          } catch {
+            // Ignore focus failures for detached terminals.
+          }
+        }
+        await new Promise((r) => setTimeout(r, 60));
+
+        const term = s.unifiedTerminals[targetTty];
+        const resolvedCli =
+          resolved?.cli || resolveCliName(term?.cli || term?.agent, term?.session_name || term?.pane_title);
+        const category = resolved?.category || classifyCli(resolvedCli);
+        const targetName = resolved?.label || term?.session_name || term?.pane_title || resolvedCli;
+        const count = params.count ?? 1;
+
+        switch (params.operation) {
+          case 'clear':
+            await TerminalManager.write(targetTty, '\u0015');
+            break;
+          case 'backspace':
+            await TerminalManager.write(targetTty, '\x7f'.repeat(count));
+            break;
+          case 'delete_word':
+            await TerminalManager.write(targetTty, '\u0017'.repeat(count));
+            break;
+          case 'replace': {
+            await TerminalManager.write(targetTty, '\u0015');
+            await new Promise((r) => setTimeout(r, 40));
+            const nextText = params.text ?? '';
+            if (nextText) {
+              if (params.submit === false) {
+                await TerminalManager.write(targetTty, nextText);
+              } else if (category === 'agent') {
+                await TerminalManager.sendPrompt(targetTty, nextText);
+              } else {
+                await TerminalManager.sendCommand(targetTty, nextText);
+              }
+            } else if (params.submit === true) {
+              await TerminalManager.write(targetTty, '\r');
+            }
+            break;
+          }
+          case 'interrupt':
+            await TerminalManager.write(targetTty, '\u0003');
+            break;
+          case 'enter':
+            await TerminalManager.write(targetTty, '\r');
+            break;
+          case 'escape':
+            await TerminalManager.write(targetTty, '\u001b');
+            break;
+          case 'arrow_up':
+            await TerminalManager.write(targetTty, '\u001b[A'.repeat(count));
+            break;
+          case 'arrow_down':
+            await TerminalManager.write(targetTty, '\u001b[B'.repeat(count));
+            break;
+          case 'tab':
+            await TerminalManager.write(targetTty, '\t');
+            break;
+        }
+
+        const opLabel = params.operation.replace(/_/g, ' ');
+        s.showToast(`Skydive → ${targetName}: ${opLabel}`);
+        return {
+          tty: targetTty,
+          label: targetName,
+          cli: resolvedCli,
+          operation: params.operation,
+          count,
+        };
+      },
+
+      'pane.sendCommand': async (params) => {
+        const s = skydiveRef.current;
+        const resolved = resolveTargetPane({ paneId: params.paneId, label: params.label });
+        const targetTty = resolved?.tty || s.focusedTerminal;
+        if (!targetTty) {
+          throw new Error('No active terminal pane available to receive command');
+        }
+        if (resolved) {
+          focusTargetPane(resolved);
+        } else {
+          try {
+            TerminalManager.focus(targetTty);
+          } catch {
+            // Ignore focus failures for detached terminals.
+          }
+        }
+        await new Promise((r) => setTimeout(r, 60));
+
+        const term = s.unifiedTerminals[targetTty];
+        const resolvedCli =
+          resolved?.cli || resolveCliName(term?.cli || term?.agent, term?.session_name || term?.pane_title);
+        const category = resolved?.category || classifyCli(resolvedCli);
+        const targetName = resolved?.label || term?.session_name || term?.pane_title || resolvedCli;
+
+        if (params.submit === false) {
+          await TerminalManager.write(targetTty, params.command);
+        } else if (category === 'agent') {
+          await TerminalManager.sendPrompt(targetTty, params.command);
+        } else {
+          await TerminalManager.sendCommand(targetTty, params.command);
+        }
+
+        await new Promise((r) => setTimeout(r, 120));
+        const screenTail = TerminalManager.lastLines(targetTty, 6);
+
+        const preview = params.command.length > 48 ? `${params.command.slice(0, 48)}…` : params.command;
+        s.showToast(`Skydive → ${targetName}: "${preview}"`);
+        return {
+          tty: targetTty,
+          label: targetName,
+          cli: resolvedCli,
+          category,
+          command: params.command,
+          submitted: params.submit !== false,
+          screenTail,
+        };
+      },
+
+      'pane.rename': (params) => {
+        const s = skydiveRef.current;
+        const resolved = resolveTargetPane({ paneId: params.paneId, label: params.label });
+        const targetId = resolved?.tty || s.focusedTerminal;
+        if (!targetId) throw new Error('No matching terminal pane found to rename');
+        s.handleRenameTerminalDirect(targetId, params.newName);
+        s.showToast(`Renamed pane to "${params.newName}"`);
+        return { tty: targetId, newName: params.newName };
+      },
+
+      'pane.clear': (params) => {
+        const s = skydiveRef.current;
+        const resolved = resolveTargetPane({ paneId: params.paneId, label: params.label });
+        const targetTty = resolved?.tty || s.focusedTerminal;
+        if (!targetTty) {
+          s.handleClearActiveTerminal();
+          throw new Error('No matching terminal pane found to clear');
+        }
+        TerminalManager.clear(targetTty);
+        s.showToast(`Cleared ${resolved?.label || 'terminal'}`);
+        return { tty: targetTty };
+      },
+
+      'pane.restart': async (params) => {
+        const s = skydiveRef.current;
+        const resolved = resolveTargetPane({ paneId: params.paneId, label: params.label });
+        const targetTty = resolved?.tty || s.focusedTerminal;
+        if (!targetTty) throw new Error('No matching terminal pane found to restart');
+        if (!isTauri()) {
+          throw new Error('Restarting a PTY requires the native TTO macOS app');
+        }
+        await tauri.restart(targetTty);
+        s.showToast(`Restarted ${resolved?.label || 'terminal'}`);
+        return { tty: targetTty, restarted: true };
+      },
+
+      'pane.reorder': (params) => {
+        const s = skydiveRef.current;
+        const ws = s.activeWorkspace;
+        if (!ws) throw new Error('No active workspace');
+        s.handleReorderPanes(ws.id, params.fromIndex, params.toIndex, 'swap');
+        s.showToast(`Reordered pane ${params.fromIndex + 1} ↔ ${params.toIndex + 1}`);
+        return { workspaceId: ws.id, fromIndex: params.fromIndex, toIndex: params.toIndex };
+      },
+
+      'pane.close': async (params) => {
+        const s = skydiveRef.current;
+        const resolved = resolveTargetPane({ paneId: params.paneId, label: params.label });
+        const targetTty = resolved?.tty || s.focusedTerminal;
+        if (!targetTty) {
+          throw new Error('No matching terminal pane found to close');
+        }
+        if (resolved?.source === 'ide') {
+          await s.handleRemoveIdeTerminal(targetTty);
+        } else {
+          s.handleCloseTerminal(targetTty);
+        }
+        return { tty: targetTty, source: resolved?.source ?? 'main' };
+      },
+
+      'pane.zoom': (params) => {
+        const s = skydiveRef.current;
+        const currentlyZoomed = Boolean(s.expandedPane);
+        if (params.zoomed === undefined || params.zoomed !== currentlyZoomed) {
+          s.handleToggleZoom();
+        }
+        return { zoomed: params.zoomed ?? !currentlyZoomed };
+      },
+
+      'desk.create': async (params) => {
+        const s = skydiveRef.current;
+        const repoPath = s.activeWorkspace?.projectPath;
+        if (isTauri() && repoPath) {
+          try {
+            const desk = await tauri.worktreeCreate(repoPath, params.role || 'claude', params.name);
+            s.showToast(`Created desk "${desk.task_label}" (${desk.branch})`);
+            return { desk, created: true };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            s.showToast(`Could not create worktree desk: ${msg}`, true);
+            return { ok: false, error: msg, name: params.name, role: params.role };
+          }
+        }
+        s.handleSetView('desks');
+        s.showToast(`Desk "${params.name}" opened in Desks view`);
+        return { name: params.name, role: params.role, created: false };
+      },
+
+      'desk.openTerminal': async (params) => {
+        const s = skydiveRef.current;
+        s.handleSetView('desks');
+        await s.handleAddPane();
+        return { deskId: params.deskId, deskName: params.deskName };
+      },
+
+      'desk.list': async () => {
+        const s = skydiveRef.current;
+        const repoPath = s.activeWorkspace?.projectPath;
+        if (!isTauri() || !repoPath) {
+          return { desks: [], note: 'Requires native desktop app and active project path' };
+        }
+        const desks = await tauri.worktreeList(repoPath);
+        return { desks, count: desks.length };
+      },
+
+      'desk.diff': async (params) => {
+        const s = skydiveRef.current;
+        const repoPath = s.activeWorkspace?.projectPath;
+        if (!isTauri() || !repoPath) throw new Error('Worktree diff requires native desktop app and active git repo');
+        const desk = await findDesk(repoPath, params);
+        if (!desk) throw new Error(`Desk not found: ${params.branch ?? params.deskId ?? ''}`);
+        const diff = await tauri.worktreeDiff(desk.worktree_path, desk.base_branch);
+        return diff;
+      },
+
+      'desk.merge': async (params) => {
+        const s = skydiveRef.current;
+        const repoPath = s.activeWorkspace?.projectPath;
+        if (!isTauri() || !repoPath) throw new Error('Worktree merge requires native desktop app and active git repo');
+        const desk = await findDesk(repoPath, params);
+        if (!desk) throw new Error(`Desk not found: ${params.branch ?? params.deskId ?? ''}`);
+        const res = await tauri.worktreeMerge(repoPath, desk.worktree_path, desk.branch);
+        s.showToast(res.ok ? `Merged desk "${desk.branch}"` : `Merge failed: ${res.message}`, !res.ok);
+        return res;
+      },
+
+      'desk.remove': async (params) => {
+        const s = skydiveRef.current;
+        const repoPath = s.activeWorkspace?.projectPath;
+        if (!isTauri() || !repoPath) throw new Error('Worktree removal requires native desktop app and active git repo');
+        const desk = await findDesk(repoPath, params);
+        if (!desk) throw new Error(`Desk not found: ${params.branch ?? params.deskId ?? ''}`);
+        await tauri.worktreeRemove(repoPath, desk.worktree_path, desk.branch);
+        s.showToast(`Removed desk "${desk.branch}"`);
+        return { removed: true, deskId: desk.id, branch: desk.branch };
+      },
+
+      'ide.openFile': (params) => {
+        const s = skydiveRef.current;
+        const parts = params.path.split(/[\\/]/);
+        const fileName = parts[parts.length - 1] || params.path;
+        s.handleOpenFile(params.path, fileName);
+        s.handleSetView('ide');
+        return { path: params.path, line: params.line };
+      },
+
+      'ide.saveFile': (params) => {
+        const s = skydiveRef.current;
+        const targetPath = params.path || s.activeFile;
+        if (!targetPath) throw new Error('No file specified or currently active to save');
+        window.dispatchEvent(new CustomEvent('tto:ide-save-file', { detail: { path: targetPath } }));
+        s.showToast(`Save requested for "${targetPath.split(/[\\/]/).pop() || targetPath}"`);
+        return { path: targetPath, requested: true };
+      },
+
+      'ide.closeFile': (params) => {
+        const s = skydiveRef.current;
+        const targetPath = params.path || s.activeFile;
+        if (!targetPath) throw new Error('No file specified or currently active to close');
+        s.handleCloseFile(targetPath);
+        return { path: targetPath, closed: true };
+      },
+
+      'ide.searchFiles': async (params) => {
+        const s = skydiveRef.current;
+        const root = s.activeWorkspace?.projectPath || '';
+        const res = await searchProjectFiles(root, params.query, 50);
+        return res;
+      },
+
+      'ide.createFile': async (params) => {
+        const s = skydiveRef.current;
+        if (params.isDir) {
+          await createDir(params.path);
+          s.showToast(`Created folder "${params.path}"`);
+          return { path: params.path, isDir: true, ok: true };
+        }
+        await createFile(params.path, params.content ?? '');
+        s.showToast(`Created file "${params.path}"`);
+        return { path: params.path, isDir: false, ok: true };
+      },
+
+      'ide.renameFile': async (params) => {
+        const s = skydiveRef.current;
+        if (/[\\/]/.test(params.newPath)) {
+          const res = await fetchWithTimeout(`${apiBase()}/api/file/rename`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: params.oldPath, new_path: params.newPath }),
+          });
+          await apiHandle<{ ok: boolean }>(res);
+        } else {
+          await renameFile(params.oldPath, params.newPath);
+        }
+        s.showToast(`Renamed "${params.oldPath}" → "${params.newPath}"`);
+        return { oldPath: params.oldPath, newPath: params.newPath, ok: true };
+      },
+
+      'ide.deleteFile': async (params) => {
+        const s = skydiveRef.current;
+        try {
+          await deleteFile(params.path);
+        } catch {
+          await deleteDir(params.path);
+        }
+        s.showToast(`Deleted "${params.path}"`);
+        return { path: params.path, deleted: true };
+      },
+
+      'ide.dropFileToTerminal': async (params) => {
+        const s = skydiveRef.current;
+        const resolved = resolveTargetPane({ paneId: params.paneId, label: params.label });
+        const targetTty = resolved?.tty || s.focusedTerminal;
+        if (!targetTty) throw new Error('No active terminal pane available to receive file');
+        await s.handleDropToTerminal(targetTty, [params.path]);
+        return { tty: targetTty, path: params.path };
+      },
+
+      'blocker.next': () => {
+        skydiveRef.current.handleJumpToBlocker();
+        return { ok: true };
+      },
+
+      'blocker.respond': async (params) => {
+        const s = skydiveRef.current;
+        s.handleJumpToBlocker();
+        await new Promise((r) => setTimeout(r, 60));
+        const targetTty = skydiveRef.current.focusedTerminal || s.focusedTerminal;
+        if (!targetTty) throw new Error('No active blocker terminal found');
+        if (params.submit === false) {
+          await TerminalManager.write(targetTty, params.response);
+        } else {
+          await TerminalManager.sendPrompt(targetTty, params.response);
+        }
+        s.showToast(`Responded to blocker: "${params.response.slice(0, 48)}"`);
+        return { tty: targetTty, response: params.response, submitted: params.submit !== false };
+      },
+
+      'notifications.list': () => {
+        const list = skydiveRef.current.notificationsState.notifications;
+        return list.map((n) => ({
+          id: n.id,
+          workspaceId: n.workspaceId,
+          workspaceName: n.workspaceName,
+          tty: n.tty,
+          terminalName: n.terminalName,
+          status: n.status,
+          snippet: n.snippet,
+        }));
+      },
+
+      'notifications.dismiss': (params) => {
+        const s = skydiveRef.current;
+        if (params.all) {
+          s.notificationsState.clearAll();
+          return { dismissed: 'all' };
+        }
+        if (params.id) {
+          s.notificationsState.dismissNotification(params.id);
+          return { dismissed: params.id };
+        }
+        const first = s.notificationsState.notifications[0];
+        if (first) {
+          s.notificationsState.dismissNotification(first.id);
+          return { dismissed: first.id };
+        }
+        return { dismissed: null };
+      },
+
+      'notifications.mute': (params) => {
+        const s = skydiveRef.current;
+        const currentlyEnabled = isNotificationSoundEnabled();
+        const nextMuted = typeof params.muted === 'boolean' ? params.muted : currentlyEnabled;
+        setNotificationSoundEnabled(!nextMuted);
+        s.showToast(nextMuted ? 'Notifications muted' : 'Notifications unmuted');
+        return { muted: nextMuted };
+      },
+
+      'theme.set': (params) => {
+        const s = skydiveRef.current;
+        s.setTheme(params.theme);
+        s.showToast(`Theme set to "${params.theme}"`);
+        return { theme: params.theme };
+      },
+
+      'settings.openTab': (params) => {
+        const s = skydiveRef.current;
+        const raw = params.tab.trim().toLowerCase();
+        const aliasMap: Record<string, 'account' | 'plans' | 'appearance' | 'network' | 'system' | 'ai'> = {
+          skydive: 'ai',
+          voice: 'ai',
+          prime: 'ai',
+          theme: 'appearance',
+          themes: 'appearance',
+          collab: 'network',
+          lan: 'network',
+          billing: 'plans',
+          profile: 'account',
+        };
+        const resolved = aliasMap[raw] ?? raw;
+        if (!VALID_SETTINGS_TABS.has(resolved as 'account' | 'plans' | 'appearance' | 'network' | 'system' | 'ai')) {
+          throw new Error(`Unknown settings tab "${params.tab}"`);
+        }
+        const tab = resolved as 'account' | 'plans' | 'appearance' | 'network' | 'system' | 'ai';
+        s.setSettingsInitialTab(tab);
+        s.handleSetView('settings');
+        return { tab };
+      },
+
+      'settings.setSkydive': (params) => {
+        const s = skydiveRef.current;
+        const current = loadAiSettings();
+        const nextOpMode = params.operatingMode as SkydiveOperatingMode | undefined;
+        const saved = saveAiSettings({
+          ...current,
+          skydive: {
+            ...current.skydive,
+            ...(params.enabled !== undefined ? { enabled: params.enabled } : {}),
+            ...(nextOpMode !== undefined ? { operatingMode: nextOpMode } : {}),
+            ...(params.dryRun !== undefined ? { dryRun: params.dryRun } : {}),
+            ...(params.allowCloudFallback !== undefined
+              ? { allowCloudFallback: params.allowCloudFallback }
+              : {}),
+            ...(params.wakeWordEnabled !== undefined
+              ? { wakeWordEnabled: params.wakeWordEnabled }
+              : {}),
+            ...(params.wakeWordPhrase !== undefined
+              ? { wakeWordPhrase: params.wakeWordPhrase }
+              : {}),
+          },
+        });
+        s.showToast('Updated Skydive settings');
+        return { skydive: saved.skydive };
+      },
+
+      'city.selectBuilding': (params) => {
+        const s = skydiveRef.current;
+        s.handleSetView('city');
+        const store = useCityStore.getState();
+        const projects = Object.values(store.projects);
+        const match =
+          (params.projectPath &&
+            projects.find((p) => p.path === params.projectPath || p.path.endsWith(params.projectPath!))) ||
+          (params.projectName &&
+            projects.find((p) => p.name.toLowerCase() === params.projectName!.trim().toLowerCase())) ||
+          (params.projectName &&
+            projects.find((p) => p.name.toLowerCase().includes(params.projectName!.trim().toLowerCase())));
+        if (match) {
+          store.selectProject(match.id);
+          s.showToast(`Selected "${match.name}" in Developer City`);
+          return { selected: true, projectId: match.id, name: match.name, path: match.path };
+        }
+        return { selected: false, projectName: params.projectName, projectPath: params.projectPath };
+      },
+
+      'collab.toggleLan': async (params) => {
+        const s = skydiveRef.current;
+        let currentLan = false;
+        try {
+          const current = await getCollabSettings();
+          currentLan = Boolean(current.lan_access);
+        } catch {
+          // Proceed with explicit enabled param or toggle from false.
+        }
+        const nextEnabled = typeof params.enabled === 'boolean' ? params.enabled : !currentLan;
+        const updated = await updateCollabSettings({ lan_access: nextEnabled });
+        s.showToast(`LAN collaboration ${updated.lan_access ? 'enabled' : 'disabled'}`);
+        return { lanAccess: updated.lan_access };
+      },
+
+      'prime.orchestrate': (params) => {
+        const s = skydiveRef.current;
+        s.handleSetView('agent');
+        window.dispatchEvent(
+          new CustomEvent('tto:prime-prompt', {
+            detail: { prompt: params.prompt, targetTtys: params.targetTtys },
+          }),
+        );
+        s.showToast(`Qwen Prime: ${params.prompt.slice(0, 80)}`);
+        return { prompt: params.prompt, targetTtys: params.targetTtys, dispatched: true };
+      },
+
+      'screen.capture': async () => {
+        if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
+          throw new Error('Screen capture requires the native TTO macOS app');
+        }
+        const { invoke } = await import('@tauri-apps/api/core');
+        const res = await invoke<{
+          active_app: string;
+          width: number;
+          height: number;
+          thumbnail_b64?: string | null;
+          timestamp_ms: number;
+        }>('skydive_capture_screen');
+        return {
+          activeApp: res.active_app,
+          width: res.width,
+          height: res.height,
+          timestampMs: res.timestamp_ms,
+          hasImage: Boolean(res.thumbnail_b64),
+        };
+      },
+
+      'gui.action': async (params) => {
+        if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
+          throw new Error('Desktop GUI actions require the native TTO macOS app');
+        }
+        const { invoke } = await import('@tauri-apps/api/core');
+        const allowlist = loadAiSettings().skydive.appAllowlist;
+        const isUrlTarget = /^https?:\/\//i.test(params.targetLabel.trim());
+        if (params.actionType === 'type') {
+          return invoke<string>('skydive_gui_action', {
+            action: {
+              action: 'keystroke',
+              app: params.appName,
+              text: params.text,
+              allowlist,
+            },
+          });
+        }
+        if (params.actionType === 'focus' || !params.actionType) {
+          if (isUrlTarget) {
+            return invoke<string>('skydive_gui_action', {
+              action: {
+                action: 'open_url',
+                url: params.targetLabel.trim(),
+                allowlist,
+              },
+            });
+          }
+          return invoke<string>('skydive_gui_action', {
+            action: {
+              action: 'focus_app',
+              app: params.appName,
+              allowlist,
+            },
+          });
+        }
+        throw new Error(
+          `Native GUI action "${params.actionType}" is not yet supported on macOS (supported: focus, type)`,
+        );
+      },
+
+      'skydive.stopAll': async () => {
+        const s = skydiveRef.current;
+        if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+          try {
+            const { invoke } = await import('@tauri-apps/api/core');
+            await invoke<boolean>('skydive_set_kill_switch', { killed: true });
+          } catch {
+            // Best-effort native kill switch sync.
+          }
+        }
+        const activeTtys = new Set<string>();
+        if (s.focusedTerminal) activeTtys.add(s.focusedTerminal);
+        for (const ws of s.workspaces) {
+          for (const { pane } of getAllWsPanes(ws)) {
+            if (pane.tty) activeTtys.add(pane.tty);
+          }
+        }
+        for (const tty of activeTtys) {
+          try {
+            await TerminalManager.write(tty, '\u0003');
+          } catch {
+            // Ignore individual terminal write failures during emergency stop.
+          }
+        }
+        s.showToast('Skydive emergency stop triggered', true);
+        return { stoppedTtys: Array.from(activeTtys) };
+      },
+    });
+
+    return () => {
+      if (useActionBus.getState().workspaceObserver === workspaceObserver) {
+        useActionBus.getState().setWorkspaceObserver(null);
+      }
+    };
+  }, []);
+
   if (!isTauri() && !previewMode && checkingCollabAuth) {
     return (
       <div style={{
@@ -2370,6 +3603,10 @@ export default function App() {
       />
 
       <CallOverlay terminals={unifiedTerminals} />
+
+      <SkydiveHud />
+      <ActionTimelineDrawer />
+      <WakeWordStudioModal />
 
       <CommandPalette
         open={commandPaletteOpen}

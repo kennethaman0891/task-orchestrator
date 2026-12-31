@@ -11,6 +11,7 @@ id_ed25519
 # --- Python ---
 venv/
 .venv/
+.venv*/
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -43,6 +44,7 @@ graphify-out/
 *.sqlite3
 
 # --- Runtime state (may hold session data/tokens — never commit) ---
+data/
 backend/data/
 frontend/data/
 *state.json
@@ -60,9 +62,10 @@ Thumbs.db
 test-results/
 playwright-report/
 
-# --- Video production project & session markers ---
-tto-product-video/
-/TTO_MASTER_PRODUCTION_SCRIPT.md
+# --- Local AI tooling & quarantine archive ---
+.claude/
+.grok/
+_archive/
 :memory:.ses
 
 # --- Repo hygiene ---
@@ -73,9 +76,3 @@ dmg_temp/
 .vscode/
 *.pyc
 .editorconfig-history/
-
-# --- Root-level design prototypes / scratch mocks ---
-/*.html
-!/ARCHITECTURE.html
-/*.png
-/login.mp4

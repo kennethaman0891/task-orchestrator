@@ -39,7 +39,7 @@ BLOCKED_PREFIXES = (
 # Dangerous but confirmable (single file / non-recursive destructive ops).
 DANGEROUS_PREFIXES = (
     "rm ", "rmdir ", "kill ", "pkill ", "killall ", "kill -9", "pkill -9",
-    "git clean", "git reset --hard", "drop database", "truncate ", "mv ",
+    "git clean", "git reset --hard", "drop database", "drop table", "truncate table", "truncate ", "mv ",
 )
 
 # Explicitly safe — these always run without confirmation.
@@ -53,7 +53,7 @@ SAFE_PREFIXES = (
     "curl -I", "curl -sS", "wget ",
 )
 
-_BLOCK_RE = re.compile(r"\b(rm\s+-[a-z]*r|rm\s+-[a-z]*f|sudo|shutdown|reboot|poweroff|mkfs|fdisk|dd\s+|diskutil\s+erase|chmod\s+-[a-z]*r|chown\s+-[a-z]*r|git\s+push\s+(-f|--force)|curl\s+.*\|\s*(ba)?sh|wget\s+.*\|\s*(ba)?sh)\b", re.I)
+_BLOCK_RE = re.compile(r"\b(rm\s+-[a-z]*r|rm\s+-[a-z]*f|sudo|shutdown|reboot|poweroff|mkfs|fdisk|dd\s+|diskutil\s+erase|chmod\s+-[a-z]*r|chmod\s+(?:-R\s+)?777|chown\s+-[a-z]*r|git\s+push\b.*(?:\s-f\b|--force\b)|curl\s+.*\|\s*(ba)?sh|wget\s+.*\|\s*(ba)?sh)\b", re.I)
 
 # Severity ordering so the worst segment of a chained command wins.
 _ORDER = {SafetyLevel.SAFE: 0, SafetyLevel.DANGEROUS: 1, SafetyLevel.BLOCKED: 2}

@@ -17,7 +17,13 @@ import {
   Zap,
   Plus,
   Eraser,
+  Sparkles,
+  Mic,
+  ListChecks,
+  OctagonAlert,
 } from 'lucide-react';
+import { loadAiSettings, saveAiSettings, subscribeAiSettings } from '@/lib/aiSettings';
+import { useActionBus } from '@/lib/actionBus';
 import type { View, Workspace } from '@/lib/workspace';
 import type { UnifiedTerminal } from '@/types';
 import { isClosed, cleanModel } from '@/lib/format';
@@ -64,6 +70,7 @@ type PaletteCategory =
   | 'Layout Presets'
   | 'Panels & Notch'
   | 'Blocker Triage & Terminal Actions'
+  | 'Skydive / Voice'
   | 'Live Agents / Sessions';
 
 interface PaletteItem {
@@ -142,8 +149,16 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [skydiveEnabled, setSkydiveEnabled] = useState<boolean>(() => loadAiSettings().skydive.enabled);
   const inputRef = useRef<HTMLInputElement>(null);
   const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  useEffect(() => {
+    setSkydiveEnabled(loadAiSettings().skydive.enabled);
+    return subscribeAiSettings((next) => {
+      setSkydiveEnabled(next.skydive.enabled);
+    });
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -343,6 +358,63 @@ export function CommandPalette({
       },
     ];
 
+    const skydiveItems: PaletteItem[] = [
+      {
+        id: 'skydive-toggle-engine',
+        category: 'Skydive / Voice',
+        label: skydiveEnabled ? 'Disable Skydive Engine' : 'Enable Skydive Engine',
+        subtitle: skydiveEnabled
+          ? 'Disarm voice wake-word & Freefall automation'
+          : 'Arm Skydive voice & Freefall automation engine',
+        keywords: 'skydive freefall voice engine toggle enable disable arm disarm',
+        active: skydiveEnabled,
+        icon: <Sparkles size={14} />,
+        run: () => {
+          const current = loadAiSettings();
+          const nextEnabled = !current.skydive.enabled;
+          saveAiSettings({
+            ...current,
+            skydive: { ...current.skydive, enabled: nextEnabled },
+          });
+          useActionBus.getState().setHudState(nextEnabled ? 'armed' : 'disarmed');
+        },
+      },
+      {
+        id: 'skydive-open-studio',
+        category: 'Skydive / Voice',
+        label: 'Open Wake-Word & Skill Training Studio',
+        subtitle: 'Train custom wake phrase, test chimes, and manage voice skills',
+        keywords: 'skydive wake word studio skill training microphone voice chime',
+        icon: <Mic size={14} />,
+        run: () => {
+          useActionBus.getState().setStudioOpen(true);
+        },
+      },
+      {
+        id: 'skydive-open-timeline',
+        category: 'Skydive / Voice',
+        label: 'Open Skydive Action Timeline',
+        subtitle: 'Inspect dispatched actions, approve pending commands, or review dry-runs',
+        keywords: 'skydive action timeline drawer history audit approval log',
+        icon: <ListChecks size={14} />,
+        run: () => {
+          useActionBus.getState().setDrawerOpen(true);
+        },
+      },
+      {
+        id: 'skydive-kill-switch',
+        category: 'Skydive / Voice',
+        label: 'Emergency Kill Switch',
+        subtitle: 'Immediately halt all running Skydive actions and send Ctrl+C to terminals',
+        keywords: 'skydive emergency kill switch stop abort halt panic',
+        badgeTier: 'ERROR',
+        icon: <OctagonAlert size={14} />,
+        run: () => {
+          useActionBus.getState().triggerKillSwitch();
+        },
+      },
+    ];
+
     const buildAgentsForWs = (ws: Workspace) => {
       const raw = ws.panes
         .map((pane, slotIndex) => {
@@ -427,7 +499,7 @@ export function CommandPalette({
       });
     }
 
-    return [...layoutItems, ...panelItems, ...triageItems, ...agentItems];
+    return [...layoutItems, ...panelItems, ...triageItems, ...skydiveItems, ...agentItems];
   }, [
     open,
     view,
@@ -441,6 +513,7 @@ export function CommandPalette({
     terminals,
     focusedTerminal,
     blockerCount,
+    skydiveEnabled,
     onSetLayoutPreset,
     onToggleZoom,
     onToggleRightRail,
@@ -519,6 +592,7 @@ export function CommandPalette({
     'Layout Presets',
     'Panels & Notch',
     'Blocker Triage & Terminal Actions',
+    'Skydive / Voice',
     'Live Agents / Sessions',
   ];
 

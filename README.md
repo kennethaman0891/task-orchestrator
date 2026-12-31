@@ -324,16 +324,22 @@ tto-web/
 │       └── service.py            # Command execution engine
 │
 ├── agent/                        # WebSocket agent (optional)
-├── scripts/                      # Utility scripts
-├── build-scripts/                # Platform-specific build helpers
-│   ├── build-windows.bat         # Windows build script
-│   └── build-windows.sh          # Linux/WSL build script
+├── gateway/                      # TypeScript remote pairing/relay gateway
+├── scripts/                      # Build, ops, and security scripts
+│   ├── build-and-install.sh      # Canonical macOS build & install pipeline
+│   ├── security_test.sh          # Loopback security verification gate
+│   ├── remote.sh                 # Remote mode launcher
+│   └── platform/                 # Platform-specific build helpers
+│       ├── build-macos.sh        # macOS release build helper
+│       ├── build-windows.bat     # Windows build script
+│       └── build-windows.sh      # Linux/WSL build script
 ├── .github/workflows/            # CI/CD (macOS, Windows, universal)
-├── AUDIT_REPORT.md               # Comprehensive codebase audit
-├── WINDOWS_AUDIT.md              # Windows compatibility audit
-├── BUILD.md                      # Detailed build guide
-├── INSTRUCTION_GUIDE.md          # Usage documentation
-└── SECURITY_REVIEW.md            # Security audit & remediation log
+└── docs/                         # Architecture, guides, plans, and audits
+    ├── ARCHITECTURE.md           # System architecture overview
+    ├── BUILD.md                  # Detailed build guide
+    ├── INSTRUCTION_GUIDE.md      # Usage documentation
+    ├── plans/                    # Roadmaps and integration plans
+    └── audits/                   # Security, architecture, and platform audits
 ```
 
 ---
@@ -407,7 +413,7 @@ Task Orchestrator executes shell commands by design — that's the product. Secu
 - **Path containment** — file operations restricted to `$HOME` with symlink resolution
 - **Remote command classifier** — chain-aware safety analysis (BLOCKS `rm -rf`, `eval`, pipe-to-shell)
 
-See [SECURITY_REVIEW.md](SECURITY_REVIEW.md) for the full audit.
+See [docs/audits/SECURITY_REVIEW.md](docs/audits/SECURITY_REVIEW.md) for the full audit.
 
 ---
 
@@ -431,17 +437,18 @@ All themes use CSS custom properties — change one value to restyle the entire 
 
 ## 📚 Documentation
 
-- [BUILD.md](BUILD.md) — Build guide for macOS and Windows
-- [INSTRUCTION_GUIDE.md](INSTRUCTION_GUIDE.md) — Comprehensive usage documentation
-- [SECURITY_REVIEW.md](SECURITY_REVIEW.md) — Security audit and remediation log
-- [AUDIT_REPORT.md](AUDIT_REPORT.md) — Full codebase audit (81 findings)
-- [WINDOWS_AUDIT.md](WINDOWS_AUDIT.md) — Windows compatibility report
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System architecture overview
+- [docs/BUILD.md](docs/BUILD.md) — Build guide for macOS and Windows
+- [docs/INSTRUCTION_GUIDE.md](docs/INSTRUCTION_GUIDE.md) — Comprehensive usage documentation
+- [docs/audits/SECURITY_REVIEW.md](docs/audits/SECURITY_REVIEW.md) — Security audit and remediation log
+- [docs/audits/AUDIT_REPORT.md](docs/audits/AUDIT_REPORT.md) — Full codebase audit (81 findings)
+- [docs/audits/WINDOWS_AUDIT.md](docs/audits/WINDOWS_AUDIT.md) — Windows compatibility report
 
 ---
 
 ## 🤝 Contributing
 
-Contributions welcome! Please read [AUDIT_REPORT.md](AUDIT_REPORT.md) for known issues and priorities.
+Contributions welcome! Please read [docs/audits/AUDIT_REPORT.md](docs/audits/AUDIT_REPORT.md) for known issues and priorities.
 
 ---
 

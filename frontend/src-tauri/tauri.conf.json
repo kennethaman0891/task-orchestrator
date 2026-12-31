@@ -37,8 +37,7 @@
           "**/Users/*/Downloads/**",
           "**/Users/*/Projects/**",
           "**/Users/*/Source/**",
-          "**/Users/*/workspace/**",
-          "**"
+          "**/Users/*/workspace/**"
         ]
       }
     }

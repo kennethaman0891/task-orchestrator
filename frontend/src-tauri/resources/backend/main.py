@@ -330,7 +330,7 @@ async def _security_headers_middleware(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-XSS-Protection"] = "1; mode=block"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(self), camera=()"
     if request.url.path.startswith("/api/") and "Cache-Control" not in response.headers:
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
         response.headers["Pragma"] = "no-cache"
@@ -918,7 +918,7 @@ def _stt_model_candidates(prov: dict) -> list:
                 out.append(m)
         return out
     if prov.get("provider") == "groq":
-        falls = ["whisper-large-v3-turbo", "whisper-large-v3", "whisper-medium", "whisper-small"]
+        falls = ["whisper-large-v3-turbo", "whisper-large-v3"]
         out, seen = [], set()
         for m in ([prov.get("model") or ""] + falls):
             m = (m or "").strip()
@@ -930,9 +930,32 @@ def _stt_model_candidates(prov: dict) -> list:
     return [m] if m else []
 
 
+def _stt_base_ctype(content_type: str) -> str:
+    """Return lowercased MIME type stripped of parameters (e.g. ';codecs=opus')."""
+    return (content_type or "").split(";", 1)[0].strip().lower()
+
+
+def _stt_ext(content_type: str) -> str:
+    """Map an upload Content-Type (ignoring ';codecs=...' params) to a file extension."""
+    ct = _stt_base_ctype(content_type)
+    if "wav" in ct:
+        return ".wav"
+    if "mpeg" in ct or "mp3" in ct:
+        return ".mp3"
+    if "mp4" in ct or "m4a" in ct:
+        return ".mp4"
+    if "aac" in ct:
+        return ".aac"
+    if "webm" in ct:
+        return ".webm"
+    if "ogg" in ct or "opus" in ct:
+        return ".ogg"
+    return ".webm"
+
+
 def _stt_format(content_type: str) -> str:
     """Map an upload Content-Type to the OpenAI input_audio format field."""
-    ct = (content_type or "").lower()
+    ct = _stt_base_ctype(content_type)
     if "wav" in ct:
         return "wav"
     if "mpeg" in ct or "mp3" in ct:
@@ -944,12 +967,16 @@ def _stt_format(content_type: str) -> str:
     return "webm"
 
 
-def _stt_to_wav(audio: bytes) -> bytes:
+def _stt_to_wav(audio: bytes, content_type: str = "") -> bytes:
     """Normalize arbitrary recorded audio to 16 kHz mono WAV via ffmpeg.
 
     Every STT provider (OpenRouter, Whisper-compatible, LM Studio) accepts
     PCM WAV, while webm/mp4/AAC from MediaRecorders is frequently rejected.
-    Returns the ORIGINAL bytes when ffmpeg is unavailable or conversion fails."""
+    Uses a seekable temp input file with a clean extension so MP4/M4A moov
+    atoms work reliably. Returns the ORIGINAL bytes when ffmpeg is unavailable
+    or conversion fails."""
+    import tempfile
+    in_path = None
     try:
         exe = shutil.which("ffmpeg")
         if not exe or not os.path.exists(exe):
@@ -959,19 +986,37 @@ def _stt_to_wav(audio: bytes) -> bytes:
                     break
         if not exe or not os.path.exists(exe):
             return audio
+        suffix = _stt_ext(content_type)
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tf:
+            tf.write(audio)
+            tf.flush()
+            in_path = tf.name
         proc = subprocess.run(
-            [exe, "-nostdin", "-loglevel", "error", "-i", "-",
+            [exe, "-nostdin", "-loglevel", "error", "-y", "-i", in_path,
              "-ac", "1", "-ar", "16000", "-f", "wav", "-"],
-            input=audio, capture_output=True, timeout=45,
+            capture_output=True, timeout=45,
         )
         if proc.returncode == 0 and proc.stdout:
             return proc.stdout
     except Exception:
         pass
+    finally:
+        if in_path and os.path.exists(in_path):
+            try:
+                os.remove(in_path)
+            except Exception:
+                pass
     return audio
 
 
-def _stt_transcribe_multipart(url: str, key: str, wav: bytes, model: str) -> str:
+def _stt_transcribe_multipart(
+    url: str,
+    key: str,
+    wav: bytes,
+    model: str,
+    language: str = "en",
+    prompt: str = "",
+) -> str:
     """Multipart form upload to OpenAI-compatible Whisper endpoints (Groq, OpenAI)."""
     boundary = "----TTOVoiceFlowBoundary"
     parts: list = []
@@ -984,6 +1029,16 @@ def _stt_transcribe_multipart(url: str, key: str, wav: bytes, model: str) -> str
     parts.append(
         ('--%s\r\nContent-Disposition: form-data; name="model"\r\n\r\n%s\r\n' % (boundary, model)).encode()
     )
+    lang = (language or "").strip().lower()
+    if lang and lang != "auto":
+        parts.append(
+            ('--%s\r\nContent-Disposition: form-data; name="language"\r\n\r\n%s\r\n' % (boundary, lang)).encode()
+        )
+    clean_prompt = (prompt or "").strip()
+    if clean_prompt:
+        parts.append(
+            ('--%s\r\nContent-Disposition: form-data; name="prompt"\r\n\r\n%s\r\n' % (boundary, clean_prompt)).encode()
+        )
     parts.append(
         ('--%s\r\nContent-Disposition: form-data; name="response_format"\r\n\r\njson\r\n' % boundary).encode()
     )
@@ -1033,18 +1088,68 @@ async def voice_transcribe(request: Request):
     """Transcribe an audio blob (webm/ogg/wav/mp4) to text."""
     ctype = request.headers.get("content-type", "application/octet-stream")
     audio = await request.body()
-    if not audio:
-        raise HTTPException(400, "Empty audio upload")
+    if not audio or len(audio) < 64:
+        return {"ok": True, "text": "", "provider": "none", "model": ""}
     if len(audio) > 25 * 1024 * 1024:
         raise HTTPException(413, "Audio too large (25 MB max)")
 
-    # Normalize to WAV so provider format hangs disappear
-    wav = _stt_to_wav(audio)
+    # Normalize to WAV so provider format hangs disappear (offloaded off event loop)
+    wav = await asyncio.to_thread(_stt_to_wav, audio, ctype)
     b64 = base64.b64encode(wav).decode("ascii")
     fmt = "wav" if wav is not audio else _stt_format(ctype)
 
-    prov = _stt_provider()
+    if "language" in request.query_params:
+        stt_lang = (request.query_params.get("language") or "").strip()
+    else:
+        stt_lang = os.environ.get("TTO_STT_LANGUAGE", "en").strip()
+    stt_prompt = (request.query_params.get("prompt") or "").strip()
+
+    prefer_cloud = (
+        (request.query_params.get("prefer_cloud") or "").strip().lower() in ("1", "true", "yes")
+        or os.environ.get("TTO_STT_PREFER_CLOUD", "").strip().lower() in ("1", "true", "yes")
+    )
+
     errors: list = []
+
+    async def _run_local_whisper() -> Optional[dict]:
+        import tempfile
+        from remote import whisper_local as _wl
+        suffix = ".wav" if wav is not audio else _stt_ext(ctype)
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tf:
+            tf.write(wav)
+            tf.flush()
+            tmp_path = tf.name
+        try:
+            local_text = await asyncio.to_thread(
+                _wl._transcribe_audio,
+                tmp_path,
+                language=stt_lang,
+                initial_prompt=stt_prompt or None,
+            )
+            local_model = os.environ.get("TTO_WHISPER_MODEL", "").strip() or "small"
+            if local_text and local_text.strip():
+                return {"ok": True, "text": local_text.strip(), "provider": "local_whisper", "model": local_model}
+            # Silence transcribed cleanly by local faster-whisper is not an error — avoid hitting cloud 429s.
+            if _wl._whisper and _wl._whisper[0] == "fw":
+                return {"ok": True, "text": "", "provider": "local_whisper", "model": local_model}
+            return None
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+
+    # Local-first by default (Ghost Pepper style: private, offline, zero Groq 429/404 rate-limits).
+    if not prefer_cloud:
+        try:
+            local_res = await _run_local_whisper()
+            if local_res is not None:
+                return local_res
+        except Exception as exc:
+            errors.append(f"local_whisper: {exc}")
+
+    prov = _stt_provider()
 
     if prov:
         candidates = _stt_model_candidates(prov)
@@ -1052,7 +1157,9 @@ async def voice_transcribe(request: Request):
             for model in candidates:
                 try:
                     endpoint = prov.get("url") or "https://api.groq.com/openai/v1/audio/transcriptions"
-                    text = _stt_transcribe_multipart(endpoint, prov["key"], wav, model)
+                    text = _stt_transcribe_multipart(
+                        endpoint, prov["key"], wav, model, language=stt_lang, prompt=stt_prompt
+                    )
                     if text:
                         return {"ok": True, "text": text, "provider": prov["provider"], "model": model}
                     errors.append(f"{model}: provider returned no text")
@@ -1069,6 +1176,15 @@ async def voice_transcribe(request: Request):
                 except Exception as exc:
                     errors.append(f"{model}: {exc}")
         elif prov.get("provider") == "openrouter":
+            lang_norm = stt_lang.lower()
+            if lang_norm == "en":
+                or_prompt = "Transcribe this English audio. Reply with ONLY the exact words spoken, no commentary."
+            elif lang_norm and lang_norm != "auto":
+                or_prompt = f"Transcribe this audio (language: {stt_lang}). Reply with ONLY the exact words spoken, no commentary."
+            else:
+                or_prompt = "Transcribe this audio. Reply with ONLY the exact words spoken, no commentary."
+            if stt_prompt:
+                or_prompt += f" Context: {stt_prompt}"
             for model in candidates:
                 payload = {
                     "model": model,
@@ -1076,7 +1192,7 @@ async def voice_transcribe(request: Request):
                         {
                             "role": "user",
                             "content": [
-                                {"type": "text", "text": "Transcribe this audio. Reply with ONLY the exact words spoken, no commentary."},
+                                {"type": "text", "text": or_prompt},
                                 {"type": "input_audio", "input_audio": {"data": b64, "format": fmt}},
                             ],
                         }
@@ -1100,31 +1216,19 @@ async def voice_transcribe(request: Request):
                 except Exception as exc:
                     errors.append(f"{model}: {exc}")
 
-    # Fallback to local faster-whisper if cloud providers failed or aren't configured
-    try:
-        import tempfile
-        from remote.whisper_local import _transcribe_audio
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
-            tf.write(wav)
-            tf.flush()
-            tmp_path = tf.name
+    # Fallback to local faster-whisper when prefer_cloud=1 failed
+    if prefer_cloud:
         try:
-            local_text = _transcribe_audio(tmp_path)
-            if local_text and local_text.strip():
-                return {"ok": True, "text": local_text.strip(), "provider": "local_whisper", "model": "faster-whisper"}
-        finally:
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except Exception:
-                    pass
-    except Exception as exc:
-        errors.append(f"local_whisper: {exc}")
+            local_res = await _run_local_whisper()
+            if local_res is not None:
+                return local_res
+        except Exception as exc:
+            errors.append(f"local_whisper: {exc}")
 
     if not prov and not errors:
         raise HTTPException(
             503,
-            "No speech-to-text provider configured. Add an OpenRouter/Groq key in .env or set TTO_STT_URL.",
+            "No speech-to-text provider configured. Install faster-whisper locally or set TTO_STT_URL.",
         )
     raise HTTPException(502, "Voice transcription failed: " + " | ".join(errors))
 
@@ -2551,6 +2655,14 @@ try:
     print("[voice-webrtc] router mounted (/api/voice)")
 except Exception as _e:  # noqa: BLE001
     print(f"[voice-webrtc] router init FAILED (voice pipeline disabled): {_e!r}")
+
+# Skydive / Freefall Wake-Word, Skills, Planner & Audit — additive, never breaks core boot
+try:
+    from routers import skydive as _skydive_mod
+    app.include_router(_skydive_mod.router)
+    print("[skydive] router mounted (/api/skydive)")
+except Exception as _e:  # noqa: BLE001
+    print(f"[skydive] router init FAILED (skydive disabled): {_e!r}")
 
 terminals: Dict[str, TerminalState] = {}
 terminal_windows: Dict[str, str] = {}  # tty -> Terminal.app window id
@@ -6722,8 +6834,8 @@ _DJANGO_SKIP_DIRS = {
 
 @app.get("/api/files/search")
 async def search_project_files(path: str = "", query: str = "", limit: int = 100):
-    """Recursively search for files matching a query within `path`.
-    Returns matching files up to `limit`, pruning hidden/heavy directories."""
+    """Recursively search for files and directories matching a query within `path`.
+    Returns ranked matches up to `limit`, pruning hidden/heavy directories."""
     if not path or not path.strip():
         raise HTTPException(400, "Path is required")
     if not query or not query.strip():
@@ -6735,68 +6847,87 @@ async def search_project_files(path: str = "", query: str = "", limit: int = 100
     if not root.exists() or not root.is_dir():
         raise HTTPException(404, "Directory not found")
 
-    q = query.strip().lower()
-    matches = []
-    max_scan = 6000
-    scanned = 0
+    safe_limit = max(1, min(int(limit or 100), 500))
+    q = query.strip().lower().replace("\\", "/")
 
-    try:
-        for dirpath, dirnames, filenames in os.walk(str(root)):
-            # Prune skipped directories in-place so os.walk does not descend
-            dirnames[:] = [
-                d for d in dirnames
-                if d not in _DJANGO_SKIP_DIRS and not d.startswith(".")
-            ]
+    def _run_search():
+        ranked: list[tuple[tuple[int, int, int, str], dict]] = []
+        max_scan = 20000
+        scanned = 0
 
-            for d in list(dirnames):
-                if q in d.lower():
+        def _score(name_lower: str, rel_lower: str, is_dir: bool) -> tuple[int, int, int, str] | None:
+            if name_lower == q:
+                tier = 0
+            elif name_lower.startswith(q):
+                tier = 1
+            elif q in name_lower:
+                tier = 2
+            elif q in rel_lower:
+                tier = 3
+            else:
+                return None
+            return (tier, 1 if is_dir else 0, len(rel_lower), rel_lower)
+
+        root_str = str(root)
+        try:
+            for dirpath, dirnames, filenames in os.walk(root_str):
+                # Prune skipped directories in-place so os.walk does not descend
+                dirnames[:] = [
+                    d for d in dirnames
+                    if d not in _DJANGO_SKIP_DIRS and not d.startswith(".")
+                ]
+
+                for d in dirnames:
                     full_d = Path(dirpath) / d
                     if _is_blocked_path(full_d):
                         continue
                     try:
-                        rel = os.path.relpath(str(full_d), str(root))
+                        rel = os.path.relpath(str(full_d), root_str).replace(os.sep, "/")
                     except ValueError:
                         rel = d
-                    matches.append({
-                        "name": d,
-                        "path": str(full_d),
-                        "rel_path": rel,
-                        "is_dir": True,
-                    })
-                    if len(matches) >= limit:
+                    key = _score(d.lower(), rel.lower(), True)
+                    if key is not None:
+                        ranked.append((key, {
+                            "name": d,
+                            "path": str(full_d),
+                            "rel_path": rel,
+                            "is_dir": True,
+                        }))
+
+                for fname in filenames:
+                    scanned += 1
+                    if scanned > max_scan:
                         break
+                    if fname in {".DS_Store", "Thumbs.db"} or fname.endswith(".tmp") or fname.endswith(".swp"):
+                        continue
 
-            for fname in filenames:
-                scanned += 1
-                if scanned > max_scan:
-                    break
-                if fname in {".DS_Store", "Thumbs.db"} or fname.endswith(".tmp") or fname.endswith(".swp"):
-                    continue
-
-                if q in fname.lower():
                     full_p = Path(dirpath) / fname
                     if _is_blocked_path(full_p):
                         continue
                     try:
-                        rel = os.path.relpath(str(full_p), str(root))
+                        rel = os.path.relpath(str(full_p), root_str).replace(os.sep, "/")
                     except ValueError:
                         rel = fname
-                    matches.append({
-                        "name": fname,
-                        "path": str(full_p),
-                        "rel_path": rel,
-                        "is_dir": False,
-                    })
-                    if len(matches) >= limit:
-                        break
+                    key = _score(fname.lower(), rel.lower(), False)
+                    if key is not None:
+                        ranked.append((key, {
+                            "name": fname,
+                            "path": str(full_p),
+                            "rel_path": rel,
+                            "is_dir": False,
+                        }))
 
-            if len(matches) >= limit or scanned > max_scan:
-                break
-    except PermissionError:
-        pass
-    except Exception as e:
-        logger.warning(f"Error during file search in {path}: {e}")
+                if scanned > max_scan:
+                    break
+        except PermissionError:
+            pass
+        except Exception as e:
+            logger.warning(f"Error during file search in {path}: {e}")
 
+        ranked.sort(key=lambda item: item[0])
+        return [entry for _, entry in ranked[:safe_limit]]
+
+    matches = await asyncio.to_thread(_run_search)
     return {"query": query, "results": matches, "total": len(matches)}
 
 

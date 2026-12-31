@@ -1,25 +1,78 @@
 # ── Voice → text (Whisper, 100% local, no more Discord-typing needed) ──
-import os, tempfile, shutil
-_ffmpeg = shutil.which("ffmpeg")
-_whisper = None  # set lazily: faster-whisper if importable, else ollama whisper
+import os, tempfile, shutil, threading
+from typing import Optional
 
-def _transcribe_audio(path: str) -> str:
+_ffmpeg = shutil.which("ffmpeg")
+_whisper = None  # tuple: ("fw", model) or ("ollama", None)
+_whisper_model_name: Optional[str] = None
+_whisper_lock = threading.Lock()
+
+
+DEFAULT_STT_LANGUAGE = "en"
+DEFAULT_STT_PROMPT = (
+    "Hey Task Orchestrator, open terminal, focus Claude, Codex, Gemini, OpenCode, "
+    "Qwen, type, edit, delete, clear prompt, press enter, run pytest, workspace."
+)
+
+
+def _resolve_model_name(model_name: Optional[str] = None) -> str:
+    return (model_name or os.environ.get("TTO_WHISPER_MODEL", "")).strip() or "small"
+
+
+def _resolve_language(language: Optional[str] = None) -> Optional[str]:
+    """Resolve STT language code. Only returns None (auto-detect) if explicitly 'auto' or ''."""
+    raw = language if language is not None else os.environ.get("TTO_STT_LANGUAGE", DEFAULT_STT_LANGUAGE)
+    lang = (raw or "").strip().lower()
+    if lang in ("", "auto"):
+        return None
+    return lang
+
+
+def _resolve_prompt(initial_prompt: Optional[str] = None) -> Optional[str]:
+    raw = initial_prompt if initial_prompt is not None else os.environ.get("TTO_STT_PROMPT", DEFAULT_STT_PROMPT)
+    return (raw or "").strip() or None
+
+
+def _get_model(model_name: Optional[str] = None):
+    """Thread-safe lazy loader for local faster-whisper (default 'small')."""
+    global _whisper, _whisper_model_name
+    target = _resolve_model_name(model_name)
+    if _whisper is None or (_whisper[0] == "fw" and _whisper_model_name != target):
+        try:
+            from faster_whisper import WhisperModel
+            _whisper = ("fw", WhisperModel(target, device="cpu", compute_type="int8"))
+            _whisper_model_name = target
+        except Exception:
+            _whisper = ("ollama", None)  # fall through to ollama whisper
+            _whisper_model_name = None
+    return _whisper
+
+
+def _transcribe_audio(
+    path: str,
+    model_name: Optional[str] = None,
+    language: Optional[str] = None,
+    initial_prompt: Optional[str] = None,
+) -> str:
     """Transcribe a voice message (opus-encoded .ogg from Discord) to text.
     Completely local — runs Whisper via faster-whisper when present, else
     routes to a local ollama whisper server. No cloud, no keys.
     """
-    global _whisper
-    if _whisper is None:
-        try:
-            from faster_whisper import WhisperModel
-            _whisper = ("fw", WhisperModel("small", device="cpu", compute_type="int8"))
-        except Exception:
-            _whisper = ("ollama", None)  # fall through to ollama whisper
-    engine, model = _whisper
-
-    if engine == "fw" and model is not None:
-        segments, _ = model.transcribe(path, language=None, vad_filter=True)
-        return " ".join(seg.text.strip() for seg in segments).strip()
+    whisper_lang = _resolve_language(language)
+    prompt = _resolve_prompt(initial_prompt)
+    with _whisper_lock:
+        engine, model = _get_model(model_name)
+        if engine == "fw" and model is not None:
+            segments, _ = model.transcribe(
+                path,
+                language=whisper_lang,
+                initial_prompt=prompt,
+                vad_filter=True,
+                vad_parameters={"min_silence_duration_ms": 300},
+                condition_on_previous_text=False,
+                beam_size=5,
+            )
+            return " ".join(seg.text.strip() for seg in segments).strip()
 
     # ollama whisper fallback (local, same box — no cloud)
     try:

@@ -578,11 +578,16 @@ export const TerminalManager = {
       }
     }
     await ensureTauri();
-    // 1. Write prompt text payload
+    // 1. Write prompt text payload (normalize newlines to spaces for interactive TUIs)
     if (prompt) {
-      await this.write(resolvedId, prompt);
-      // 2. Allow event loop / Ink TUI input buffer to ingest the text
-      await new Promise((r) => setTimeout(r, 60));
+      const normalized = prompt.replace(/\r?\n+/g, ' ');
+      await this.write(resolvedId, normalized);
+      // 2. Allow event loop / Ink TUI input buffer to ingest the full text before Enter
+      const settleMs =
+        normalized.length > 200
+          ? Math.min(350, 60 + Math.ceil((normalized.length - 200) / 100) * 20)
+          : 60;
+      await new Promise((r) => setTimeout(r, settleMs));
     }
     // 3. Write carriage return as distinct event to trigger onSubmit
     await this.write(resolvedId, '\r');

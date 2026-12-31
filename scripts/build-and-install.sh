@@ -49,12 +49,18 @@ rsync -av --delete \
   --exclude "__pycache__" \
   --exclude "*.pyc" \
   --exclude ".DS_Store" \
+  --exclude ".env" \
+  --exclude ".env.*" \
+  --exclude "*.bak" \
+  --exclude "*.key" \
+  --exclude "*.pem" \
   --exclude "data" \
   --exclude "frontend" \
   --exclude "node_modules" \
   --exclude "voice/models" \
   --exclude "todo-app" \
   --exclude "tests" \
+  --exclude "scripts/archive" \
   "$ROOT/backend/" "$TAURI/resources/backend/"
 
 step "5/9 cargo release build (custom-protocol default)"
@@ -113,6 +119,22 @@ else
 <key>NSMicrophoneUsageDescription</key><string>Task Orchestrator uses the microphone for voice commands in terminals.</string>
 </dict></plist>
 EOF
+fi
+if [ -f "$TAURI/Info.plist.extra" ]; then
+  python3 - "$STAGE/Contents/Info.plist" "$TAURI/Info.plist.extra" <<'PY'
+import plistlib
+import sys
+
+base_path, extra_path = sys.argv[1], sys.argv[2]
+with open(base_path, "rb") as f:
+    base = plistlib.load(f)
+with open(extra_path, "rb") as f:
+    extra = plistlib.load(f)
+base.update(extra)
+with open(base_path, "wb") as f:
+    plistlib.dump(base, f, sort_keys=False)
+PY
+  echo "✓ merged Info.plist.extra keys into staged Info.plist"
 fi
 cp "$BIN" "$STAGE/Contents/MacOS/tto"
 chmod 755 "$STAGE/Contents/MacOS/tto"

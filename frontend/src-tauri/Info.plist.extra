@@ -3,12 +3,16 @@
 <plist version="1.0">
 <dict>
     <key>NSMicrophoneUsageDescription</key>
-    <string>TTO uses the microphone so you can dictate terminal commands with the voice button.</string>
+    <string>Task Orchestrator uses the microphone for Skydive wake-word and push-to-talk voice commands, as well as terminal dictation.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Task Orchestrator optionally uses speech recognition to transcribe voice commands for Skydive and terminal dictation.</string>
     <key>NSDocumentsFolderUsageDescription</key>
     <string>Task Orchestrator accesses your documents folder to run and manage developer terminal workspaces.</string>
     <key>NSDownloadsFolderUsageDescription</key>
     <string>Task Orchestrator accesses your downloads folder to manage files and dependencies.</string>
     <key>NSDesktopFolderUsageDescription</key>
     <string>Task Orchestrator accesses your desktop folder to open and run terminal workspaces.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Task Orchestrator uses Apple Events for its Skydive automation feature to inspect the active application and perform allowlisted GUI actions.</string>
 </dict>
 </plist>
